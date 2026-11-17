@@ -8,16 +8,19 @@
 #   data/synth/cls_train_fg_b  150 clips seed 9102  footage backgrounds
 #   data/synth/cls_train_proc  100 clips seed 9202  procedural backgrounds
 #   data/synth/cls_val_fg       40 clips seed 9303  footage backgrounds
-# Usage: scripts/cls_synth.sh [--bin PATH]
+# Usage: scripts/cls_synth.sh [--bin PATH] [--set NAME:CLIPS:SEED[:fg]]...
+#   --set replaces the default list (fg = footage backgrounds, else procedural).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
 in_tmux_window cls-synth "$@"
 
 bin=/home/schulace/prog/adfucker/target/release/brandmask
+sets=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --bin) bin="$2"; shift 2 ;;
+        --set) sets+=("$2"); shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -33,6 +36,15 @@ synth() {
         --clips "$clips" --frames 4 --seed "$seed" "$@" 2>&1 | tee -a "$LOG"
 }
 
+if [[ ${#sets[@]} -gt 0 ]]; then
+    for s in "${sets[@]}"; do
+        IFS=: read -r name clips seed bg <<<"$s"
+        if [[ "$bg" == fg ]]; then synth "$name" "$clips" "$seed" --backgrounds data/footage/frames_train
+        else synth "$name" "$clips" "$seed"; fi
+    done
+    log "done"
+    exit 0
+fi
 synth cls_train_fg_a 150 9101 --backgrounds data/footage/frames_train
 synth cls_train_fg_b 150 9102 --backgrounds data/footage/frames_train
 synth cls_train_proc 100 9202
