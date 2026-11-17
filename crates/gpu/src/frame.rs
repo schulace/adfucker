@@ -2,12 +2,18 @@
 //! CLAHE and the proposal net's input are derived on the GPU without host round trips. Gray
 //! images stay packed 4 pixels per u32 word (the layout the shape kernels read), and are only
 //! read back where a CPU stage still needs them.
+//!
+//! Raw frames in any [`PixelFormat`] (`upload_frame`) are uploaded as their planes' raw bytes
+//! (stride and all) and converted to the packed RGB layout in one kernel
+//! (shaders/frame_convert.wgsl); tightly packed RGB8 is copied straight in.
 
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use bytemuck::{Pod, Zeroable};
 use image::{GrayImage, RgbImage};
+
+use brandmask_core::frame::{FrameRef, PixelFormat, YuvColor, YuvRange};
 
 use crate::context::GpuContext;
 
@@ -94,6 +100,54 @@ struct CueParams {
     _pad: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ConvertParams {
+    w: u32,
+    n: u32,
+    words: u32,
+    kind: u32,
+    bpp: u32,
+    r_idx: u32,
+    b_idx: u32,
+    sx: u32,
+    sy: u32,
+    off: [u32; 3],
+    stride: [u32; 3],
+    _pad: u32,
+    y_off: f32,
+    y_scale: f32,
+    c_scale: f32,
+    rv: f32,
+    gu: f32,
+    gv: f32,
+    bu: f32,
+    _pad2: f32,
+}
+
+/// The converter's coefficients for `color` (0..255 units; see shaders/frame_convert.wgsl).
+fn yuv_coefficients(p: &mut ConvertParams, color: YuvColor) {
+    let (kr, kb) = color.matrix.kr_kb();
+    let kg = 1.0 - kr - kb;
+    let (y_off, y_scale, c_scale) = match color.range {
+        YuvRange::Limited => (16.0, 255.0 / 219.0, 255.0 / 224.0),
+        YuvRange::Full => (0.0, 1.0, 1.0),
+    };
+    p.y_off = y_off as f32;
+    p.y_scale = y_scale as f32;
+    p.c_scale = c_scale as f32;
+    p.rv = (2.0 * (1.0 - kr)) as f32;
+    p.bu = (2.0 * (1.0 - kb)) as f32;
+    p.gu = (2.0 * kb * (1.0 - kb) / kg) as f32;
+    p.gv = (2.0 * kr * (1.0 - kr) / kg) as f32;
+}
+
+/// Bytes of plane `i` the converter reads: full strides, then the last row's pixel bytes.
+fn plane_extent(f: &FrameRef, i: usize) -> usize {
+    let (row, rows) = f.format().plane_size(i, f.width(), f.height());
+    f.planes()[i].stride * (rows - 1) + row
+}
+
 /// Logo cues (see shaders/logo_cues.wgsl): each net-input pixel covers CUE_SUB x CUE_SUB px
 /// of the cue image (1280x720 for the f8 proposal net, whatever the frame size).
 pub const CUE_SUB: u32 = 4;
@@ -115,6 +169,7 @@ pub struct GpuFrameOps {
     clahe_apply: wgpu::ComputePipeline,
     chw: wgpu::ComputePipeline,
     cues: wgpu::ComputePipeline,
+    convert: wgpu::ComputePipeline,
 }
 
 fn word_groups(words: u64) -> (u32, u32) {
@@ -131,6 +186,7 @@ impl GpuFrameOps {
             clahe_apply: ctx.pipeline("clahe-apply", include_str!("shaders/clahe_apply.wgsl")),
             chw: ctx.pipeline("rgb-box-chw", include_str!("shaders/rgb_box_chw.wgsl")),
             cues: ctx.pipeline("logo-cues", include_str!("shaders/logo_cues.wgsl")),
+            convert: ctx.pipeline("frame-convert", include_str!("shaders/frame_convert.wgsl")),
             ctx,
         }
     }
@@ -155,35 +211,96 @@ impl GpuFrameOps {
         pass.dispatch_workgroups(groups.0, groups.1, 1);
     }
 
+    /// Queues `bytes` into `buf` at `offset` (a multiple of 4): writes must be multiples of
+    /// wgpu::COPY_BUFFER_ALIGNMENT, so a ragged tail goes in a zero-padded word.
+    fn write_padded(&self, buf: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
+        let whole = bytes.len() / 4 * 4;
+        if whole > 0 {
+            self.ctx.queue.write_buffer(buf, offset, &bytes[..whole]);
+        }
+        if whole < bytes.len() {
+            let mut tail = [0u8; 4];
+            tail[..bytes.len() - whole].copy_from_slice(&bytes[whole..]);
+            self.ctx.queue.write_buffer(buf, offset + whole as u64, &tail);
+        }
+    }
+
     /// Uploads the frame (the only host -> GPU copy of a frame's pixels).
     pub fn upload_rgb(&self, img: &RgbImage) -> GpuRgb {
         let raw = img.as_raw();
         let buf = self.ctx.storage_rw("frame-rgb", raw.len() as u64);
-        let whole = raw.len() / 4 * 4;
-        if whole > 0 {
-            self.ctx.queue.write_buffer(&buf, 0, &raw[..whole]);
-        }
-        if whole < raw.len() {
-            let mut tail = [0u8; 4];
-            tail[..raw.len() - whole].copy_from_slice(&raw[whole..]);
-            self.ctx.queue.write_buffer(&buf, whole as u64, &tail);
-        }
+        self.write_padded(&buf, 0, raw);
         GpuRgb { w: img.width(), h: img.height(), buf }
+    }
+
+    /// Uploads a raw frame in any [`PixelFormat`] and converts it to RGB on the GPU (one
+    /// submission). See [`GpuFrameOps::upload_frame_into`].
+    pub fn upload_frame(&self, f: &FrameRef) -> Result<GpuRgb> {
+        let mut enc = self.encoder();
+        let rgb = self.upload_frame_into(&mut enc, f)?;
+        self.submit(enc);
+        Ok(rgb)
+    }
+
+    /// Uploads a raw frame (the only host -> GPU copy of its pixels) and records its
+    /// conversion to RGB into `enc`. Tightly packed RGB8 is written straight into the RGB
+    /// buffer (no kernel). Every other layout -- padded or odd strides, BGR, alpha, gray,
+    /// NV12, I420, I444 -- uploads each plane's bytes as they are (from the first row to the
+    /// end of the last row's pixels, at a 4-byte aligned offset in one buffer) and one
+    /// kernel unpacks them; YUV uses the frame's matrix and range.
+    pub fn upload_frame_into(&self, enc: &mut wgpu::CommandEncoder, f: &FrameRef) -> Result<GpuRgb> {
+        let (w, h) = (f.width(), f.height());
+        let n = w as u64 * h as u64;
+        ensure!(3 * n <= self.ctx.limits.max_storage_buffer_binding_size, "{w}x{h} RGB frame exceeds the storage binding limit");
+        if f.is_tight_rgb8() {
+            let buf = self.ctx.storage_rw("frame-rgb", 3 * n);
+            self.write_padded(&buf, 0, f.planes()[0].data);
+            return Ok(GpuRgb { w, h, buf });
+        }
+        let mut off = [0u32; 3];
+        let mut stride = [0u32; 3];
+        let mut total = 0u64;
+        for (i, plane) in f.planes().iter().enumerate() {
+            off[i] = total as u32;
+            stride[i] = plane.stride as u32;
+            total += (plane_extent(f, i) as u64).next_multiple_of(4);
+        }
+        ensure!(total <= self.ctx.limits.max_storage_buffer_binding_size, "{w}x{h} {} frame ({total} bytes with strides) exceeds the storage binding limit", f.format());
+        let src = self.ctx.storage_rw("frame-raw", total);
+        for (i, plane) in f.planes().iter().enumerate() {
+            self.write_padded(&src, off[i] as u64, &plane.data[..plane_extent(f, i)]);
+        }
+        let (kind, bpp, r_idx, b_idx, sx, sy) = match f.format() {
+            PixelFormat::Rgb8 => (0, 3, 0, 2, 0, 0),
+            PixelFormat::Bgr8 => (0, 3, 2, 0, 0, 0),
+            PixelFormat::Rgba8 => (0, 4, 0, 2, 0, 0),
+            PixelFormat::Bgra8 => (0, 4, 2, 0, 0, 0),
+            PixelFormat::Gray8 => (1, 1, 0, 0, 0, 0),
+            PixelFormat::Nv12 => (2, 1, 0, 0, 1, 1),
+            PixelFormat::I420 => (3, 1, 0, 0, 1, 1),
+            PixelFormat::I444 => (3, 1, 0, 0, 0, 0),
+        };
+        let words = (3 * n).div_ceil(4);
+        let mut p = ConvertParams { w, n: n as u32, words: words as u32, kind, bpp, r_idx, b_idx, sx, sy, off, stride, ..Zeroable::zeroed() };
+        yuv_coefficients(&mut p, f.color());
+        let params = self.ctx.uniform("convert-params", &p);
+        let out = GpuRgb { w, h, buf: self.ctx.storage_rw("frame-rgb", 3 * n) };
+        self.dispatch(enc, &self.convert, &[&params, &src, &out.buf], word_groups(n.div_ceil(4)));
+        Ok(out)
+    }
+
+    /// Reads the RGB frame back to the host (submits nothing itself; earlier work must be
+    /// submitted first). One `3 w h`-byte download: 11 MB at 2560x1440.
+    pub fn read_rgb(&self, rgb: &GpuRgb) -> Result<RgbImage> {
+        let raw: Vec<u8> = self.ctx.read_back(&rgb.buf, 3 * rgb.w as usize * rgb.h as usize)?;
+        Ok(RgbImage::from_raw(rgb.w, rgb.h, raw).expect("3 w h bytes"))
     }
 
     /// Uploads a host gray image (tests, and CPU-produced images).
     pub fn upload_gray(&self, img: &GrayImage) -> GpuGray {
         let raw = img.as_raw();
         let buf = self.ctx.storage_rw("gray", (raw.len() as u64).div_ceil(4) * 4);
-        let whole = raw.len() / 4 * 4;
-        if whole > 0 {
-            self.ctx.queue.write_buffer(&buf, 0, &raw[..whole]);
-        }
-        if whole < raw.len() {
-            let mut tail = [0u8; 4];
-            tail[..raw.len() - whole].copy_from_slice(&raw[whole..]);
-            self.ctx.queue.write_buffer(&buf, whole as u64, &tail);
-        }
+        self.write_padded(&buf, 0, raw);
         GpuGray { w: img.width(), h: img.height(), buf }
     }
 
@@ -341,6 +458,171 @@ mod tests {
         assert_eq!(at(3, 2, 8), 255.0 * 0.5 - 1.0);
         assert_eq!(at(4, 15, 8), 64.0 * 0.5 - 1.0);
         assert_eq!(at(5, 2, 8), 200.0 * 0.5 - 1.0);
+    }
+
+    use brandmask_core::frame::{Frame, Plane, YuvMatrix};
+
+    /// Known colours as 8-bit Y, U, V from the BT.601 / BT.709 definitions (Y = Kr R +
+    /// Kg G + Kb B, Cb = (B - Y) / (2 (1 - Kb)), Cr = (R - Y) / (2 (1 - Kr)); limited: Y
+    /// 16 + 219 Y, U/V 128 + 224 C; full: 255 Y, 128 + 255 C; rounded, clamped to 0..255),
+    /// the RGB they stand for, and the tolerance: exact for neutrals, 2 levels for saturated colours (the
+    /// 8-bit rounding of Y, U, V moves the decoded value by up to ~1.5).
+    type Known = (&'static str, [u8; 3], [u8; 3], u8);
+    const NEUTRALS_LIMITED: [Known; 3] = [("black", [16, 128, 128], [0, 0, 0], 0), ("white", [235, 128, 128], [255, 255, 255], 0), ("grey", [126, 128, 128], [128, 128, 128], 0)];
+    const NEUTRALS_FULL: [Known; 3] = [("black", [0, 128, 128], [0, 0, 0], 0), ("white", [255, 128, 128], [255, 255, 255], 0), ("grey", [128, 128, 128], [128, 128, 128], 0)];
+    const BT601_LIMITED: [Known; 6] = [
+        ("red", [81, 90, 240], [255, 0, 0], 2),
+        ("green", [145, 54, 34], [0, 255, 0], 2),
+        ("blue", [41, 240, 110], [0, 0, 255], 2),
+        ("cyan", [170, 166, 16], [0, 255, 255], 2),
+        ("magenta", [106, 202, 222], [255, 0, 255], 2),
+        ("yellow", [210, 16, 146], [255, 255, 0], 2),
+    ];
+    const BT601_FULL: [Known; 6] = [
+        ("red", [76, 85, 255], [255, 0, 0], 2),
+        ("green", [150, 44, 21], [0, 255, 0], 2),
+        ("blue", [29, 255, 107], [0, 0, 255], 2),
+        ("cyan", [179, 171, 0], [0, 255, 255], 2),
+        ("magenta", [105, 212, 235], [255, 0, 255], 2),
+        ("yellow", [226, 0, 149], [255, 255, 0], 2),
+    ];
+    const BT709_LIMITED: [Known; 6] = [
+        ("red", [63, 102, 240], [255, 0, 0], 2),
+        ("green", [173, 42, 26], [0, 255, 0], 2),
+        ("blue", [32, 240, 118], [0, 0, 255], 2),
+        ("cyan", [188, 154, 16], [0, 255, 255], 2),
+        ("magenta", [78, 214, 230], [255, 0, 255], 2),
+        ("yellow", [219, 16, 138], [255, 255, 0], 2),
+    ];
+    const BT709_FULL: [Known; 6] = [
+        ("red", [54, 99, 255], [255, 0, 0], 2),
+        ("green", [182, 30, 12], [0, 255, 0], 2),
+        ("blue", [18, 255, 116], [0, 0, 255], 2),
+        ("cyan", [201, 157, 0], [0, 255, 255], 2),
+        ("magenta", [73, 226, 244], [255, 0, 255], 2),
+        ("yellow", [237, 0, 140], [255, 255, 0], 2),
+    ];
+
+    /// Lays `yuv(x, y)` out as `format` with plane strides `strides` (test data layout only:
+    /// 4:2:0 chroma is taken from each 2x2 block's top-left pixel).
+    fn yuv_frame(w: u32, h: u32, format: PixelFormat, strides: &[usize], yuv: impl Fn(u32, u32) -> [u8; 3]) -> Frame {
+        let rows: Vec<usize> = (0..format.planes()).map(|i| format.plane_size(i, w, h).1).collect();
+        let len: usize = strides.iter().zip(&rows).map(|(s, r)| s * r).sum();
+        // Fill padding with junk the converter must skip.
+        let mut f = Frame::from_vec(w, h, format, vec![0xA5; len], strides).unwrap();
+        let (s0, s1) = (strides[0], strides.get(1).copied().unwrap_or(0));
+        let sub = if format.is_420() { 2 } else { 1 };
+        {
+            let (y_plane, _) = f.plane_mut(0);
+            for y in 0..h {
+                for x in 0..w {
+                    y_plane[y as usize * s0 + x as usize] = yuv(x, y)[0];
+                }
+            }
+        }
+        let (cw, ch) = (w / sub, h / sub);
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let [_, u, v] = yuv(cx * sub, cy * sub);
+                let (cx, cy) = (cx as usize, cy as usize);
+                if format == PixelFormat::Nv12 {
+                    let (uv, _) = f.plane_mut(1);
+                    uv[cy * s1 + 2 * cx] = u;
+                    uv[cy * s1 + 2 * cx + 1] = v;
+                } else {
+                    f.plane_mut(1).0[cy * s1 + cx] = u;
+                    let s2 = strides[2];
+                    f.plane_mut(2).0[cy * s2 + cx] = v;
+                }
+            }
+        }
+        f
+    }
+
+    fn assert_rgb(got: &RgbImage, want: impl Fn(u32, u32) -> ([u8; 3], u8, String)) {
+        for (x, y, p) in got.enumerate_pixels() {
+            let (w, tol, what) = want(x, y);
+            let ok = (0..3).all(|k| p[k].abs_diff(w[k]) <= tol);
+            assert!(ok, "{what} at ({x}, {y}): got {:?}, want {w:?} +-{tol}", p.0);
+        }
+    }
+
+    #[test]
+    fn upload_frame_converts_known_yuv_colours_every_format_both_ranges() {
+        let o = ops();
+        let sets: [(YuvColor, Vec<Known>); 4] = [
+            (YuvColor::BT601_LIMITED, NEUTRALS_LIMITED.iter().chain(&BT601_LIMITED).copied().collect()),
+            (YuvColor { matrix: YuvMatrix::Bt601, range: YuvRange::Full }, NEUTRALS_FULL.iter().chain(&BT601_FULL).copied().collect()),
+            (YuvColor::BT709_LIMITED, NEUTRALS_LIMITED.iter().chain(&BT709_LIMITED).copied().collect()),
+            (YuvColor { matrix: YuvMatrix::Bt709, range: YuvRange::Full }, NEUTRALS_FULL.iter().chain(&BT709_FULL).copied().collect()),
+        ];
+        for (color, known) in &sets {
+            // One 2x2 block per colour along x, two block rows (second row reversed): 18x4.
+            let (w, h) = (2 * known.len() as u32, 4);
+            let at = |x: u32, y: u32| {
+                let b = (x / 2) as usize;
+                if y < 2 { known[b] } else { known[known.len() - 1 - b] }
+            };
+            for format in [PixelFormat::Nv12, PixelFormat::I420, PixelFormat::I444] {
+                let (cw, _) = format.plane_size(1, w, h);
+                // Tight, then padded with odd row pitches (and plane sizes not multiples of 4).
+                let layouts: [Vec<usize>; 2] = match format.planes() {
+                    2 => [vec![w as usize, cw], vec![w as usize + 3, cw + 5]],
+                    _ => [vec![w as usize, cw, cw], vec![w as usize + 1, cw + 3, cw + 7]],
+                };
+                for strides in &layouts {
+                    let mut f = yuv_frame(w, h, format, strides, |x, y| at(x, y).1);
+                    f.color = *color;
+                    let rgb = o.upload_frame(&f.view().unwrap()).unwrap();
+                    let got = o.read_rgb(&rgb).unwrap();
+                    assert_rgb(&got, |x, y| {
+                        let (name, _, want, tol) = at(x, y);
+                        (want, tol, format!("{name} {format} {color:?} strides {strides:?}"))
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upload_frame_packed_formats_with_padded_and_odd_strides_are_exact() {
+        let o = ops();
+        // 5x3: 15 px, not a multiple of 4 (ragged last output word).
+        let (w, h) = (5u32, 3u32);
+        let img = RgbImage::from_fn(w, h, |x, y| Rgb([(40 * x + 3) as u8, (70 * y + 11) as u8, (x * y * 13 + 200) as u8]));
+        for format in [PixelFormat::Rgb8, PixelFormat::Bgr8, PixelFormat::Rgba8, PixelFormat::Bgra8, PixelFormat::Gray8] {
+            let bpp = format.packed_bpp().unwrap();
+            for stride in [w as usize * bpp, w as usize * bpp + 1, w as usize * bpp + 6] {
+                let mut data = vec![0x5Au8; stride * h as usize];
+                for (x, y, p) in img.enumerate_pixels() {
+                    let px = &mut data[y as usize * stride + x as usize * bpp..][..bpp];
+                    match format {
+                        PixelFormat::Rgb8 => px.copy_from_slice(&p.0),
+                        PixelFormat::Bgr8 => px.copy_from_slice(&[p[2], p[1], p[0]]),
+                        PixelFormat::Rgba8 => px.copy_from_slice(&[p[0], p[1], p[2], 77]),
+                        PixelFormat::Bgra8 => px.copy_from_slice(&[p[2], p[1], p[0], 77]),
+                        _ => px[0] = p[0],
+                    }
+                }
+                // Drop the last row's padding: only its pixel bytes need to exist.
+                data.truncate(stride * (h as usize - 1) + w as usize * bpp);
+                let f = FrameRef::new(w, h, format, &[Plane { data: &data, stride }]).unwrap();
+                assert_eq!(f.is_tight_rgb8(), format == PixelFormat::Rgb8 && stride == 15);
+                let got = o.read_rgb(&o.upload_frame(&f).unwrap()).unwrap();
+                let want = |x, y| {
+                    let p = img.get_pixel(x, y).0;
+                    (if format == PixelFormat::Gray8 { [p[0]; 3] } else { p }, 0, format!("{format} stride {stride}"))
+                };
+                assert_rgb(&got, want);
+            }
+        }
+        // The uploaded frame feeds the rest of the pipeline like upload_rgb's.
+        let tight = Frame::from_rgb_image(img.clone());
+        let a = o.upload_frame(&tight.view().unwrap()).unwrap();
+        let b = o.upload_rgb(&img);
+        let ga = run(&o, |e| o.gray(e, &a));
+        let gb = run(&o, |e| o.gray(e, &b));
+        assert_eq!(o.read_gray(&ga).unwrap(), o.read_gray(&gb).unwrap());
     }
 
     #[test]

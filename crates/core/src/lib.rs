@@ -12,6 +12,7 @@ pub mod render;
 pub mod features;
 pub mod template;
 pub mod timing;
+pub mod frame;
 pub mod video;
 
 pub use geom::{pt, Pt};

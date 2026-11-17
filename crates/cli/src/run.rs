@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
@@ -15,7 +16,8 @@ use image::{GrayImage, RgbImage};
 use brandmask_core::geom::Pt;
 use brandmask_core::render::{render_warped, TemplatePyramid};
 use brandmask_core::timing::{format_breakdown, StageTimer};
-use brandmask_core::video::{frame_name, open_source, FfmpegSink, PngDirSink, VideoSink, VideoSource};
+use brandmask_core::frame::Frame;
+use brandmask_core::video::{frame_name, is_stdin, open_source, FfmpegSink, PngDirSink, SourceOptions, VideoSink, VideoSource};
 use brandmask_detect::fit::TemplateInfo;
 use brandmask_detect::proposal::ProposalModel;
 use brandmask_detect::detector::transform_geometry;
@@ -43,6 +45,9 @@ pub struct RunOptions {
     /// with tracking and masking (see [`Runner::run_clip`]). Off = everything in sequence on
     /// one thread. Both produce identical output.
     pub pipelined: bool,
+    /// How to read the input: raw frame layout, YUV colour overrides (see
+    /// [`open_source`]).
+    pub source: SourceOptions,
 }
 
 struct VariantAssets {
@@ -97,16 +102,30 @@ fn lookahead(keyframe_every: usize) -> usize {
     2 * keyframe_every.max(1) + 1
 }
 
-/// Upload the frame (its only host -> GPU copy), derive gray on the GPU (downscaled to the
-/// work resolution) and read gray back for the tracker.
-fn ingest(ops: &GpuFrameOps, frame: RgbImage, idx: usize, key: bool, ws: f64) -> Result<Ingested> {
-    let rgb = ops.upload_rgb(&frame);
-    let mut enc = ops.encoder();
-    let g = ops.gray(&mut enc, &rgb);
-    let g = if ws > 1.0 { ops.downscale(&mut enc, &g, ws)? } else { g };
-    ops.submit(enc);
-    let gray = ops.read_gray(&g)?;
-    Ok(Ingested { idx, key, frame: Arc::new(frame), rgb_gpu: Arc::new(rgb), gray_gpu: Arc::new(g), gray })
+/// Upload the frame (its only host -> GPU copy; any pixel format, converted to RGB on the
+/// GPU), derive gray on the GPU (downscaled to the work resolution) and read gray back for
+/// the tracker. The CPU stages (occlusion evidence, the detector's palette/outline probes)
+/// also need the frame as host RGB: tightly packed RGB8 input is moved out of `frame`
+/// without copying; any other format is read back from the GPU once (stage `host_rgb`: a
+/// 3 w h download, 11 MB at 1440p). `frame` keeps its buffer for the next read otherwise.
+fn ingest(ops: &GpuFrameOps, frame: &mut Frame, idx: usize, key: bool, ws: f64, timer: &StageTimer) -> Result<Ingested> {
+    let (rgb, g, gray) = timer.time("gray", || -> Result<_> {
+        let mut enc = ops.encoder();
+        let rgb = ops.upload_frame_into(&mut enc, &frame.view()?)?;
+        let g = ops.gray(&mut enc, &rgb);
+        let g = if ws > 1.0 { ops.downscale(&mut enc, &g, ws)? } else { g };
+        ops.submit(enc);
+        let gray = ops.read_gray(&g)?;
+        Ok((rgb, g, gray))
+    })?;
+    let host = match mem::take(frame).into_rgb_image() {
+        Ok(img) => img,
+        Err(f) => {
+            *frame = f;
+            timer.time("host_rgb", || ops.read_rgb(&rgb))?
+        }
+    };
+    Ok(Ingested { idx, key, frame: Arc::new(host), rgb_gpu: Arc::new(rgb), gray_gpu: Arc::new(g), gray })
 }
 
 fn write_frame(out: &Path, sink: &mut Option<Box<dyn VideoSink>>, w: Written) -> Result<()> {
@@ -252,7 +271,7 @@ impl<'a> Runner<'a> {
         }
         fs::create_dir_all(out.join("masks"))?;
         let t_clip = Instant::now();
-        let mut src = open_source(input, self.opts.fps)?;
+        let mut src = open_source(input, self.opts.fps, &self.opts.source)?;
         let info = src.info();
         let (w, h) = (info.width, info.height);
         let fps = if info.fps > 0.0 { info.fps } else { self.opts.fps };
@@ -321,10 +340,13 @@ impl<'a> Runner<'a> {
 #[allow(clippy::too_many_arguments)]
 fn run_serial(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut Detector, proc: &mut FrameProcessor, sink: &mut Option<Box<dyn VideoSink>>, out: &Path, every: usize, ws: f64, timer: &StageTimer, per_frame_ms: &mut Vec<f64>) -> Result<usize> {
     let mut idx = 0usize;
+    let mut raw = Frame::default();
     loop {
         let t0 = Instant::now();
-        let Some(frame) = timer.time("decode", || src.next_frame())? else { break };
-        let ing = timer.time("gray", || ingest(ops, frame, idx, idx % every == 0, ws))?;
+        if !timer.time("decode", || src.read_frame(&mut raw))? {
+            break;
+        }
+        let ing = ingest(ops, &mut raw, idx, idx % every == 0, ws, timer)?;
         let dets = if ing.key { Some(timer.time("detect", || detector.detect_frame(Some(&ing.rgb_gpu), &ing.gray_gpu, Some(&ing.frame)))?) } else { None };
         let written = proc.process(ing, dets, timer)?;
         timer.time("write", || write_frame(out, sink, written))?;
@@ -346,8 +368,9 @@ fn run_pipelined(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut De
     thread::scope(|s| -> Result<usize> {
         let ingest_stage = s.spawn(move || -> Result<()> {
             let mut idx = 0usize;
-            while let Some(frame) = timer.time("decode", || src.next_frame())? {
-                let ing = timer.time("gray", || ingest(ops, frame, idx, idx % every == 0, ws))?;
+            let mut raw = Frame::default();
+            while timer.time("decode", || src.read_frame(&mut raw))? {
+                let ing = ingest(ops, &mut raw, idx, idx % every == 0, ws, timer)?;
                 if ing.key {
                     let job = DetectJob { idx, frame: ing.frame.clone(), rgb_gpu: ing.rgb_gpu.clone(), gray_gpu: ing.gray_gpu.clone() };
                     if job_tx.send(job).is_err() {
@@ -413,8 +436,12 @@ fn run_pipelined(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut De
     })
 }
 
-/// Inputs: a synth root (clip_* dirs with frames/), a PNG frame dir, or a video file.
+/// Inputs: a synth root (clip_* dirs with frames/), a PNG frame dir, a video / y4m / raw
+/// file, or `-` (stdin).
 pub fn resolve_inputs(input: &Path, out: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+    if is_stdin(input) {
+        return Ok(vec![(input.to_path_buf(), out.to_path_buf())]);
+    }
     if input.is_dir() {
         let clips = clip_dirs(input)?;
         if !clips.is_empty() {
