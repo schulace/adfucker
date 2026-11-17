@@ -301,11 +301,76 @@ class DinoEmb(nn.Module):
         return self.fc(torch.cat([f["x_norm_clstoken"], f["x_norm_patchtokens"].mean(1)], 1))
 
 
+class ConvBN(nn.Sequential):
+    """conv (no bias) + BatchNorm; folded into one biased conv at export (ml/cls_export_student.py)."""
+
+    def __init__(self, cin, cout, k, stride=1, groups=1):
+        super().__init__(nn.Conv2d(cin, cout, k, stride, k // 2, groups=groups, bias=False), nn.BatchNorm2d(cout))
+
+
+class PlainBlock(nn.Module):
+    """3x3 conv-BN-ReLU, 3x3 conv-BN, + shortcut (identity or 1x1 conv-BN), ReLU."""
+
+    def __init__(self, cin, cout, stride):
+        super().__init__()
+        self.a = ConvBN(cin, cout, 3, stride)
+        self.b = ConvBN(cout, cout, 3)
+        self.short = ConvBN(cin, cout, 1, stride) if stride != 1 or cin != cout else None
+
+    def forward(self, x):
+        y = self.b(F.relu(self.a(x)))
+        return F.relu(y + (x if self.short is None else self.short(x)))
+
+
+class DSBlock(nn.Module):
+    """Two depthwise-separable convs (dw 3x3-BN-ReLU, pw 1x1-BN[-ReLU]) + shortcut, ReLU."""
+
+    def __init__(self, cin, cout, stride):
+        super().__init__()
+        self.a_dw = ConvBN(cin, cin, 3, stride, groups=cin)
+        self.a_pw = ConvBN(cin, cout, 1)
+        self.b_dw = ConvBN(cout, cout, 3, groups=cout)
+        self.b_pw = ConvBN(cout, cout, 1)
+        self.short = ConvBN(cin, cout, 1, stride) if stride != 1 or cin != cout else None
+
+    def forward(self, x):
+        y = F.relu(self.a_pw(F.relu(self.a_dw(x))))
+        y = self.b_pw(F.relu(self.b_dw(y)))
+        return F.relu(y + (x if self.short is None else self.short(x)))
+
+
+class StudentNet(nn.Module):
+    """Small CNN for 48x48 crops, WGSL-friendly ops only (conv, ReLU, residual add, global
+    average pool, linear): stem 3x3 s1 (48 px), then one stage per width, each halving the
+    resolution in its first block (48 -> 24 -> 12 -> 6 px), GAP, linear to the embedding."""
+
+    def __init__(self, dim=128, block="plain", stem=32, widths=(48, 96, 192), blocks=2):
+        super().__init__()
+        B = {"plain": PlainBlock, "ds": DSBlock}[block]
+        self.stem = ConvBN(3, stem, 3)
+        layers, cin = [], stem
+        for w in widths:
+            layers.append(B(cin, w, 2))
+            layers += [B(w, w, 1) for _ in range(blocks - 1)]
+            cin = w
+        self.body = nn.Sequential(*layers)
+        self.fc = nn.Linear(cin, dim)
+        self.cfg = {"block": block, "stem": stem, "widths": list(widths), "blocks": blocks, "dim": dim}
+
+    def forward(self, x):
+        return self.fc(self.body(F.relu(self.stem(x))).mean(dim=(2, 3)))
+
+
 MODELS = {
     # name: (constructor, default input size, backbone parameter prefix)
     "dino": (DinoEmb, 112, "backbone."),
     "mnv3": (MobileNetEmb, 64, "features."),
     "resnet": (SmallResNet, 64, None),
+    # distillation students (ml/train_student.py), 48x48 input
+    "s_plain": (lambda dim: StudentNet(dim, "plain"), 48, None),
+    # plain 3x3 residual blocks, stem 32, 48/96/192 channels: 1.58 M params, 0.263 GFLOPs (0.132 GMACs)
+    # depthwise-separable blocks at twice the width: 0.85 M params, 0.134 GFLOPs (0.067 GMACs)
+    "s_ds": (lambda dim: StudentNet(dim, "ds", widths=(96, 192, 384)), 48, None),
 }
 
 
@@ -417,3 +482,77 @@ def embed_all(model, crops_u8_gpu, r, n_in, batch=1024):
             e = model.embed(x)
         out.append(e.float())
     return torch.cat(out) if out else torch.zeros(0, 128, device=crops_u8_gpu.device)
+
+
+# ---------------------------------------------------------------- packed training sets
+
+def load_pack(d):
+    """A pack written by ml/cls_pack.py: (crops memmap uint8 [N,128,128,3], dict of meta arrays)."""
+    d = Path(d)
+    crops = np.load(d / "crops.npy", mmap_mode="r")
+    z = np.load(d / "meta.npz")
+    meta = {k: z[k] for k in z.files if k != "names"}
+    meta["names"] = json.loads(str(z["names"]))
+    return crops, meta
+
+
+class HostBatches:
+    """Background gather of training batches from a host (memory-mapped) uint8 crop array:
+    for each index batch, a worker thread gathers the rows (torch index_select releases the GIL),
+    pins them and copies them to the GPU on a side stream. Iterate with `for idx, crops in ...`."""
+
+    def __init__(self, crops_np, dev, depth=4, threads=3):
+        import queue
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # read-only memmap: torch warns, we never write
+            self.t = torch.from_numpy(crops_np)
+        self.dev, self.depth, self.threads, self.queue = dev, depth, threads, queue
+
+    def run(self, batches):
+        """batches: list of CPU int64 index tensors. Yields (idx on GPU, uint8 crops on GPU) in order."""
+        q_out = {}
+        cv = threading.Condition()
+        nxt = [0]
+        err = []
+
+        def work(wi):
+            stream = torch.cuda.Stream(self.dev)
+            try:
+                for k in range(wi, len(batches), self.threads):
+                    with cv:
+                        cv.wait_for(lambda: k < nxt[0] + self.depth or err)
+                        if err:
+                            return
+                    idx = batches[k]
+                    order = torch.argsort(idx)
+                    rows = torch.index_select(self.t, 0, idx[order]).pin_memory()
+                    with torch.cuda.stream(stream):
+                        g = rows.to(self.dev, non_blocking=True)
+                        gi = idx[order].to(self.dev, non_blocking=True)
+                    stream.synchronize()
+                    with cv:
+                        q_out[k] = (gi, g)
+                        cv.notify_all()
+            except Exception as e:  # surfaced in the consumer
+                with cv:
+                    err.append(e)
+                    cv.notify_all()
+
+        ws = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(self.threads)]
+        for w in ws:
+            w.start()
+        cur = torch.cuda.current_stream(self.dev)
+        for k in range(len(batches)):
+            with cv:
+                cv.wait_for(lambda: k in q_out or err)
+                if err:
+                    raise err[0]
+                gi, g = q_out.pop(k)
+                nxt[0] = k + 1
+                cv.notify_all()
+            g.record_stream(cur)
+            gi.record_stream(cur)
+            yield gi, g
+        for w in ws:
+            w.join()

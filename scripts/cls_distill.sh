@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Stage-2 classifier, distillation round: packing, teacher training, student distillation and
+# evaluation (Windows venv; caches in %USERPROFILE%\brandmask-ml\cls_cache).
+# Every GPU run holds the shared GPU lock (logs/gpu.lock, flock) for its whole duration, one lock
+# per run, so that timing jobs of other agents can get in between runs.
+#
+#   scripts/cls_distill.sh pack --name NAME --sets "SET ..." [--refs "DIR ..."]
+#       ml/cls_pack.py -> cls_cache/packs/NAME (CPU only).                  window cls-pack
+#   scripts/cls_distill.sh teacher --pack NAME --ckpt NAME [--epochs 30]
+#       ml/train_classifier.py dino, input 112, alpha 0.5.                 window cls-teacher
+#   scripts/cls_distill.sh student --pack NAME --teacher CKPT --run NAME:ARCH:KD:EMB:PROTOS:EPOCHS [--run ...]
+#       [--extra "ARGS"]  ml/train_student.py, runs one after another.     window cls-student
+#   scripts/cls_distill.sh eval --groups "G=SET,SET ..." [--refs refs_v20.npz] [--results results2] CKPT...
+#       ml/eval_classifier.py (CKPT = checkpoint name in cls_cache/ckpt).   window cls-eval
+# Logs: logs/cls-<command>.log.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/_tmux.sh
+cmd="${1:-}"
+case "$cmd" in
+    pack|teacher|student|eval) ;;
+    *) echo "usage: $0 pack|teacher|student|eval ..." >&2; exit 2 ;;
+esac
+in_tmux_window "cls-$cmd" "$@"
+shift
+
+WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
+py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
+cache="$WIN_HOME/brandmask-ml/cls_cache"
+lock=/home/schulace/prog/adfucker/logs/gpu.lock
+w() { wslpath -w "$1"; }
+run_py() { "$py" "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
+# gpu_py ARGS...: run_py under the exclusive GPU lock (held until the python process exits)
+gpu_py() {
+    log "waiting for the GPU lock"
+    flock "$lock" "$py" "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
+    log "GPU lock released"
+}
+common=(--cache "$(w "$cache")" --library "$(w data/library_bench)" --spend "$(w ml/brand_spend.tsv)")
+
+case "$cmd" in
+pack)
+    name=""; sets=""; refs=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --name) name="$2"; shift 2 ;;
+            --sets) sets="$2"; shift 2 ;;
+            --refs) refs="$2"; shift 2 ;;
+            *) echo "unknown option $1" >&2; exit 2 ;;
+        esac
+    done
+    rargs=()
+    for r in $refs; do rargs+=("$(w "$cache/$r")"); done
+    sargs=()
+    for s in $sets; do sargs+=("$s"); done
+    log "pack $name: sets $sets; refs $refs"
+    run_py "$(w ml/cls_pack.py)" --cache "$(w "$cache")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
+        ${rargs[@]+--refs "${rargs[@]}"}
+    [[ -f "$cache/packs/$name/meta.npz" ]] || { log "packing failed"; exit 1; }
+    ;;
+teacher)
+    pack=""; ck=""; epochs=30
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --pack) pack="$2"; shift 2 ;;
+            --ckpt) ck="$2"; shift 2 ;;
+            --epochs) epochs="$2"; shift 2 ;;
+            *) echo "unknown option $1" >&2; exit 2 ;;
+        esac
+    done
+    out="$cache/ckpt/$ck.pt"
+    if [[ -f "$out" ]]; then log "have $out"; exit 0; fi
+    log "train teacher dino input 112 alpha 0.5 on pack $pack ($epochs epochs) -> $out"
+    gpu_py "$(w ml/train_classifier.py)" "${common[@]}" --arch dino --input 112 --alpha 0.5 --epochs "$epochs" \
+        --batch 512 --pack "$(w "$cache/packs/$pack")" --out "$(w "$out")"
+    [[ -f "$out" ]] || { log "teacher training failed"; exit 1; }
+    ;;
+student)
+    pack=""; teacher=""; runs=(); extra=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --pack) pack="$2"; shift 2 ;;
+            --teacher) teacher="$2"; shift 2 ;;
+            --run) runs+=("$2"); shift 2 ;;
+            --extra) extra="$2"; shift 2 ;;
+            *) echo "unknown option $1" >&2; exit 2 ;;
+        esac
+    done
+    for r in "${runs[@]}"; do
+        IFS=: read -r name arch kd emb protos epochs <<<"$r"
+        out="$cache/ckpt/$name.pt"
+        if [[ -f "$out" ]]; then log "have $out"; continue; fi
+        targs=()
+        [[ -n "$teacher" ]] && targs=(--teacher "$(w "$cache/ckpt/$teacher.pt")")
+        log "student $name: $arch kd $kd emb $emb protos $protos epochs $epochs $extra"
+        # shellcheck disable=SC2086
+        gpu_py "$(w ml/train_student.py)" "${common[@]}" --pack "$(w "$cache/packs/$pack")" "${targs[@]}" \
+            --arch "$arch" --kd "$kd" --emb "$emb" --init-protos "$protos" --epochs "$epochs" --out "$(w "$out")" $extra
+        [[ -f "$out" ]] || { log "student $name failed"; exit 1; }
+    done
+    ;;
+eval)
+    groups="new=cls_test_fg old=eval2_fg,eval2_proc,eval_curved_fg"; refs=refs_v20.npz; results=results2; cks=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --groups) groups="$2"; shift 2 ;;
+            --refs) refs="$2"; shift 2 ;;
+            --results) results="$2"; shift 2 ;;
+            *) cks+=("$(w "$cache/ckpt/$1.pt")"); shift ;;
+        esac
+    done
+    log "evaluate ${#cks[@]} checkpoints on $groups"
+    gpu_py "$(w ml/eval_classifier.py)" "${common[@]}" --refs "$(w "$cache/$refs")" --out-dir "$(w "$cache/$results")" \
+        --groups "$groups" "${cks[@]}"
+    ;;
+esac
+log "done"

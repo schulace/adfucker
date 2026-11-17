@@ -3,7 +3,9 @@ for each library variant, N random synthetic views of its rgba.png (perspective,
 rotation, lighting, blur, JPEG) composited on random training-footage crops, framed with the
 same crop rule as the extractor (square = 1.2 x the logo's longest side) at 128x128.
 
-Output: <out>.npz with crops uint8 [V*N,128,128,3], variant int16 [V*N].
+Output: <out>.npz with crops uint8 [V*N,128,128,3], variant int16 [V*N]; or, if --out does not end
+in .npz, a directory with crops.npy (written through a memory map, for view sets of several GB)
+and variant.npy.
 Usage: python cls_refs.py --library L --footage D --frames-train D --out F [--views 20] [--workers 8]
 """
 import argparse
@@ -100,7 +102,14 @@ def main():
     for name in sorted(os.listdir(a.frames_train)):
         frames += sorted(str(p) for p in (Path(a.footage) / name).glob("*.png"))
     print(f"{len(variants)} variants x {a.views} views on {len(frames)} footage frames", flush=True)
-    crops = np.zeros((len(variants) * a.views, OUT, OUT, 3), np.uint8)
+    as_dir = not a.out.endswith(".npz")
+    if as_dir:
+        tmp_dir = Path(a.out + ".tmp")
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        crops = np.lib.format.open_memmap(tmp_dir / "crops.npy", mode="w+", dtype=np.uint8,
+                                          shape=(len(variants) * a.views, OUT, OUT, 3))
+    else:
+        crops = np.zeros((len(variants) * a.views, OUT, OUT, 3), np.uint8)
     jobs = [(i, str(lib / v / "rgba.png"), a.views, a.seed) for i, v in enumerate(variants)]
     with Pool(a.workers, initializer=init, initargs=(frames,)) as pool:
         for k, (vi, c) in enumerate(pool.imap_unordered(render_variant, jobs, chunksize=4)):
@@ -108,6 +117,13 @@ def main():
             if (k + 1) % 100 == 0:
                 print(f"  {k + 1}/{len(variants)}", flush=True)
     variant = np.repeat(np.arange(len(variants), dtype=np.int16), a.views)
+    if as_dir:
+        crops.flush()
+        del crops
+        np.save(tmp_dir / "variant.npy", variant)
+        os.replace(tmp_dir, a.out)
+        print(f"wrote {a.out}", flush=True)
+        return
     tmp = a.out + ".tmp.npz"
     np.savez(tmp, crops=crops, variant=variant)
     os.replace(tmp, a.out)

@@ -4,18 +4,23 @@ and augmentation run on the GPU.
 
 Usage: python train_classifier.py --cache C --arch dino|mnv3|resnet [--input N] [--alpha A]
            [--epochs 30] [--batch 512] [--out C/ckpt/NAME.pt] --library L --spend TSV
+           [--pack C/packs/NAME]
+--pack trains on a memory-mapped pack (ml/cls_pack.py) instead of --train-sets/--extra-refs; crops
+that do not fit the GPU are gathered by background threads (cls_common.HostBatches).
+Resumable: the state after every epoch is kept in <out>.resume.pt until the run finishes.
 """
 import argparse
 import json
 import math
+import os
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from cls_common import (KIND_POS, MODELS, SIZES, Classifier, GpuUtil, Hierarchy, Labels, embed_all, hier_loss,
-                        load_shards, log, train_batch)
+from cls_common import (KIND_POS, MODELS, SIZES, Classifier, GpuUtil, Hierarchy, HostBatches, Labels, embed_all,
+                        hier_loss, load_pack, load_shards, log, train_batch)
 
 TRAIN_SETS = ["cls_train_fg_a", "cls_train_fg_b", "cls_train_proc"]
 VAL_SET = "cls_val_fg"
@@ -57,6 +62,7 @@ def main():
     ap.add_argument("--gpu-crops-gb", type=float, default=2.5,
                     help="keep training crops on the GPU up to this size; beyond it in pinned host memory")
     ap.add_argument("--extra-refs", default="", help="npz of rendered template views (cls_refs.py) added as clean positives")
+    ap.add_argument("--pack", default="", help="packed training set (cls_pack.py); replaces --train-sets / --extra-refs")
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     dev = torch.device("cuda")
@@ -65,35 +71,42 @@ def main():
     hier = Hierarchy(labels, dev)
 
     cache = Path(a.cache)
-    tr = load_shards([cache / s for s in a.train_sets])
     va = load_shards([cache / a.val_set])
     n_extra = 0
-    if a.extra_refs:
-        rz = np.load(a.extra_refs)
-        n_extra = len(rz["variant"])
-        tr["crops"] = np.concatenate([tr["crops"], rz["crops"]])
-        tr["variant"] = np.concatenate([tr["variant"], rz["variant"].astype(tr["variant"].dtype)])
-        tr["kind"] = np.concatenate([tr["kind"], np.full(n_extra, KIND_POS, tr["kind"].dtype)])
-        log(f"+ {n_extra} rendered template views from {a.extra_refs}")
+    if a.pack:
+        crops_np, tr = load_pack(a.pack)
+        n_extra = int((tr["src"] == 1).sum())
+        a.train_sets = tr["names"]["sets"] + tr["names"]["refs"]
+        log(f"pack {a.pack}: {len(crops_np)} crops ({n_extra} rendered views)")
+    else:
+        tr = load_shards([cache / s for s in a.train_sets])
+        if a.extra_refs:
+            rz = np.load(a.extra_refs)
+            n_extra = len(rz["variant"])
+            tr["crops"] = np.concatenate([tr["crops"], rz["crops"]])
+            tr["variant"] = np.concatenate([tr["variant"], rz["variant"].astype(tr["variant"].dtype)])
+            tr["kind"] = np.concatenate([tr["kind"], np.full(n_extra, KIND_POS, tr["kind"].dtype)])
+            tr["src"] = np.concatenate([np.zeros(len(tr["kind"]) - n_extra, np.int8), np.ones(n_extra, np.int8)])
+            log(f"+ {n_extra} rendered template views from {a.extra_refs}")
+        crops_np = tr["crops"]
     tv, td, tb = labels.targets(tr["kind"], tr["variant"])
     w = labels.sample_weights(tr["kind"], tr["variant"], a.alpha)
     n = len(tv)
     counts = np.bincount(tr["kind"], minlength=4)
     pos = tr["kind"] == KIND_POS
-    n_syn = len(pos) - n_extra  # variants seen in synth clips (rendered views cover all)
-    seen_v = np.unique(tr["variant"][:n_syn][pos[:n_syn]])
+    syn = tr["src"] == 0 if "src" in tr else np.ones(len(pos), bool)
+    seen_v = np.unique(tr["variant"][syn & pos])  # variants seen in synth clips (rendered views cover all)
     log(f"train: {n} crops (pos {counts[0]}, unknown {counts[1]}, footage {counts[2]}, look-alike {counts[3]}); "
         f"variants seen {len(seen_v)}/{labels.nv}, designs {len(np.unique(labels.v2d[seen_v]))}/{labels.nd}, "
         f"brands {len(np.unique(labels.v2b[seen_v]))}/{labels.nb}; val {len(va['kind'])} crops")
-    crops = torch.from_numpy(tr["crops"])
-    crops_on_gpu = crops.numel() / 1e9 <= a.gpu_crops_gb
-    crops = crops.to(dev) if crops_on_gpu else crops.pin_memory()
+    crops_on_gpu = crops_np.size / 1e9 <= a.gpu_crops_gb
+    crops = torch.from_numpy(np.ascontiguousarray(crops_np)).to(dev) if crops_on_gpu else HostBatches(crops_np, dev)
     tv_t, td_t, tb_t = (torch.from_numpy(t).to(dev) for t in (tv, td, tb))
     w_t = torch.from_numpy(w).float().to(dev)
     _, _, vtb = labels.targets(va["kind"], va["variant"])
     val = {"crops": torch.from_numpy(va["crops"]).to(dev), "tb": torch.from_numpy(vtb).to(dev),
            "kind_t": torch.from_numpy(va["kind"]).to(dev), "jit_t": torch.from_numpy(va["jit"]).to(dev)}
-    log(f"training crops {crops.numel() / 1e9:.2f} GB {'on the GPU' if crops_on_gpu else 'in pinned host memory'}, "
+    log(f"training crops {crops_np.size / 1e9:.2f} GB {'on the GPU' if crops_on_gpu else 'in host memory (background gather)'}, "
         f"val {val['crops'].numel() / 1e9:.2f} GB on the GPU; arch {a.arch} input {n_in} alpha {a.alpha}")
 
     model = Classifier(a.arch, labels.nv).to(dev)
@@ -115,20 +128,33 @@ def main():
 
     g = torch.Generator(device=dev)
     g.manual_seed(a.seed)
+    gperm = torch.Generator()
+    gperm.manual_seed(a.seed)
+    step, hist, ep0 = 0, [], 0
+    resume = Path(a.out + ".resume.pt")
+    if resume.exists():
+        r = torch.load(resume, map_location=dev, weights_only=False)
+        model.load_state_dict(r["model"])
+        opt.load_state_dict(r["opt"])
+        g.set_state(r["g"].cpu())
+        gperm.set_state(r["gperm"].cpu())
+        step, hist, ep0 = r["step"], r["hist"], r["epoch"]
+        log(f"resumed from {resume} after epoch {ep0}")
     gpu = GpuUtil()
-    step = 0
-    hist = []
-    for ep in range(a.epochs):
+    for ep in range(ep0, a.epochs):
         t0 = time.time()
-        perm = torch.randperm(n, device=dev, generator=g)
+        perm = torch.randperm(n, generator=gperm)
+        batches = [perm[i:i + a.batch] for i in range(0, n, a.batch)]
+        if crops_on_gpu:
+            src = ((b.to(dev), crops[b.to(dev)]) for b in batches)
+        else:
+            src = crops.run(batches)
         tot, cnt = 0.0, 0
-        for i in range(0, n, a.batch):
-            idx = perm[i:i + a.batch]
+        for idx, cb in src:
             f = min(1.0, (step + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, step / total)))
             for pg, b0 in zip(opt.param_groups, base):
                 pg["lr"] = b0 * f
             with torch.no_grad():
-                cb = crops[idx] if crops_on_gpu else crops[idx.cpu()].pin_memory().to(dev, non_blocking=True)
                 x = train_batch(cb, n_in, g).contiguous(memory_format=torch.channels_last)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 e = model.embed(x)
@@ -137,16 +163,20 @@ def main():
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
-            tot += loss.item() * len(idx)
+            tot += loss.detach() * len(idx)
             cnt += len(idx)
             step += 1
         torch.cuda.synchronize()
+        tot = float(tot)
         util, ns = gpu.take()
         v = validate(model, hier, val, n_in)
         gpu.take()  # drop validation samples
         hist.append({"epoch": ep + 1, "loss": tot / cnt, "gpu_util": util, **v})
         log(f"epoch {ep + 1:3d} loss {tot / cnt:.4f} | " + " ".join(f"{k} {x:.3f}" for k, x in v.items())
             + f" | GPU {util:.0f}% ({ns} samples) {time.time() - t0:.1f}s")
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "g": g.get_state(), "gperm": gperm.get_state(),
+                    "step": step, "hist": hist, "epoch": ep + 1}, str(resume) + ".tmp")
+        os.replace(str(resume) + ".tmp", resume)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"arch": a.arch, "nv": labels.nv, "input": n_in, "alpha": a.alpha, "epochs": a.epochs,
@@ -155,6 +185,7 @@ def main():
                 "train_sets": a.train_sets}, out)
     json.dump(hist, open(out.with_suffix(".history.json"), "w"), indent=1)
     utils = [h["gpu_util"] for h in hist if not math.isnan(h["gpu_util"])]
+    resume.unlink(missing_ok=True)
     log(f"saved {out}; mean training GPU utilisation {np.mean(utils):.0f}%")
 
 

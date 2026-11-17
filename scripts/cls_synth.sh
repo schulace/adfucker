@@ -8,8 +8,14 @@
 #   data/synth/cls_train_fg_b  150 clips seed 9102  footage backgrounds
 #   data/synth/cls_train_proc  100 clips seed 9202  procedural backgrounds
 #   data/synth/cls_val_fg       40 clips seed 9303  footage backgrounds
-# Usage: scripts/cls_synth.sh [--bin PATH] [--set NAME:CLIPS:SEED[:fg]]...
-#   --set replaces the default list (fg = footage backgrounds, else procedural).
+#   stage-2 distillation round (run with --set):
+#   data/synth/cls_test_fg     800 clips seed 9401  held-out footage (data/footage/frames_test =
+#                                                    sorted clips 0-19; frames_train = 20-47)
+#   data/synth/cls_train_fg_d 1200 clips seed 9104  footage backgrounds (frames_train)
+#   data/synth/cls_train_proc_b 300 clips seed 9204 procedural backgrounds
+# Usage: scripts/cls_synth.sh [--bin PATH] [--set NAME:CLIPS:SEED[:fg|:test]]...
+#   --set replaces the default list (fg = training footage backgrounds, test = held-out footage
+#   backgrounds data/footage/frames_test, else procedural).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
@@ -39,8 +45,13 @@ synth() {
 if [[ ${#sets[@]} -gt 0 ]]; then
     for s in "${sets[@]}"; do
         IFS=: read -r name clips seed bg <<<"$s"
-        if [[ "$bg" == fg ]]; then synth "$name" "$clips" "$seed" --backgrounds data/footage/frames_train
-        else synth "$name" "$clips" "$seed"; fi
+        case "$bg" in
+            fg) synth "$name" "$clips" "$seed" --backgrounds data/footage/frames_train ;;
+            test)
+                [[ -d data/footage/frames_test ]] || { log "no data/footage/frames_test"; exit 1; }
+                synth "$name" "$clips" "$seed" --backgrounds data/footage/frames_test ;;
+            *) synth "$name" "$clips" "$seed" ;;
+        esac
     done
     log "done"
     exit 0
