@@ -371,6 +371,8 @@ MODELS = {
     # plain 3x3 residual blocks, stem 32, 48/96/192 channels: 1.58 M params, 0.263 GFLOPs (0.132 GMACs)
     # depthwise-separable blocks at twice the width: 0.85 M params, 0.134 GFLOPs (0.067 GMACs)
     "s_ds": (lambda dim: StudentNet(dim, "ds", widths=(96, 192, 384)), 48, None),
+    # plain blocks, stem 48, 64/128/256 channels: 2.80 M params, 0.471 GFLOPs (capacity check)
+    "s_wide": (lambda dim: StudentNet(dim, "plain", stem=48, widths=(64, 128, 256)), 48, None),
 }
 
 
