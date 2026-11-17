@@ -17,11 +17,12 @@ use std::slice;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use criterion::{criterion_group, criterion_main, BenchmarkGroup, BenchmarkId, Criterion, SamplingMode};
+use criterion::{criterion_group, criterion_main, BenchmarkGroup, BenchmarkId, Criterion, SamplingMode, Throughput};
 use criterion::measurement::WallTime;
 use image::{GrayImage, Luma, RgbImage};
 use rayon::prelude::*;
 
+use brandmask_core::frame::{Frame, PixelFormat, YuvColor};
 use brandmask_core::geom::{pt, Pt};
 use brandmask_core::raster::to_gray;
 use brandmask_core::rng::Rng;
@@ -33,7 +34,7 @@ use brandmask_detect::proposal::ProposalModel;
 use brandmask_detect::preprocess::gpu_pyramid;
 use brandmask_detect::ransac::{ransac_homography, RansacConfig};
 use brandmask_detect::{extractor_by_name, Detector, DetectorConfig};
-use brandmask_gpu::{GpuFrameOps, GpuGray, GpuMasker};
+use brandmask_gpu::{wgpu, GpuFrameOps, GpuGray, GpuMasker};
 use brandmask_gpu::{GpuContext, GpuHashShapeMatcher, GpuShapeMatcher, HashConfig, ShapeConfig, ShapeMatch};
 use brandmask_library::edges::{build_edge_templates, EdgeConfig};
 use brandmask_library::{EdgeTemplate, Library, Route};
@@ -168,6 +169,47 @@ fn bench_preprocess(c: &mut Criterion) {
     g.bench_function("gpu_upload_gray_readback_1440p", |b| b.iter(|| ops.read_gray(&gpu_gray(&ops, black_box(&f.frame0))).unwrap()));
     // Keyframe keypoint input: half resolution + CLAHE of the resident gray, read back.
     g.bench_function("gpu_half_clahe_readback_1440p", |b| b.iter(|| gpu_prep(&ops, black_box(&g_gpu), 2.0)));
+    g.finish();
+}
+
+/// Raw frame ingest at 2560x1440: one upload of the planes + conversion to the packed RGB
+/// layout on the GPU, waited for. Pixel values do not change the cost, so the frames are
+/// synthetic (no fixtures needed). `nv12+host_rgb` adds the RGB readback the runner does for
+/// non-RGB input (the CPU stages need host RGB; RGB8 input is wrapped without a copy).
+fn bench_upload_frame(c: &mut Criterion) {
+    let ops = frame_ops();
+    let (w, h) = (2560, 1440);
+    let make = |format: PixelFormat| {
+        let mut f = Frame::new(w, h, format).unwrap();
+        f.color = YuvColor::BT709_LIMITED;
+        for (i, b) in f.data_mut().iter_mut().enumerate() {
+            *b = (i * 7 + i / 4093) as u8;
+        }
+        f
+    };
+    let wait = || ops.ctx().device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mut g = c.benchmark_group("upload_frame_1440p");
+    for format in [PixelFormat::Rgb8, PixelFormat::Nv12, PixelFormat::I420] {
+        let f = make(format);
+        let view = f.view().unwrap();
+        g.throughput(Throughput::Bytes(format.frame_bytes(w, h) as u64));
+        g.bench_function(format.ffmpeg_name(), |b| {
+            b.iter(|| {
+                let rgb = ops.upload_frame(black_box(&view)).unwrap();
+                wait();
+                rgb
+            })
+        });
+    }
+    let f = make(PixelFormat::Nv12);
+    let view = f.view().unwrap();
+    g.throughput(Throughput::Bytes(PixelFormat::Nv12.frame_bytes(w, h) as u64));
+    g.bench_function("nv12+host_rgb", |b| b.iter(|| ops.read_rgb(&ops.upload_frame(black_box(&view)).unwrap()).unwrap()));
+    // The readback alone (3 w h bytes), from an RGB frame already on the GPU.
+    let rgb = ops.upload_frame(&view).unwrap();
+    wait();
+    g.throughput(Throughput::Bytes(3 * w as u64 * h as u64));
+    g.bench_function("host_rgb_readback", |b| b.iter(|| ops.read_rgb(black_box(&rgb)).unwrap()));
     g.finish();
 }
 
@@ -449,6 +491,6 @@ fn bench_shape_hash(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = config();
-    targets = bench_preprocess, bench_extract, bench_match, bench_shape, bench_homography, bench_track, bench_mask, bench_detect_keyframe, bench_shape_hash
+    targets = bench_preprocess, bench_upload_frame, bench_extract, bench_match, bench_shape, bench_homography, bench_track, bench_mask, bench_detect_keyframe, bench_shape_hash
 }
 criterion_main!(benches);

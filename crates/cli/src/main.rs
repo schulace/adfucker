@@ -17,7 +17,9 @@ use image::{Rgb, RgbImage};
 
 use brandmask_core::geom::{pt, Pt};
 use brandmask_core::ids::VariantId;
+use brandmask_core::frame::{YuvMatrix, YuvRange};
 use brandmask_core::raster::to_gray;
+use brandmask_core::video::{RawSpec, SourceOptions};
 use brandmask_core::warp::Warp;
 use brandmask_detect::calibration::ScoreCalibration;
 use brandmask_detect::proposal::{Heatmap, ProposalModel, NATIVE_W};
@@ -117,12 +119,36 @@ enum Cmd {
         #[arg(long, default_value_t = 20.0)]
         min_px: f64,
     },
-    /// Detect, track and mask logos in a video, PNG frame dir, or a synth root.
+    /// Detect, track and mask logos in a video, PNG frame dir, y4m / raw frames, or a synth root.
+    #[command(after_help = "Raw input examples:\n  \
+        ffmpeg -i in.mkv -f rawvideo -pix_fmt nv12 - | brandmask run --input - --raw 2560x1440:nv12:30 --out out\n  \
+        ffmpeg -i in.mkv -f yuv4mpegpipe - | brandmask run --input - --out out\n  \
+        brandmask run --input clip.nv12 --raw 2560x1440:nv12:30 --out out\n  \
+        brandmask run --input clip.y4m --out out")]
     Run {
         #[arg(long, default_value = "data/library_built")]
         library: PathBuf,
+        /// A synth root (clip_*/frames), a PNG frame dir, a .y4m file (YUV4MPEG2), a file of
+        /// headerless raw frames (with --raw), any other video file (decoded by ffmpeg,
+        /// passing YUV through), or `-` for stdin (raw frames with --raw, else YUV4MPEG2).
         #[arg(long)]
         input: PathBuf,
+        /// Headerless raw frames: WxH:format[:fps], e.g. 2560x1440:nv12:30. Formats: rgb24,
+        /// bgr24, rgba, bgra, gray, nv12, i420 (yuv420p), i444 (yuv444p); tightly packed,
+        /// planes back to back. Without fps, --fps applies.
+        #[arg(long, value_name = "WxH:FORMAT[:FPS]")]
+        raw: Option<RawSpec>,
+        /// YUV -> RGB matrix for YUV input (bt601 | bt709). Default: the stream's tag (ffmpeg
+        /// inputs), else bt709 above 576 rows, bt601 below.
+        #[arg(long)]
+        yuv_matrix: Option<YuvMatrix>,
+        /// YUV range (limited | full). Default: the stream's tag / y4m XCOLORRANGE, else limited.
+        #[arg(long)]
+        yuv_range: Option<YuvRange>,
+        /// Have ffmpeg convert video files to rgb24 on the CPU instead of passing YUV
+        /// through to the GPU converter.
+        #[arg(long)]
+        ffmpeg_rgb: bool,
         #[arg(long)]
         out: PathBuf,
         #[arg(long)]
@@ -347,7 +373,7 @@ fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cmd_run(library: &Path, input: &Path, out: &Path, profile: Option<PathBuf>, extractor: Option<String>, keyframe_every: usize, proposal: Option<&Path>, scores: Option<&Path>, min_confidence: f64, work_side: Option<u32>, serial: bool, set: &[String], fps: f64, no_occlusion: bool, masks_only: bool, video: bool, force: bool) -> Result<()> {
+fn cmd_run(library: &Path, input: &Path, source: SourceOptions, out: &Path, profile: Option<PathBuf>, extractor: Option<String>, keyframe_every: usize, proposal: Option<&Path>, scores: Option<&Path>, min_confidence: f64, work_side: Option<u32>, serial: bool, set: &[String], fps: f64, no_occlusion: bool, masks_only: bool, video: bool, force: bool) -> Result<()> {
     let lib = Library::load(library)?;
     let profile = match profile {
         Some(p) => Profile::load(&p)?,
@@ -367,7 +393,7 @@ fn cmd_run(library: &Path, input: &Path, out: &Path, profile: Option<PathBuf>, e
     if !detector.has_keypoint_index() {
         stamp("warning: library has no keypoint features (built with --no-features?); only the shape matcher will run");
     }
-    let opts = RunOptions { keyframe_every, fps, occlusion: !no_occlusion, write_frames: !masks_only, video_out: video, force, work_side, pipelined: !serial };
+    let opts = RunOptions { keyframe_every, fps, occlusion: !no_occlusion, write_frames: !masks_only, video_out: video, force, work_side, pipelined: !serial, source };
     let mut runner = Runner::new(&lib, detector, profile, opts);
     let jobs = resolve_inputs(input, out)?;
     stamp(&format!("run: {} input(s) -> {}", jobs.len(), out.display()));
@@ -586,7 +612,10 @@ fn main() -> Result<()> {
         }
         Cmd::BuildLibrary { src, out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot } => cmd_build_library(&src, &out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot),
         Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px),
-        Cmd::Run { library, input, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, serial, set, fps, no_occlusion, masks_only, video, force } => cmd_run(&library, &input, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, serial, &set, fps, no_occlusion, masks_only, video, force),
+        Cmd::Run { library, input, raw, yuv_matrix, yuv_range, ffmpeg_rgb, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, serial, set, fps, no_occlusion, masks_only, video, force } => {
+            let source = SourceOptions { raw, matrix: yuv_matrix, range: yuv_range, ffmpeg_rgb };
+            cmd_run(&library, &input, source, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, serial, &set, fps, no_occlusion, masks_only, video, force)
+        }
         Cmd::DetectImage { library, image, out, extractor } => cmd_detect_image(&library, &image, &out, extractor),
         Cmd::TraceFrame { library, image, out, proposal, scores, extractor } => {
             let lib = Library::load(&library)?;
