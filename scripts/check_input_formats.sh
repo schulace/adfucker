@@ -15,9 +15,11 @@
 # binary mask IoU, detection records, per-frame (brand, variant, action) sets; plus
 # `brandmask eval` against the clip's ground truth.
 #
-# Usage: scripts/check_input_formats.sh [--name N] [--out DIR] [--fps F] CLIP... [-- run args...]
-#   --name  job / tmux window name (default input-check)
-#   --out   output root (default data/runs/<name>; one dir per clip)
+# Usage: scripts/check_input_formats.sh [--name N] [--out DIR] [--fps F] [--resume] CLIP... [-- run args...]
+#   --name    job / tmux window name (default input-check)
+#   --out     output root (default data/runs/<name>; one dir per clip)
+#   --resume  keep earlier results: reuse converted inputs and skip runs that finished
+#             (DONE marker and exit status 0 in the log); others are redone from scratch
 #   run args  passed to every run, e.g. --library data/library_bench --proposal M.json
 #             --scores C.json --masks-only
 # Env: BIN brandmask binary (default target/release/brandmask, rebuilt first).
@@ -25,12 +27,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 all=("$@")
-name=""; out=""; fps=30
+name=""; out=""; fps=30; resume=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --name) name="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --fps) fps="$2"; shift 2 ;;
+        --resume) resume=1; shift ;;
         *) break ;;
     esac
 done
@@ -100,13 +103,20 @@ EOF
 for clip in "${clips[@]}"; do
     cn="$(basename "$clip")"
     d="$out/$cn"
-    rm -rf "${d:?}"
+    if [[ $resume -eq 1 && -f "$d/compared" ]]; then
+        log "== $cn: already compared, skipping"
+        continue
+    fi
+    [[ $resume -eq 1 ]] || rm -rf "${d:?}"
     mkdir -p "$d/in" "$d/gt"
     ln -sfn "$(realpath "$clip")" "$d/gt/$cn"
     frames="$clip/frames"
     size="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$frames/000000.png")"
     log "== $cn: ${size} frames from $frames"
 
+    if [[ $resume -eq 1 && -f "$d/in/converted" ]]; then
+        log "converted inputs present, reusing"
+    else
     log "convert: rgb24 raw, y4m (4:2:0, BT.709 limited), nv12 raw + i420 raw (repacked from the y4m), rawvideo mkv"
     ffmpeg -nostdin -v error -y -framerate "$fps" -i "$frames/%06d.png" -f rawvideo -pix_fmt rgb24 "$d/in/clip.rgb" 2>&1 | tee -a "$LOG"
     ffmpeg -nostdin -v error -y -framerate "$fps" -i "$frames/%06d.png" -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" \
@@ -124,9 +134,11 @@ for clip in "${clips[@]}"; do
     head -c 120 "$d/in/clip.y4m" | head -n 1 | tee -a "$LOG"
     ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt,color_space,color_range -of csv=p=0 "$d/in/clip.mkv" 2>&1 | sed 's/^/mkv: /' | tee -a "$LOG"
     ls -l "$d/in" | tee -a "$LOG"
+    touch "$d/in/converted"
+    fi
 
-    # run_variant NAME STDIN_FILE|"" INPUT_ARGS...: fresh run into $d/NAME/<clip>, then eval.
-    run_variant() {
+    # run_one NAME STDIN_FILE|"" INPUT_ARGS...: fresh run into $d/NAME/<clip>; fails if the run did.
+    run_one() {
         local v="$1" stdin="$2"; shift 2
         local o="$d/$v/$cn" st=0
         log "run $v: ${stdin:+cat $stdin | }brandmask run $*"
@@ -137,7 +149,21 @@ for clip in "${clips[@]}"; do
         fi
         grep -E 'ms/frame|stage busy|error|Error|panick' "$d/$v.log" | tail -n 4 | tee -a "$LOG"
         log "$v exit status $st"
-        [[ $st -eq 0 ]] || return 0
+        [[ $st -eq 0 ]]
+    }
+
+    # run_variant NAME STDIN_FILE|"" INPUT_ARGS...: run_one (unless resumed and done), then eval.
+    run_variant() {
+        local v="$1" stdin="$2"; shift 2
+        local o="$d/$v/$cn"
+        if [[ $resume -eq 1 && -f "$o/DONE" ]]; then
+            # The runner writes DONE after all its output.
+            log "$v: finished earlier, skipping the run"
+            [[ -f "$d/eval_$v/metrics.md" ]] && return 0
+        else
+            rm -rf "${d:?}/$v" "$d/eval_$v"
+            run_one "$v" "$stdin" "$@" || return 0
+        fi
         "$bin" eval --gt "$d/gt" --pred "$d/$v" --out "$d/eval_$v" --previews 0 >"$d/eval_$v.log" 2>&1 || log "$v: eval failed (see $d/eval_$v.log)"
         grep -E '^\| (all|flat >=80px) ' "$d/eval_$v.log" | head -n 2 | sed "s/^/$v /" | tee -a "$LOG"
     }
@@ -160,6 +186,7 @@ for clip in "${clips[@]}"; do
     done
     if [[ -f "$d/mkv_rgb/$cn/detections.jsonl" ]]; then compare "$cn mkv_rgb vs y4m" "$d/y4m/$cn" "$d/mkv_rgb/$cn"; fi
     log "drop converted inputs of $cn"
-    rm -f "$d/in/clip.rgb" "$d/in/clip.y4m" "$d/in/clip.nv12" "$d/in/clip.i420" "$d/in/clip.mkv"
+    rm -f "$d/in/clip.rgb" "$d/in/clip.y4m" "$d/in/clip.nv12" "$d/in/clip.i420" "$d/in/clip.mkv" "$d/in/converted"
+    touch "$d/compared"
 done
 log "done"
