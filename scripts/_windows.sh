@@ -24,7 +24,9 @@ win_sync_data() {
     local p
     for p in "$@"; do
         mkdir -p "$WIN_DEST/$(dirname "$p")"
-        rsync -a --delete "$p" "$WIN_DEST/$(dirname "$p")/"
+        # -L: worktrees link data/ entries to the main checkout; Windows cannot follow WSL
+        # symlinks, so copy what they point to.
+        rsync -aL --delete "$p" "$WIN_DEST/$(dirname "$p")/"
     done
 }
 
