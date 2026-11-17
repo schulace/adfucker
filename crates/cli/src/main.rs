@@ -145,6 +145,10 @@ enum Cmd {
         /// Detect and track at this longest side (e.g. 1280); masks stay full resolution.
         #[arg(long)]
         work_side: Option<u32>,
+        /// Run all stages in sequence on one thread (default: decode, keyframe detection and
+        /// writing on their own threads, overlapped; identical output).
+        #[arg(long)]
+        serial: bool,
         /// Override a detector setting, key=value (repeatable; ablations).
         #[arg(long = "set")]
         set: Vec<String>,
@@ -343,7 +347,7 @@ fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cmd_run(library: &Path, input: &Path, out: &Path, profile: Option<PathBuf>, extractor: Option<String>, keyframe_every: usize, proposal: Option<&Path>, scores: Option<&Path>, min_confidence: f64, work_side: Option<u32>, set: &[String], fps: f64, no_occlusion: bool, masks_only: bool, video: bool, force: bool) -> Result<()> {
+fn cmd_run(library: &Path, input: &Path, out: &Path, profile: Option<PathBuf>, extractor: Option<String>, keyframe_every: usize, proposal: Option<&Path>, scores: Option<&Path>, min_confidence: f64, work_side: Option<u32>, serial: bool, set: &[String], fps: f64, no_occlusion: bool, masks_only: bool, video: bool, force: bool) -> Result<()> {
     let lib = Library::load(library)?;
     let profile = match profile {
         Some(p) => Profile::load(&p)?,
@@ -363,7 +367,7 @@ fn cmd_run(library: &Path, input: &Path, out: &Path, profile: Option<PathBuf>, e
     if !detector.has_keypoint_index() {
         stamp("warning: library has no keypoint features (built with --no-features?); only the shape matcher will run");
     }
-    let opts = RunOptions { keyframe_every, fps, occlusion: !no_occlusion, write_frames: !masks_only, video_out: video, force, work_side };
+    let opts = RunOptions { keyframe_every, fps, occlusion: !no_occlusion, write_frames: !masks_only, video_out: video, force, work_side, pipelined: !serial };
     let mut runner = Runner::new(&lib, detector, profile, opts);
     let jobs = resolve_inputs(input, out)?;
     stamp(&format!("run: {} input(s) -> {}", jobs.len(), out.display()));
@@ -582,7 +586,7 @@ fn main() -> Result<()> {
         }
         Cmd::BuildLibrary { src, out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot } => cmd_build_library(&src, &out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot),
         Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px),
-        Cmd::Run { library, input, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, set, fps, no_occlusion, masks_only, video, force } => cmd_run(&library, &input, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, &set, fps, no_occlusion, masks_only, video, force),
+        Cmd::Run { library, input, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, serial, set, fps, no_occlusion, masks_only, video, force } => cmd_run(&library, &input, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, serial, &set, fps, no_occlusion, masks_only, video, force),
         Cmd::DetectImage { library, image, out, extractor } => cmd_detect_image(&library, &image, &out, extractor),
         Cmd::TraceFrame { library, image, out, proposal, scores, extractor } => {
             let lib = Library::load(&library)?;

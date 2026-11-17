@@ -17,12 +17,12 @@ pub struct VideoInfo {
     pub frames: Option<usize>,
 }
 
-pub trait VideoSource {
+pub trait VideoSource: Send {
     fn info(&self) -> VideoInfo;
     fn next_frame(&mut self) -> Result<Option<RgbImage>>;
 }
 
-pub trait VideoSink {
+pub trait VideoSink: Send {
     fn write(&mut self, frame: &RgbImage) -> Result<()>;
     fn finish(self: Box<Self>) -> Result<()>;
 }
