@@ -65,6 +65,9 @@ pub struct ShapeMatch {
 /// best bands first, so a flood of weak hits (cluttered texture) cannot crowd out the best.
 const HIT_BANDS: u32 = 16;
 const HIT_KEEP: usize = 1 << 18;
+/// Most re-runs with the bands zoomed into the top of the score range (see
+/// [`GpuShapeMatcher::match_levels`]).
+const MAX_ZOOMS: usize = 6;
 /// Pyramid levels are tagged in the top 8 bits of a hit's template word.
 const MAX_LEVELS: usize = 256;
 const MAX_TEMPLATES: usize = 1 << 24;
@@ -105,7 +108,7 @@ struct MatchParams {
     free_bits: u32,
     bands: u32,
     threshold: f32,
-    _pad: u32,
+    band_lo: f32,
 }
 
 #[repr(C)]
@@ -231,14 +234,10 @@ impl GpuShapeMatcher {
         self.match_levels(&refs)
     }
 
-    /// Levels as (packed gray buffer, width, height).
-    fn match_levels(&self, levels: &[(&wgpu::Buffer, u32, u32)]) -> Result<Vec<(usize, ShapeMatch)>> {
-        if levels.len() > MAX_LEVELS || self.jobs.len() > MAX_TEMPLATES {
-            bail!("{} pyramid levels / {} templates exceed the hit encoding ({MAX_LEVELS} / {MAX_TEMPLATES})", levels.len(), self.jobs.len());
-        }
-        if self.jobs.is_empty() {
-            return Ok(Vec::new());
-        }
+    /// One matching pass over all levels with the score bands spanning `band_lo`..1. Returns
+    /// the raw hits of the best bands (until HIT_KEEP) and, if one of those bands overflowed,
+    /// its lower edge (as a score fraction).
+    fn run_pass(&self, levels: &[(&wgpu::Buffer, u32, u32)], band_lo: f32) -> Result<(Vec<[u32; 4]>, Option<f32>)> {
         let ctx = &self.ctx;
         let stride = self.cfg.spread.max(1);
         let per_submit = TEMPLATES_PER_SUBMIT.min(ctx.limits.max_compute_workgroups_per_dimension as usize);
@@ -268,7 +267,7 @@ impl GpuShapeMatcher {
                     queued = 0;
                 }
                 queued += work;
-                let p = ctx.uniform("shape-params", &MatchParams { w, h, stride, gw, gh, template_base: base as u32, cap, level: level as u32, free_bits: self.cfg.free_bits.min(8), bands: HIT_BANDS, threshold: self.cfg.threshold, _pad: 0 });
+                let p = ctx.uniform("shape-params", &MatchParams { w, h, stride, gw, gh, template_base: base as u32, cap, level: level as u32, free_bits: self.cfg.free_bits.min(8), bands: HIT_BANDS, threshold: self.cfg.threshold, band_lo });
                 let bg = ctx.bind_group(&self.matcher, &[&p, &spread, &self.templates, &self.features, &counter, &hits]);
                 {
                     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shape-match"), timestamp_writes: None });
@@ -282,20 +281,51 @@ impl GpuShapeMatcher {
             keep.extend(maps);
         }
         ctx.queue.submit([enc.finish()]);
-        // Best bands first until HIT_KEEP hits; only a kept band that overflowed loses hits
-        // that would have been returned.
+        // Best bands first until HIT_KEEP hits; the first kept band that overflowed would
+        // lose an arbitrary (GPU-scheduling dependent) subset of its hits.
         let counts: Vec<u32> = ctx.read_back(&counter, HIT_BANDS as usize)?;
         let mut raw: Vec<[u32; 4]> = Vec::new();
+        let width = (1.0 - band_lo) / HIT_BANDS as f32;
         for b in (0..HIT_BANDS as usize).rev() {
             if raw.len() >= HIT_KEEP {
                 break;
             }
             let n = counts[b].min(cap) as usize;
-            if counts[b] > cap {
-                eprintln!("warning: shape matcher score band {b}/{HIT_BANDS} produced {} hits, kept {cap}", counts[b]);
-            }
             raw.extend(ctx.read_back_at::<[u32; 4]>(&hits, b * cap as usize, n)?);
+            if counts[b] > cap {
+                return Ok((raw, Some(band_lo + b as f32 * width)));
+            }
         }
+        Ok((raw, None))
+    }
+
+    /// Levels as (packed gray buffer, width, height). Returns the best-scoring placements:
+    /// when a band that would be returned overflows its buffer, the pass is re-run with the
+    /// bands zoomed into the range from that band's lower edge up, so the hits kept never
+    /// depend on the order GPU threads happened to write them (only exact score ties can).
+    fn match_levels(&self, levels: &[(&wgpu::Buffer, u32, u32)]) -> Result<Vec<(usize, ShapeMatch)>> {
+        if levels.len() > MAX_LEVELS || self.jobs.len() > MAX_TEMPLATES {
+            bail!("{} pyramid levels / {} templates exceed the hit encoding ({MAX_LEVELS} / {MAX_TEMPLATES})", levels.len(), self.jobs.len());
+        }
+        if self.jobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut band_lo = self.cfg.threshold;
+        let mut zooms = 0;
+        let raw = loop {
+            let (raw, overflow) = self.run_pass(levels, band_lo)?;
+            match overflow {
+                Some(edge) if zooms < MAX_ZOOMS && edge > band_lo => {
+                    band_lo = edge;
+                    zooms += 1;
+                }
+                Some(edge) => {
+                    eprintln!("warning: shape matcher band from score {edge:.4} still overflows after {zooms} zooms (ties); kept {} hits", raw.len());
+                    break raw;
+                }
+                None => break raw,
+            }
+        };
         let mut out: Vec<(usize, usize, ShapeMatch)> = raw
             .iter()
             .map(|&[tl, x, y, s]| {
@@ -451,9 +481,10 @@ mod tests {
         let m = GpuShapeMatcher::new(ctx(), &[(0, &ts)], cfg).unwrap();
         let found = m.match_image(&scene).unwrap();
         assert!(found.len() <= 16 * 8);
-        // With the production clutter weighting the stripes score below the mark, so the mark
-        // is in the best band and survives the overflow. (Exact ties within one overflowing
-        // band are kept arbitrarily: banding ranks bands, not hits inside a band.)
+        // With the production clutter weighting the stripes score below the mark. The best band
+        // overflows its 8 slots, so the matcher re-runs with the bands zoomed into the top of
+        // the score range until the kept hits fit: the mark (the best score) must survive on
+        // every GPU, whatever order its threads write hits in.
         let best = found.first().expect("hits").score;
         let planted = found.iter().find(|m| (m.x, m.y) == (240.0, 72.0)).expect("planted mark kept despite the overflow");
         assert_eq!(planted.score, best);

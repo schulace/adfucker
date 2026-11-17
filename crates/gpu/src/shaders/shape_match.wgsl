@@ -23,7 +23,9 @@ struct Params {
     free_bits: u32,
     bands: u32,
     threshold: f32,
-    _pad: u32,
+    // Score fraction the bands start at (>= threshold): zoomed passes only band the top of
+    // the range and drop everything below it.
+    band_lo: f32,
 }
 
 struct Template {
@@ -83,7 +85,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     }
     if (s >= tp.need) {
         let frac = f32(s) / f32(10u * (9u - P.free_bits) * tp.count);
-        let band = u32(clamp((frac - P.threshold) / max(1.0 - P.threshold, 1e-6), 0.0, 0.99999) * f32(P.bands));
+        if (frac < P.band_lo) {
+            return;
+        }
+        let band = u32(clamp((frac - P.band_lo) / max(1.0 - P.band_lo, 1e-6), 0.0, 0.99999) * f32(P.bands));
         let i = atomicAdd(&counters[band], 1u);
         if (i < P.cap) {
             hits[band * P.cap + i] = vec4<u32>(t | (P.level << 24u), ax, ay, s);
