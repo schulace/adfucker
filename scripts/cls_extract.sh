@@ -12,7 +12,7 @@ source scripts/_windows.sh
 source scripts/_cpus.sh
 in_tmux_window cls-extract "$@"
 
-workers=3; cache=""; only=()
+workers=8; cache=""; only=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --workers) workers="$2"; shift 2 ;;
@@ -45,7 +45,7 @@ else
     add cls_val_fg cls_val_fg 40
 fi
 workers=$(cap "$workers")
-log "extract -> $cache ($workers workers, CPUs $BM_CPUS)"
+log "extract -> $cache ($workers workers${BM_CPUS:+, CPUs $BM_CPUS})"
 pinned "$venv_py" $(winpin) "$(w ml/cls_data.py)" --library "$(w data/library_bench)" --frames-train "$(w data/footage/frames_train)" \
     --linux-fonts "$(w /usr/share/fonts/truetype)" --cache "$(w "$cache")" --workers "$workers" "${sets[@]}" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
 log "done"

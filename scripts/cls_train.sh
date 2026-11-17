@@ -53,7 +53,7 @@ refs="$cache/refs_v$views.npz"
 if [[ ! -f "$refs" ]]; then
     log "render reference views ($views per variant)"
     run_py "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
-        --frames-train "$(w data/footage/frames_train)" --out "$(w "$refs")" --views "$views" --workers 3
+        --frames-train "$(w data/footage/frames_train)" --out "$(w "$refs")" --views "$views" --workers 8
 fi
 
 extra=()
@@ -62,7 +62,7 @@ if [[ $train_views -gt 0 ]]; then
     if [[ ! -f "$trefs" ]]; then
         log "render training views ($train_views per variant, seed 777)"
         run_py "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
-            --frames-train "$(w data/footage/frames_train)" --out "$(w "$trefs")" --views "$train_views" --workers 3 --seed 777
+            --frames-train "$(w data/footage/frames_train)" --out "$(w "$trefs")" --views "$train_views" --workers 8 --seed 777
     fi
     extra=(--extra-refs "$(w "$trefs")")
 fi

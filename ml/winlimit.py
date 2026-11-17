@@ -6,6 +6,7 @@ multiprocessing workers, inherit the affinity), sets the BLAS/OpenMP thread vari
 of CPUs (torch's intra-op pool follows OMP_NUM_THREADS) and runs the script as a child process,
 passing the exit code through.
 
+Only used when a launcher sets BM_CPUS (scripts/_cpus.sh); by default jobs are not pinned.
 Usage: python winlimit.py --cpus 8-10 SCRIPT [ARGS...]
 """
 import ctypes
