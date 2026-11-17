@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage-2 classifier, distillation round: packing, teacher training, student distillation and
 # evaluation (Windows venv; caches in %USERPROFILE%\brandmask-ml\cls_cache).
-# Every Windows python job runs on this agent's CPU set (scripts/_cpus.sh, ml/winlimit.py).
+# Optional CPU pinning: BM_CPUS / BM_THREADS (scripts/_cpus.sh, ml/winlimit.py); none by default.
 # Every GPU run holds the shared GPU lock (logs/gpu.lock, flock) for its whole duration, one lock
 # per run, so that timing jobs of other agents can get in between runs.
 #
@@ -13,6 +13,9 @@
 #       [--extra "ARGS"]  ml/train_student.py, runs one after another.     window cls-student
 #   scripts/cls_distill.sh eval --groups "G=SET,SET ..." [--refs refs_v20.npz] [--results results2] CKPT...
 #       ml/eval_classifier.py (CKPT = checkpoint name in cls_cache/ckpt).   window cls-eval
+#   scripts/cls_distill.sh export --ckpt CKPT [--teacher CKPT] [--results results2]
+#       ml/cls_export_burn.py -> cls_cache/export/CKPT (ONNX, safetensors, reference data; CPU only,
+#       uses <results>/CKPT.json for the reject threshold if present).   window cls-export
 # Logs: logs/cls-<command>.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,8 +23,8 @@ source scripts/_tmux.sh
 source scripts/_cpus.sh
 cmd="${1:-}"
 case "$cmd" in
-    pack|teacher|student|eval) ;;
-    *) echo "usage: $0 pack|teacher|student|eval ..." >&2; exit 2 ;;
+    pack|teacher|student|eval|export) ;;
+    *) echo "usage: $0 pack|teacher|student|eval|export ..." >&2; exit 2 ;;
 esac
 in_tmux_window "cls-$cmd" "$@"
 shift
@@ -35,7 +38,8 @@ run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buf
 # gpu_py ARGS...: run_py under the exclusive GPU lock (held until the python process exits)
 gpu_py() {
     log "waiting for the GPU lock"
-    flock "$lock" taskset -c "$BM_CPUS" "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
+    # shellcheck disable=SC2046
+    flock "$lock" ${BM_CPUS:+taskset -c $BM_CPUS} "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
     log "GPU lock released"
 }
 common=(--cache "$(w "$cache")" --library "$(w data/library_bench)" --spend "$(w ml/brand_spend.tsv)")
@@ -114,6 +118,24 @@ eval)
     log "evaluate ${#cks[@]} checkpoints on $groups"
     gpu_py "$(w ml/eval_classifier.py)" "${common[@]}" --refs "$(w "$cache/$refs")" --out-dir "$(w "$cache/$results")" \
         --groups "$groups" "${cks[@]}"
+    ;;
+export)
+    ck=""; teacher=""; results=results2
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --ckpt) ck="$2"; shift 2 ;;
+            --teacher) teacher="$2"; shift 2 ;;
+            --results) results="$2"; shift 2 ;;
+            *) echo "unknown option $1" >&2; exit 2 ;;
+        esac
+    done
+    eargs=()
+    [[ -f "$cache/$results/$ck.json" ]] && eargs+=(--result "$(w "$cache/$results/$ck.json")")
+    [[ -n "$teacher" ]] && eargs+=(--teacher "$(w "$cache/ckpt/$teacher.pt")")
+    log "export $ck -> $cache/export/$ck"
+    run_py "$(w ml/cls_export_burn.py)" "${common[@]}" --ckpt "$(w "$cache/ckpt/$ck.pt")" --out "$(w "$cache/export/$ck")" \
+        "${eargs[@]}"
+    [[ -f "$cache/export/$ck/student.onnx" ]] || { log "export failed"; exit 1; }
     ;;
 esac
 log "done"
