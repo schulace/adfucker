@@ -3,13 +3,14 @@
 # Windows venv, CPU only) into %USERPROFILE%\brandmask-ml\cls_cache\<NAME> (directory form:
 # crops.npy + variant.npy). Skips if the output exists.
 # Runs in tmux window brandmask:cls-views, log logs/cls-views.log.
-# Usage: scripts/cls_views.sh --views N --seed S --name NAME [--workers 6]
+# Usage: scripts/cls_views.sh --views N --seed S --name NAME [--workers 3]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
+source scripts/_cpus.sh
 in_tmux_window cls-views "$@"
 
-views=""; seed=""; name=""; workers=6
+views=""; seed=""; name=""; workers=3
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --views) views="$2"; shift 2 ;;
@@ -25,8 +26,9 @@ py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 out="$WIN_HOME/brandmask-ml/cls_cache/$name"
 w() { wslpath -w "$1"; }
 if [[ -d "$out" ]]; then log "have $out"; exit 0; fi
-log "render $views views per variant, seed $seed -> $out ($workers workers); waiting for the CPU lock"
-flock /home/schulace/prog/adfucker/logs/cpu.lock "$py" "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
+workers=$(cap "$workers")
+log "render $views views per variant, seed $seed -> $out ($workers workers, CPUs $BM_CPUS)"
+pinned "$py" $(winpin) "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
     --frames-train "$(w data/footage/frames_train)" --out "$(w "$out")" --views "$views" --seed "$seed" \
     --workers "$workers" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
 [[ -d "$out" ]] || { log "rendering failed (no $out)"; exit 1; }

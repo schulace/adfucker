@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage-2 classifier, distillation round: packing, teacher training, student distillation and
 # evaluation (Windows venv; caches in %USERPROFILE%\brandmask-ml\cls_cache).
-# Packing holds the shared CPU lock (logs/cpu.lock; one heavy local job at a time across agents).
+# Every Windows python job runs on this agent's CPU set (scripts/_cpus.sh, ml/winlimit.py).
 # Every GPU run holds the shared GPU lock (logs/gpu.lock, flock) for its whole duration, one lock
 # per run, so that timing jobs of other agents can get in between runs.
 #
@@ -17,6 +17,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
+source scripts/_cpus.sh
 cmd="${1:-}"
 case "$cmd" in
     pack|teacher|student|eval) ;;
@@ -30,16 +31,12 @@ py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 cache="$WIN_HOME/brandmask-ml/cls_cache"
 lock=/home/schulace/prog/adfucker/logs/gpu.lock
 w() { wslpath -w "$1"; }
-run_py() { "$py" "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
+run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
 # gpu_py ARGS...: run_py under the exclusive GPU lock (held until the python process exits)
 gpu_py() {
     log "waiting for the GPU lock"
-    flock "$lock" "$py" "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
+    flock "$lock" taskset -c "$BM_CPUS" "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
     log "GPU lock released"
-}
-# cpu_py ARGS...: run_py under the exclusive CPU lock for heavy local jobs (packing)
-cpu_py() {
-    flock /home/schulace/prog/adfucker/logs/cpu.lock "$py" "$@" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
 }
 common=(--cache "$(w "$cache")" --library "$(w data/library_bench)" --spend "$(w ml/brand_spend.tsv)")
 
@@ -58,8 +55,8 @@ pack)
     for r in $refs; do rargs+=("$(w "$cache/$r")"); done
     sargs=()
     for s in $sets; do sargs+=("$s"); done
-    log "pack $name: sets $sets; refs $refs; waiting for the CPU lock"
-    cpu_py "$(w ml/cls_pack.py)" --cache "$(w "$cache")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
+    log "pack $name: sets $sets; refs $refs"
+    run_py "$(w ml/cls_pack.py)" --cache "$(w "$cache")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
         ${rargs[@]+--refs "${rargs[@]}"}
     [[ -f "$cache/packs/$name/meta.npz" ]] || { log "packing failed"; exit 1; }
     ;;

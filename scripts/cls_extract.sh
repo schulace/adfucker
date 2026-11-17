@@ -9,9 +9,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
 source scripts/_windows.sh
+source scripts/_cpus.sh
 in_tmux_window cls-extract "$@"
 
-workers=8; cache=""; only=()
+workers=3; cache=""; only=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --workers) workers="$2"; shift 2 ;;
@@ -43,8 +44,8 @@ else
     add cls_train_proc cls_train_proc 100
     add cls_val_fg cls_val_fg 40
 fi
-log "extract -> $cache ($workers workers); waiting for the CPU lock"
-# heavy local job: exclusive CPU lock shared by all agents (run after synthesis, not alongside it)
-flock /home/schulace/prog/adfucker/logs/cpu.lock "$venv_py" "$(w ml/cls_data.py)" --library "$(w data/library_bench)" --frames-train "$(w data/footage/frames_train)" \
+workers=$(cap "$workers")
+log "extract -> $cache ($workers workers, CPUs $BM_CPUS)"
+pinned "$venv_py" $(winpin) "$(w ml/cls_data.py)" --library "$(w data/library_bench)" --frames-train "$(w data/footage/frames_train)" \
     --linux-fonts "$(w /usr/share/fonts/truetype)" --cache "$(w "$cache")" --workers "$workers" "${sets[@]}" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
 log "done"

@@ -15,6 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
+source scripts/_cpus.sh
 in_tmux_window cls-train "$@"
 
 runs=""; epochs=30; batch=512; views=20; tag=""; train_sets="cls_train_fg_a cls_train_fg_b cls_train_proc"; train_views=0
@@ -35,7 +36,7 @@ WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')
 py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 cache="$WIN_HOME/brandmask-ml/cls_cache"
 w() { wslpath -w "$1"; }
-run_py() { "$py" "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
+run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
 
 declare -A expect=([cls_train_fg_a]=150 [cls_train_fg_b]=150 [cls_train_proc]=100 [cls_train_fg_c]=1200 [cls_val_fg]=40 [eval2_fg]=20 [eval2_proc]=8 [eval_curved_fg]=16)
 need=(cls_val_fg eval2_fg eval2_proc eval_curved_fg $train_sets)
@@ -52,7 +53,7 @@ refs="$cache/refs_v$views.npz"
 if [[ ! -f "$refs" ]]; then
     log "render reference views ($views per variant)"
     run_py "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
-        --frames-train "$(w data/footage/frames_train)" --out "$(w "$refs")" --views "$views" --workers 8
+        --frames-train "$(w data/footage/frames_train)" --out "$(w "$refs")" --views "$views" --workers 3
 fi
 
 extra=()
@@ -61,7 +62,7 @@ if [[ $train_views -gt 0 ]]; then
     if [[ ! -f "$trefs" ]]; then
         log "render training views ($train_views per variant, seed 777)"
         run_py "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
-            --frames-train "$(w data/footage/frames_train)" --out "$(w "$trefs")" --views "$train_views" --workers 8 --seed 777
+            --frames-train "$(w data/footage/frames_train)" --out "$(w "$trefs")" --views "$train_views" --workers 3 --seed 777
     fi
     extra=(--extra-refs "$(w "$trefs")")
 fi
