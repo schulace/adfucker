@@ -42,7 +42,9 @@ fn sample(ox: u32, oy: u32) -> u32 {
         }
         acc += wy * row;
     }
-    return u32(clamp(floor(acc / (sx * sy) + 0.5), 0.0, 255.0));
+    // Round half up. WGSL lets division be off by a few ULP, so an exact .5 can come out a
+    // hair below (it did on AMD); the 1e-4 nudge makes ties round up on every GPU.
+    return u32(clamp(floor(acc / (sx * sy) + 0.5 + 1e-4), 0.0, 255.0));
 }
 
 @compute @workgroup_size(256)
