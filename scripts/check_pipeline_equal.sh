@@ -4,42 +4,44 @@
 # masked.mp4 (--video), detections.jsonl; timing.json is ignored. Both runs must also end the
 # same way: a failing input must fail in both (not hang: each run gets a timeout).
 #
-# Usage: scripts/check_pipeline_equal.sh [--name N] [--out DIR] [--timeout S] INPUT [run args...]
+# Usage: scripts/check_pipeline_equal.sh [--name N] [--out DIR] [--timeout S] [--bin PATH] INPUT [run args...]
 #   --name    job / tmux window name (default pipe-check-<basename INPUT>)
 #   --out     output root (default data/runs/<name>; serial/ and pipelined/ in it)
 #   --timeout seconds per run before it counts as hung (default 3600)
+#   --bin     brandmask binary (default target/release/brandmask, built / brought up to date)
 #   INPUT     synth root (clip_* dirs), PNG frame dir or video file
 #   run args  passed to both runs, e.g. --library data/library_bench --proposal M.json
 #             --scores C.json --keyframe-every 5 --masks-only --work-side 1280
-# Env: BIN    brandmask binary (default target/release/brandmask, built if missing)
-# Runs in tmux window <name> (BM_NO_TMUX=1: foreground). Log: logs/<name>.log, last line
-# "PASS ..." or "FAIL ...". Exit status 0 only on PASS.
+# Options, not environment variables: the tmux relaunch does not inherit the caller's
+# environment. Runs in tmux window <name> (BM_NO_TMUX=1: foreground). Log: logs/<name>.log,
+# last line "PASS ..." or "FAIL ...". Exit status 0 only on PASS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 all=("$@")
-name=""; out=""; limit=3600
+name=""; out=""; limit=3600; bin=target/release/brandmask
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --name) name="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --timeout) limit="$2"; shift 2 ;;
+        --bin) bin="$2"; shift 2 ;;
         *) break ;;
     esac
 done
-input="${1:?usage: scripts/check_pipeline_equal.sh [--name N] [--out DIR] [--timeout S] INPUT [run args...]}"
+input="${1:?usage: scripts/check_pipeline_equal.sh [--name N] [--out DIR] [--timeout S] [--bin PATH] INPUT [run args...]}"
 shift
 name="${name:-pipe-check-$(basename "$input")}"
 source scripts/_tmux.sh
 in_tmux_window "$name" "${all[@]}"
 
 out="${out:-data/runs/$name}"
-bin="${BIN:-target/release/brandmask}"
 [[ -n "$out" && "$out" != "/" ]] || { log "bad output root '$out'"; exit 2; }
-if [[ ! -x "$bin" ]]; then
+if [[ "$bin" == target/release/brandmask ]]; then
     log "building $bin"
     cargo build --release -p brandmask-cli 2>&1 | tail -n 1 | tee -a "$LOG"
 fi
-log "check_pipeline_equal '$name': input=$input out=$out args: $*"
+[[ -x "$bin" ]] || { log "no brandmask binary at $bin"; exit 2; }
+log "check_pipeline_equal '$name': bin=$bin input=$input out=$out args: $*"
 
 # run_mode MODE [flags...]: fresh run into $out/MODE; sets status_MODE (124 = timed out).
 run_mode() {

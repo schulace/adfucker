@@ -334,9 +334,20 @@ fn run_serial(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut Detec
     Ok(idx)
 }
 
+/// A stage thread's outcome, a panic turned into an error that carries the panic message.
+fn stage_result(stage: &str, joined: thread::Result<Result<()>>) -> Result<()> {
+    joined.unwrap_or_else(|payload| {
+        let msg = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "non-string panic payload".to_string());
+        Err(anyhow!("{stage} stage panicked: {msg}"))
+    })
+}
+
 /// Stages on four threads joined by bounded channels (see [`Runner::run_clip`]). The calling
-/// thread runs the in-order stage. Returns the number of frames; the first error of any
-/// stage is returned after all stages have stopped.
+/// thread runs the in-order stage. Returns the number of frames. All stages are stopped and
+/// joined before returning; on failure the root cause is returned: a failed or panicked
+/// ingest, detection or write stage before the in-order stage's own error (which is then
+/// only "stage stopped" or "writer stopped"). A panic of the in-order stage unwinds as in
+/// the serial runner, after the other stages stopped (their channels close as it unwinds).
 #[allow(clippy::too_many_arguments)]
 fn run_pipelined(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut Detector, proc: &mut FrameProcessor, sink: &mut Option<Box<dyn VideoSink>>, out: &Path, every: usize, ws: f64, timer: &StageTimer, per_frame_ms: &mut Vec<f64>) -> Result<usize> {
     let (frame_tx, frame_rx) = sync_channel::<Ingested>(lookahead(every));
@@ -361,7 +372,8 @@ fn run_pipelined(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut De
             }
             Ok(())
         });
-        let detect_stage = s.spawn(move || {
+        // A detection error goes to the in-order stage with its frame, so it surfaces there.
+        let detect_stage = s.spawn(move || -> Result<()> {
             for job in job_rx {
                 let dets = timer.time("detect", || detector.detect_frame(Some(&job.rgb_gpu), &job.gray_gpu, Some(&job.frame)));
                 let failed = dets.is_err();
@@ -369,6 +381,7 @@ fn run_pipelined(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut De
                     break;
                 }
             }
+            Ok(())
         });
         let write_stage = s.spawn(move || -> Result<()> {
             for w in write_rx {
@@ -403,12 +416,13 @@ fn run_pipelined(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut De
         drop(frame_rx);
         drop(det_rx);
         drop(write_tx);
-        let ingest_res = ingest_stage.join().map_err(|_| anyhow!("ingest stage panicked"))?;
-        detect_stage.join().map_err(|_| anyhow!("detection stage panicked"))?;
-        let write_res = write_stage.join().map_err(|_| anyhow!("write stage panicked"))?;
-        // A failed ingest or write stage is the root cause of the in-order stage's "writer
-        // stopped" error (a failed detection reaches it through the channel), so it goes first.
+        // Join all three before looking at any result (an early return would leave a panicked,
+        // unjoined thread for `thread::scope` to re-panic on).
+        let ingest_res = stage_result("ingest", ingest_stage.join());
+        let detect_res = stage_result("detection", detect_stage.join());
+        let write_res = stage_result("write", write_stage.join());
         ingest_res?;
+        detect_res?;
         write_res?;
         main
     })
