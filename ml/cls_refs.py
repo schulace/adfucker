@@ -4,7 +4,8 @@ rotation, lighting, blur, JPEG) composited on random training-footage crops, fra
 same crop rule as the extractor (square = 1.2 x the logo's longest side) at 128x128.
 
 Output: <out>.npz with crops uint8 [V*N,128,128,3], variant int16 [V*N]; or, if --out does not end
-in .npz, a directory with crops.npy (written through a memory map, for view sets of several GB)
+in .npz, a directory with crops.npy (written sequentially in variant order by ml/npy_writer.py, never through
+a writable memory map: flushing a multi-GB memmap crashed Windows; for view sets of several GB)
 and variant.npy.
 Usage: python cls_refs.py --library L --footage D --frames-train D --out F [--views 20] [--workers 8]
 """
@@ -18,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
+
+from npy_writer import NpyWriter
 
 from cls_data import OUT, perspective_coeffs, to128
 
@@ -106,20 +109,23 @@ def main():
     if as_dir:
         tmp_dir = Path(a.out + ".tmp")
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        crops = np.lib.format.open_memmap(tmp_dir / "crops.npy", mode="w+", dtype=np.uint8,
-                                          shape=(len(variants) * a.views, OUT, OUT, 3))
+        crops = NpyWriter(tmp_dir / "crops.npy", (len(variants) * a.views, OUT, OUT, 3), np.uint8)
     else:
         crops = np.zeros((len(variants) * a.views, OUT, OUT, 3), np.uint8)
     jobs = [(i, str(lib / v / "rgba.png"), a.views, a.seed) for i, v in enumerate(variants)]
     with Pool(a.workers, initializer=init, initargs=(frames,)) as pool:
-        for k, (vi, c) in enumerate(pool.imap_unordered(render_variant, jobs, chunksize=4)):
-            crops[vi * a.views:(vi + 1) * a.views] = c
+        # ordered: the directory form is written sequentially
+        for k, (vi, c) in enumerate(pool.imap(render_variant, jobs, chunksize=4)):
+            assert vi == k, (vi, k)
+            if as_dir:
+                crops.write(c)
+            else:
+                crops[vi * a.views:(vi + 1) * a.views] = c
             if (k + 1) % 100 == 0:
                 print(f"  {k + 1}/{len(variants)}", flush=True)
     variant = np.repeat(np.arange(len(variants), dtype=np.int16), a.views)
     if as_dir:
-        crops.flush()
-        del crops
+        crops.close()
         np.save(tmp_dir / "variant.npy", variant)
         os.replace(tmp_dir, a.out)
         print(f"wrote {a.out}", flush=True)

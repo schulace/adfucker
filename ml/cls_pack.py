@@ -1,4 +1,4 @@
-"""Packs stage-2 training crops into one memory-mapped array, so that training sets larger than
+"""Packs stage-2 training crops into one .npy array (read memory-mapped by the trainer), so that training sets larger than
 host RAM (the distillation round: ~300k crops, ~15 GB at 128 px) need not be loaded at once.
 
 Input: the per-clip shards of ml/cls_data.py (<cache>/<set>/clip_*.npz) and optionally rendered
@@ -8,6 +8,9 @@ Output directory:
   crops.npy  uint8 [N,128,128,3]   (np.load(..., mmap_mode="r"))
   meta.npz   the shard fields (cls_common.FIELDS) + set (int8) + clip (int16) + src (int8:
              0 synth crop, 1 rendered view) + names of the sets / refs files (json string)
+crops.npy is written sequentially with plain file writes (ml/npy_writer.py, fsync every 256 MB),
+never through a writable memory map: flushing a 6 GB memmap crashed Windows. Peak RAM: one shard
+or one 8192-row slice of rendered views (plus the views of an .npz refs file, ~1.5 GB for 40 views).
 Writes into a temporary directory and renames at the end (a finished pack is never partial).
 
 Usage: python cls_pack.py --cache C --out C/packs/NAME --sets cls_train_fg_a ... [--refs F.npz ...]
@@ -21,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from cls_common import FIELDS, KIND_POS, log
+from npy_writer import NpyWriter
 
 DTYPES = {"kind": np.int8, "jit": np.int8, "variant": np.int16, "surface": np.int8, "vis": np.float32,
           "occ": np.float32, "side": np.float32, "frame": np.int16, "inst": np.int16, "font_split": np.int8,
@@ -59,7 +63,7 @@ def main():
     tmp = out.with_name(out.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    crops = np.lib.format.open_memmap(tmp / "crops.npy", mode="w+", dtype=np.uint8, shape=(n, 128, 128, 3))
+    crops = NpyWriter(tmp / "crops.npy", (n, 128, 128, 3), np.uint8)
     meta = {k: np.zeros(n, dt) for k, dt in DTYPES.items()}
     meta["set"] = np.zeros(n, np.int8)
     meta["clip"] = np.zeros(n, np.int16)
@@ -67,7 +71,9 @@ def main():
     o = 0
     for k, ((si, f), m) in enumerate(zip(files, sizes)):
         z = np.load(f)
-        crops[o:o + m] = z["crops"]
+        c = z["crops"]
+        assert len(c) == m, (f, len(c), m)
+        crops.write(c)
         for key in FIELDS:
             meta[key][o:o + m] = z[key]
         meta["set"][o:o + m] = si
@@ -79,7 +85,8 @@ def main():
         rc, v = load_refs(r)
         m = len(v)
         for i in range(0, m, 8192):
-            crops[o + i:o + min(m, i + 8192)] = rc[i:i + 8192]
+            crops.write(rc[i:i + 8192])
+        del rc
         meta["kind"][o:o + m] = KIND_POS
         meta["variant"][o:o + m] = v
         meta["surface"][o:o + m] = -1
@@ -92,8 +99,7 @@ def main():
         o += m
         log(f"  + {m} rendered views from {r}")
     assert o == n
-    crops.flush()
-    del crops
+    crops.close()
     np.savez(tmp / "meta.npz", **meta, names=np.array(json.dumps({"sets": a.sets, "refs": a.refs})))
     if out.exists():
         shutil.rmtree(out)
