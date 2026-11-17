@@ -395,6 +395,7 @@ impl GpuFrameOps {
 mod tests {
     use super::*;
     use image::{Luma, Rgb};
+    use brandmask_core::frame::{Frame, Plane, YuvMatrix};
 
     fn ops() -> GpuFrameOps {
         GpuFrameOps::new(Arc::new(GpuContext::new().expect("GPU adapter")))
@@ -459,8 +460,6 @@ mod tests {
         assert_eq!(at(4, 15, 8), 64.0 * 0.5 - 1.0);
         assert_eq!(at(5, 2, 8), 200.0 * 0.5 - 1.0);
     }
-
-    use brandmask_core::frame::{Frame, Plane, YuvMatrix};
 
     /// Known colours as 8-bit Y, U, V from the BT.601 / BT.709 definitions (Y = Kr R +
     /// Kg G + Kb B, Cb = (B - Y) / (2 (1 - Kb)), Cr = (R - Y) / (2 (1 - Kr)); limited: Y

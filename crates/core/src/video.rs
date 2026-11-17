@@ -37,7 +37,7 @@
 //!     }
 //!     // Dropping the sender ends the stream.
 //! });
-//! // The pipeline side (e.g. a `Runner` given this source) pulls frames in order.
+//! // The pipeline side (e.g. `Runner::run_source` in the cli crate) pulls frames in order.
 //! let mut frame = Frame::default();
 //! let mut n = 0;
 //! while source.read_frame(&mut frame).unwrap() {

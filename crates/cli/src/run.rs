@@ -269,9 +269,16 @@ impl<'a> Runner<'a> {
             log(&format!("{} already done, skipping", out.display()));
             return Ok(());
         }
+        let mut src = open_source(input, self.opts.fps, &self.opts.source)?;
+        self.run_source(&mut *src, out, log)
+    }
+
+    /// Process every frame of `src` into `out` (stages as in [`Runner::run_clip`]): any
+    /// [`VideoSource`], e.g. the [`brandmask_core::video::frame_channel`] end an embedding
+    /// application pushes its decoded frames into. Runs until the source ends.
+    pub fn run_source(&mut self, src: &mut dyn VideoSource, out: &Path, log: &mut dyn FnMut(&str)) -> Result<()> {
         fs::create_dir_all(out.join("masks"))?;
         let t_clip = Instant::now();
-        let mut src = open_source(input, self.opts.fps, &self.opts.source)?;
         let info = src.info();
         let (w, h) = (info.width, info.height);
         let fps = if info.fps > 0.0 { info.fps } else { self.opts.fps };
@@ -311,9 +318,9 @@ impl<'a> Runner<'a> {
         };
         let mut per_frame_ms = Vec::new();
         let frames = if opts.pipelined {
-            run_pipelined(&mut *src, ingest_ops, detector, &mut proc, &mut sink, out, every, ws, &timer, &mut per_frame_ms)?
+            run_pipelined(src, ingest_ops, detector, &mut proc, &mut sink, out, every, ws, &timer, &mut per_frame_ms)?
         } else {
-            run_serial(&mut *src, ingest_ops, detector, &mut proc, &mut sink, out, every, ws, &timer, &mut per_frame_ms)?
+            run_serial(src, ingest_ops, detector, &mut proc, &mut sink, out, every, ws, &timer, &mut per_frame_ms)?
         };
         if let Some(s) = sink {
             timer.time("write", || s.finish())?;

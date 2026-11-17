@@ -205,6 +205,11 @@ fn bench_upload_frame(c: &mut Criterion) {
     let view = f.view().unwrap();
     g.throughput(Throughput::Bytes(PixelFormat::Nv12.frame_bytes(w, h) as u64));
     g.bench_function("nv12+host_rgb", |b| b.iter(|| ops.read_rgb(&ops.upload_frame(black_box(&view)).unwrap()).unwrap()));
+    // The readback alone (3 w h bytes), from an RGB frame already on the GPU.
+    let rgb = ops.upload_frame(&view).unwrap();
+    wait();
+    g.throughput(Throughput::Bytes(3 * w as u64 * h as u64));
+    g.bench_function("host_rgb_readback", |b| b.iter(|| ops.read_rgb(black_box(&rgb)).unwrap()));
     g.finish();
 }
 
