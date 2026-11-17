@@ -43,7 +43,8 @@ else
     add cls_train_proc cls_train_proc 100
     add cls_val_fg cls_val_fg 40
 fi
-log "extract -> $cache ($workers workers)"
-"$venv_py" "$(w ml/cls_data.py)" --library "$(w data/library_bench)" --frames-train "$(w data/footage/frames_train)" \
-    --linux-fonts "$(w /usr/share/fonts/truetype)" --cache "$(w "$cache")" --workers "$workers" "${sets[@]}" 2>&1 | tr -d '\r' | tee -a "$LOG"
+log "extract -> $cache ($workers workers); waiting for the CPU lock"
+# heavy local job: exclusive CPU lock shared by all agents (run after synthesis, not alongside it)
+flock /home/schulace/prog/adfucker/logs/cpu.lock "$venv_py" "$(w ml/cls_data.py)" --library "$(w data/library_bench)" --frames-train "$(w data/footage/frames_train)" \
+    --linux-fonts "$(w /usr/share/fonts/truetype)" --cache "$(w "$cache")" --workers "$workers" "${sets[@]}" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
 log "done"

@@ -22,6 +22,7 @@ source scripts/_tmux.sh
 in_tmux_window cls-synth "$@"
 
 bin=/home/schulace/prog/adfucker/target/release/brandmask
+cpu_lock=/home/schulace/prog/adfucker/logs/cpu.lock
 sets=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -37,8 +38,9 @@ synth() {
     local set="$1" clips="$2" seed="$3"; shift 3
     local have; have=$(ls data/synth/"$set"/clip_*/DONE 2>/dev/null | wc -l || true)
     if [[ "$have" -ge "$clips" ]]; then log "$set: all $clips clips done"; return; fi
-    log "synth $set: $clips clips seed $seed ($have done)"
-    "$bin" synth --library data/library_bench --out "data/synth/$set" --width 2560 --height 1440 \
+    log "synth $set: $clips clips seed $seed ($have done); waiting for the CPU lock"
+    # heavy local job: exclusive CPU lock shared by all agents (one heavy job at a time)
+    flock "$cpu_lock" "$bin" synth --library data/library_bench --out "data/synth/$set" --width 2560 --height 1440 \
         --clips "$clips" --frames 4 --seed "$seed" "$@" 2>&1 | tee -a "$LOG"
 }
 

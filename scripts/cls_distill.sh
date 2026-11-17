@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stage-2 classifier, distillation round: packing, teacher training, student distillation and
 # evaluation (Windows venv; caches in %USERPROFILE%\brandmask-ml\cls_cache).
+# Packing holds the shared CPU lock (logs/cpu.lock; one heavy local job at a time across agents).
 # Every GPU run holds the shared GPU lock (logs/gpu.lock, flock) for its whole duration, one lock
 # per run, so that timing jobs of other agents can get in between runs.
 #
@@ -36,6 +37,10 @@ gpu_py() {
     flock "$lock" "$py" "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
     log "GPU lock released"
 }
+# cpu_py ARGS...: run_py under the exclusive CPU lock for heavy local jobs (packing)
+cpu_py() {
+    flock /home/schulace/prog/adfucker/logs/cpu.lock "$py" "$@" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
+}
 common=(--cache "$(w "$cache")" --library "$(w data/library_bench)" --spend "$(w ml/brand_spend.tsv)")
 
 case "$cmd" in
@@ -53,8 +58,8 @@ pack)
     for r in $refs; do rargs+=("$(w "$cache/$r")"); done
     sargs=()
     for s in $sets; do sargs+=("$s"); done
-    log "pack $name: sets $sets; refs $refs"
-    run_py "$(w ml/cls_pack.py)" --cache "$(w "$cache")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
+    log "pack $name: sets $sets; refs $refs; waiting for the CPU lock"
+    cpu_py "$(w ml/cls_pack.py)" --cache "$(w "$cache")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
         ${rargs[@]+--refs "${rargs[@]}"}
     [[ -f "$cache/packs/$name/meta.npz" ]] || { log "packing failed"; exit 1; }
     ;;

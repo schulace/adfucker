@@ -25,8 +25,8 @@ py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 out="$WIN_HOME/brandmask-ml/cls_cache/$name"
 w() { wslpath -w "$1"; }
 if [[ -d "$out" ]]; then log "have $out"; exit 0; fi
-log "render $views views per variant, seed $seed -> $out ($workers workers)"
-"$py" "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
+log "render $views views per variant, seed $seed -> $out ($workers workers); waiting for the CPU lock"
+flock /home/schulace/prog/adfucker/logs/cpu.lock "$py" "$(w ml/cls_refs.py)" --library "$(w data/library_bench)" --footage "$(w data/footage/frames)" \
     --frames-train "$(w data/footage/frames_train)" --out "$(w "$out")" --views "$views" --seed "$seed" \
     --workers "$workers" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
 [[ -d "$out" ]] || { log "rendering failed (no $out)"; exit 1; }
