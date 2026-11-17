@@ -1,0 +1,20 @@
+[package]
+name = "brandmask-detect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Features, shared descriptor index, Hough clustering, homography/cylinder/TPS fitting, shape matcher."
+
+
+[dependencies]
+brandmask-core.workspace = true
+brandmask-library.workspace = true
+brandmask-gpu.workspace = true
+anyhow.workspace = true
+nalgebra.workspace = true
+serde.workspace = true
+image.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+

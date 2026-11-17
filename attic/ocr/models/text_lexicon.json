@@ -1,0 +1,1872 @@
+{
+ "kind": "brandmask-text-lexicon",
+ "lexicon": {
+  "ab-inbev": [
+   "abinbev"
+  ],
+  "abc": [
+   "abc"
+  ],
+  "agoda": [
+   "agoda"
+  ],
+  "alibaba": [
+   "alibaba"
+  ],
+  "alibaba-cloud": [
+   "alibabacloud"
+  ],
+  "aliexpress": [
+   "aliexpress"
+  ],
+  "amazon": [
+   "amazon"
+  ],
+  "at-and-t": [
+   "at&t"
+  ],
+  "aws": [
+   "aws"
+  ],
+  "bmw": [
+   "bmw",
+   "bmwgroup"
+  ],
+  "booking-com": [
+   "bookingcom"
+  ],
+  "cadillac": [
+   "cadillac"
+  ],
+  "capital-one": [
+   "capitalone"
+  ],
+  "charter": [
+   "charter",
+   "chartercommunications"
+  ],
+  "chase": [
+   "chase"
+  ],
+  "chevrolet": [
+   "chevrolet"
+  ],
+  "clinique": [
+   "clinique"
+  ],
+  "colgate": [
+   "colgate"
+  ],
+  "colgate-palmolive": [
+   "colgatepalmolive"
+  ],
+  "comcast": [
+   "comcast"
+  ],
+  "converse": [
+   "converse"
+  ],
+  "diageo": [
+   "diageo"
+  ],
+  "dior": [
+   "dior"
+  ],
+  "discover": [
+   "discover"
+  ],
+  "espn": [
+   "espn"
+  ],
+  "estee-lauder": [
+   "esteelaudercompanies"
+  ],
+  "expedia": [
+   "expediagroup"
+  ],
+  "fanduel": [
+   "fanduel"
+  ],
+  "fios": [
+   "verizon"
+  ],
+  "flutter": [
+   "flutter",
+   "flutterentertainmentplc"
+  ],
+  "galaxy": [
+   "galaxy",
+   "samsunggalaxy"
+  ],
+  "garnier": [
+   "garnier"
+  ],
+  "general-motors": [
+   "generalmotors"
+  ],
+  "gillette": [
+   "gillette"
+  ],
+  "gmc": [
+   "gmc"
+  ],
+  "google": [
+   "google"
+  ],
+  "haleon": [
+   "haleon"
+  ],
+  "heineken": [
+   "heineken"
+  ],
+  "hellmann-s": [
+   "hellmanns"
+  ],
+  "henkel": [
+   "henkel"
+  ],
+  "hotels-com": [
+   "hotelscom"
+  ],
+  "j-p-morgan": [
+   "jpmorganchase"
+  ],
+  "jd-com": [
+   "jdcom"
+  ],
+  "jeep": [
+   "jeep"
+  ],
+  "johnnie-walker": [
+   "johnniewalker"
+  ],
+  "jpmorgan-chase": [
+   "jpmorganchase"
+  ],
+  "kayak": [
+   "kayak"
+  ],
+  "kfc": [
+   "kfc"
+  ],
+  "l-oreal": [
+   "loreal"
+  ],
+  "lexus": [
+   "lexus"
+  ],
+  "lincoln": [
+   "lincoln"
+  ],
+  "loctite": [
+   "loctite"
+  ],
+  "louis-vuitton": [
+   "louisvuitton"
+  ],
+  "lvmh": [
+   "lvmh"
+  ],
+  "mac": [
+   "mac"
+  ],
+  "maybelline-new-york": [
+   "maybelline",
+   "maybellinenewyork"
+  ],
+  "nbc": [
+   "nbc"
+  ],
+  "nescafe": [
+   "nescafe"
+  ],
+  "nespresso": [
+   "nespresso"
+  ],
+  "nestle": [
+   "nestle"
+  ],
+  "netflix": [
+   "netflix"
+  ],
+  "paddy-power": [
+   "paddypowerplc"
+  ],
+  "palmolive": [
+   "palmolive"
+  ],
+  "pampers": [
+   "pampers"
+  ],
+  "pepsi": [
+   "pepsi"
+  ],
+  "pepsico": [
+   "pepsico"
+  ],
+  "persil": [
+   "persil"
+  ],
+  "peugeot": [
+   "peugeot"
+  ],
+  "pfizer": [
+   "pfizer"
+  ],
+  "pinduoduo": [
+   "pinduoduo"
+  ],
+  "pixel": [
+   "pixel"
+  ],
+  "playstation": [
+   "playstation"
+  ],
+  "porsche": [
+   "porsche"
+  ],
+  "powerade": [
+   "powerade"
+  ],
+  "prime-video": [
+   "primevideo"
+  ],
+  "progressive": [
+   "progressive"
+  ],
+  "ram": [
+   "ram"
+  ],
+  "rexona": [
+   "rexona"
+  ],
+  "riot-games": [
+   "riot",
+   "riotgames"
+  ],
+  "sam-s-club": [
+   "samsclub"
+  ],
+  "samsung": [
+   "samsung"
+  ],
+  "schwarzkopf": [
+   "henkel"
+  ],
+  "sky": [
+   "sky"
+  ],
+  "sky-bet": [
+   "skybet"
+  ],
+  "sony": [
+   "sony"
+  ],
+  "spectrum": [
+   "spectrum"
+  ],
+  "stellantis": [
+   "stellantis"
+  ],
+  "taobao": [
+   "taobaocom"
+  ],
+  "temu": [
+   "temu"
+  ],
+  "tencent": [
+   "tencent"
+  ],
+  "toyota": [
+   "toyota"
+  ],
+  "verizon": [
+   "verizon"
+  ],
+  "vrbo": [
+   "vrbo"
+  ],
+  "walmart": [
+   "walmart"
+  ],
+  "wechat": [
+   "wechat"
+  ],
+  "xfinity": [
+   "comcast"
+  ],
+  "youtube": [
+   "youtube"
+  ]
+ },
+ "wordmarks": [
+  [
+   "ab-inbev",
+   "primary"
+  ],
+  [
+   "abc",
+   "primary"
+  ],
+  [
+   "agoda",
+   "primary"
+  ],
+  [
+   "alibaba",
+   "primary"
+  ],
+  [
+   "alibaba-cloud",
+   "primary"
+  ],
+  [
+   "aliexpress",
+   "primary"
+  ],
+  [
+   "amazon",
+   "primary"
+  ],
+  [
+   "at-and-t",
+   "primary"
+  ],
+  [
+   "aws",
+   "primary"
+  ],
+  [
+   "bmw",
+   "primary"
+  ],
+  [
+   "booking-com",
+   "primary"
+  ],
+  [
+   "cadillac",
+   "wordmark"
+  ],
+  [
+   "capital-one",
+   "primary"
+  ],
+  [
+   "charter",
+   "primary"
+  ],
+  [
+   "chase",
+   "primary"
+  ],
+  [
+   "chevrolet",
+   "primary"
+  ],
+  [
+   "clinique",
+   "primary"
+  ],
+  [
+   "colgate",
+   "primary"
+  ],
+  [
+   "colgate-palmolive",
+   "primary"
+  ],
+  [
+   "comcast",
+   "primary"
+  ],
+  [
+   "converse",
+   "primary"
+  ],
+  [
+   "diageo",
+   "primary"
+  ],
+  [
+   "dior",
+   "primary"
+  ],
+  [
+   "discover",
+   "primary"
+  ],
+  [
+   "espn",
+   "primary"
+  ],
+  [
+   "estee-lauder",
+   "primary"
+  ],
+  [
+   "expedia",
+   "primary"
+  ],
+  [
+   "fanduel",
+   "primary"
+  ],
+  [
+   "fios",
+   "primary"
+  ],
+  [
+   "flutter",
+   "primary"
+  ],
+  [
+   "galaxy",
+   "primary"
+  ],
+  [
+   "garnier",
+   "primary"
+  ],
+  [
+   "general-motors",
+   "primary"
+  ],
+  [
+   "gillette",
+   "primary"
+  ],
+  [
+   "gmc",
+   "primary"
+  ],
+  [
+   "google",
+   "primary"
+  ],
+  [
+   "haleon",
+   "primary"
+  ],
+  [
+   "heineken",
+   "primary"
+  ],
+  [
+   "hellmann-s",
+   "primary"
+  ],
+  [
+   "henkel",
+   "primary"
+  ],
+  [
+   "henkel",
+   "icon"
+  ],
+  [
+   "hotels-com",
+   "primary"
+  ],
+  [
+   "j-p-morgan",
+   "primary"
+  ],
+  [
+   "jd-com",
+   "primary"
+  ],
+  [
+   "jeep",
+   "primary"
+  ],
+  [
+   "johnnie-walker",
+   "primary"
+  ],
+  [
+   "jpmorgan-chase",
+   "primary"
+  ],
+  [
+   "kayak",
+   "primary"
+  ],
+  [
+   "kfc",
+   "primary"
+  ],
+  [
+   "l-oreal",
+   "primary"
+  ],
+  [
+   "lexus",
+   "primary"
+  ],
+  [
+   "lincoln",
+   "primary"
+  ],
+  [
+   "loctite",
+   "primary"
+  ],
+  [
+   "louis-vuitton",
+   "primary"
+  ],
+  [
+   "louis-vuitton",
+   "wordmark"
+  ],
+  [
+   "lvmh",
+   "primary"
+  ],
+  [
+   "mac",
+   "primary"
+  ],
+  [
+   "maybelline-new-york",
+   "primary"
+  ],
+  [
+   "nbc",
+   "primary"
+  ],
+  [
+   "nescafe",
+   "primary"
+  ],
+  [
+   "nespresso",
+   "primary"
+  ],
+  [
+   "nestle",
+   "primary"
+  ],
+  [
+   "netflix",
+   "primary"
+  ],
+  [
+   "paddy-power",
+   "primary"
+  ],
+  [
+   "palmolive",
+   "primary"
+  ],
+  [
+   "pampers",
+   "primary"
+  ],
+  [
+   "pepsi",
+   "primary"
+  ],
+  [
+   "pepsico",
+   "primary"
+  ],
+  [
+   "persil",
+   "primary"
+  ],
+  [
+   "peugeot",
+   "wordmark"
+  ],
+  [
+   "pfizer",
+   "primary"
+  ],
+  [
+   "pinduoduo",
+   "primary"
+  ],
+  [
+   "pixel",
+   "primary"
+  ],
+  [
+   "playstation",
+   "primary"
+  ],
+  [
+   "porsche",
+   "wordmark"
+  ],
+  [
+   "powerade",
+   "primary"
+  ],
+  [
+   "prime-video",
+   "primary"
+  ],
+  [
+   "progressive",
+   "primary"
+  ],
+  [
+   "ram",
+   "primary"
+  ],
+  [
+   "rexona",
+   "primary"
+  ],
+  [
+   "riot-games",
+   "primary"
+  ],
+  [
+   "sam-s-club",
+   "primary"
+  ],
+  [
+   "samsung",
+   "primary"
+  ],
+  [
+   "schwarzkopf",
+   "primary"
+  ],
+  [
+   "sky",
+   "primary"
+  ],
+  [
+   "sky-bet",
+   "primary"
+  ],
+  [
+   "sony",
+   "primary"
+  ],
+  [
+   "spectrum",
+   "primary"
+  ],
+  [
+   "stellantis",
+   "primary"
+  ],
+  [
+   "taobao",
+   "primary"
+  ],
+  [
+   "temu",
+   "primary"
+  ],
+  [
+   "tencent",
+   "primary"
+  ],
+  [
+   "toyota",
+   "primary"
+  ],
+  [
+   "verizon",
+   "primary"
+  ],
+  [
+   "vrbo",
+   "primary"
+  ],
+  [
+   "walmart",
+   "primary"
+  ],
+  [
+   "wechat",
+   "primary"
+  ],
+  [
+   "xfinity",
+   "primary"
+  ],
+  [
+   "youtube",
+   "primary"
+  ]
+ ],
+ "lines": {
+  "ab-inbev/primary": [
+   [
+    "abinbev",
+    [
+     0.2,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "abc/primary": [
+   [
+    "abc",
+    [
+     0.1,
+     0.28,
+     0.9,
+     0.72
+    ]
+   ]
+  ],
+  "agoda/primary": [
+   [
+    "agoda",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.58
+    ]
+   ]
+  ],
+  "alibaba/primary": [
+   [
+    "alibaba",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "alibaba-cloud/primary": [
+   [
+    "alibabacloud",
+    [
+     0.17,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "aliexpress/primary": [
+   [
+    "aliexpress",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "amazon/primary": [
+   [
+    "amazon",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.62
+    ]
+   ]
+  ],
+  "at-and-t/primary": [
+   [
+    "at&t",
+    [
+     0.47,
+     0.12,
+     1.0,
+     0.88
+    ]
+   ]
+  ],
+  "aws/primary": [
+   [
+    "aws",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.6
+    ]
+   ]
+  ],
+  "bmw/primary": [
+   [
+    "bmw",
+    [
+     0.0,
+     0.0,
+     0.73,
+     0.48
+    ]
+   ],
+   [
+    "group",
+    [
+     0.0,
+     0.52,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "booking-com/primary": [
+   [
+    "bookingcom",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "cadillac/wordmark": [
+   [
+    "cadillac",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "capital-one/primary": [
+   [
+    "capitalone",
+    [
+     0.0,
+     0.1,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "charter/primary": [
+   [
+    "charter",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.68
+    ]
+   ],
+   [
+    "communications",
+    [
+     0.02,
+     0.74,
+     0.95,
+     1.0
+    ]
+   ]
+  ],
+  "chase/primary": [
+   [
+    "chase",
+    [
+     0.0,
+     0.1,
+     0.75,
+     0.9
+    ]
+   ]
+  ],
+  "chevrolet/primary": [
+   [
+    "chevrolet",
+    [
+     0.0,
+     0.66,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "clinique/primary": [
+   [
+    "clinique",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "colgate/primary": [
+   [
+    "colgate",
+    [
+     0.05,
+     0.05,
+     0.95,
+     0.95
+    ]
+   ]
+  ],
+  "colgate-palmolive/primary": [
+   [
+    "colgatepalmolive",
+    [
+     0.21,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "comcast/primary": [
+   [
+    "comcast",
+    [
+     0.0,
+     0.58,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "converse/primary": [
+   [
+    "converse",
+    [
+     0.0,
+     0.7,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "diageo/primary": [
+   [
+    "diageo",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "dior/primary": [
+   [
+    "dior",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "discover/primary": [
+   [
+    "discover",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "espn/primary": [
+   [
+    "espn",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "estee-lauder/primary": [
+   [
+    "estee",
+    [
+     0.0,
+     0.0,
+     0.66,
+     0.37
+    ]
+   ],
+   [
+    "lauder",
+    [
+     0.0,
+     0.39,
+     0.98,
+     0.73
+    ]
+   ],
+   [
+    "companies",
+    [
+     0.0,
+     0.78,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "expedia/primary": [
+   [
+    "expediagroup",
+    [
+     0.0,
+     0.76,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "fanduel/primary": [
+   [
+    "fanduel",
+    [
+     0.22,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "fios/primary": [
+   [
+    "verizon",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "flutter/primary": [
+   [
+    "flutter",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.6
+    ]
+   ],
+   [
+    "entertainmentplc",
+    [
+     0.0,
+     0.66,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "galaxy/primary": [
+   [
+    "samsung",
+    [
+     0.0,
+     0.0,
+     0.5,
+     0.36
+    ]
+   ],
+   [
+    "galaxy",
+    [
+     0.0,
+     0.44,
+     0.72,
+     1.0
+    ]
+   ]
+  ],
+  "garnier/primary": [
+   [
+    "garnier",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "general-motors/primary": [
+   [
+    "generalmotors",
+    [
+     0.33,
+     0.2,
+     1.0,
+     0.8
+    ]
+   ]
+  ],
+  "gillette/primary": [
+   [
+    "gillette",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "gmc/primary": [
+   [
+    "gmc",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "google/primary": [
+   [
+    "google",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "haleon/primary": [
+   [
+    "haleon",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "heineken/primary": [
+   [
+    "heineken",
+    [
+     0.12,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "hellmann-s/primary": [
+   [
+    "hellmanns",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.46
+    ]
+   ]
+  ],
+  "henkel/primary": [
+   [
+    "henkel",
+    [
+     0.12,
+     0.25,
+     0.88,
+     0.75
+    ]
+   ]
+  ],
+  "henkel/icon": [
+   [
+    "henkel",
+    [
+     0.12,
+     0.25,
+     0.88,
+     0.75
+    ]
+   ]
+  ],
+  "hotels-com/primary": [
+   [
+    "hotelscom",
+    [
+     0.17,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "j-p-morgan/primary": [
+   [
+    "jpmorganchase",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "jd-com/primary": [
+   [
+    "jdcom",
+    [
+     0.0,
+     0.72,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "jeep/primary": [
+   [
+    "jeep",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "johnnie-walker/primary": [
+   [
+    "johnniewalker",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "jpmorgan-chase/primary": [
+   [
+    "jpmorganchase",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "kayak/primary": [
+   [
+    "kayak",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "kfc/primary": [
+   [
+    "kfc",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "l-oreal/primary": [
+   [
+    "loreal",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "lexus/primary": [
+   [
+    "lexus",
+    [
+     0.25,
+     0.15,
+     1.0,
+     0.85
+    ]
+   ]
+  ],
+  "lincoln/primary": [
+   [
+    "lincoln",
+    [
+     0.27,
+     0.05,
+     1.0,
+     0.55
+    ]
+   ]
+  ],
+  "loctite/primary": [
+   [
+    "loctite",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "louis-vuitton/primary": [
+   [
+    "louisvuitton",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "louis-vuitton/wordmark": [
+   [
+    "louisvuitton",
+    [
+     0.0,
+     0.84,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "lvmh/primary": [
+   [
+    "lvmh",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "mac/primary": [
+   [
+    "mac",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "maybelline-new-york/primary": [
+   [
+    "maybelline",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.6
+    ]
+   ],
+   [
+    "newyork",
+    [
+     0.5,
+     0.58,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "nbc/primary": [
+   [
+    "nbc",
+    [
+     0.0,
+     0.6,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "nescafe/primary": [
+   [
+    "nescafe",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "nespresso/primary": [
+   [
+    "nespresso",
+    [
+     0.0,
+     0.62,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "nestle/primary": [
+   [
+    "nestle",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "netflix/primary": [
+   [
+    "netflix",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "paddy-power/primary": [
+   [
+    "paddypowerplc",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "palmolive/primary": [
+   [
+    "palmolive",
+    [
+     0.05,
+     0.1,
+     0.95,
+     0.9
+    ]
+   ]
+  ],
+  "pampers/primary": [
+   [
+    "pampers",
+    [
+     0.0,
+     0.4,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "pepsi/primary": [
+   [
+    "pepsi",
+    [
+     0.02,
+     0.36,
+     0.98,
+     0.64
+    ]
+   ]
+  ],
+  "pepsico/primary": [
+   [
+    "pepsico",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "persil/primary": [
+   [
+    "persil",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "peugeot/wordmark": [
+   [
+    "peugeot",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "pfizer/primary": [
+   [
+    "pfizer",
+    [
+     0.38,
+     0.12,
+     1.0,
+     0.88
+    ]
+   ]
+  ],
+  "pinduoduo/primary": [
+   [
+    "pinduoduo",
+    [
+     0.33,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "pixel/primary": [
+   [
+    "pixel",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "playstation/primary": [
+   [
+    "playstation",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "porsche/wordmark": [
+   [
+    "porsche",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "powerade/primary": [
+   [
+    "power",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.5
+    ]
+   ],
+   [
+    "ade",
+    [
+     0.4,
+     0.5,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "prime-video/primary": [
+   [
+    "primevideo",
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.55
+    ]
+   ]
+  ],
+  "progressive/primary": [
+   [
+    "progressive",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "ram/primary": [
+   [
+    "ram",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "rexona/primary": [
+   [
+    "rexona",
+    [
+     0.0,
+     0.68,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "riot-games/primary": [
+   [
+    "riot",
+    [
+     0.0,
+     0.0,
+     0.62,
+     0.47
+    ]
+   ],
+   [
+    "games",
+    [
+     0.0,
+     0.52,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "sam-s-club/primary": [
+   [
+    "samsclub",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "samsung/primary": [
+   [
+    "samsung",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "schwarzkopf/primary": [
+   [
+    "henkel",
+    [
+     0.12,
+     0.25,
+     0.88,
+     0.75
+    ]
+   ]
+  ],
+  "sky/primary": [
+   [
+    "sky",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "sky-bet/primary": [
+   [
+    "skybet",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "sony/primary": [
+   [
+    "sony",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "spectrum/primary": [
+   [
+    "spectrum",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "stellantis/primary": [
+   [
+    "stellantis",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "taobao/primary": [
+   [
+    "taobaocom",
+    [
+     0.05,
+     0.62,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "temu/primary": [
+   [
+    "temu",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "tencent/primary": [
+   [
+    "tencent",
+    [
+     0.0,
+     0.0,
+     0.62,
+     1.0
+    ]
+   ]
+  ],
+  "toyota/primary": [
+   [
+    "toyota",
+    [
+     0.29,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "verizon/primary": [
+   [
+    "verizon",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "vrbo/primary": [
+   [
+    "vrbo",
+    [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "walmart/primary": [
+   [
+    "walmart",
+    [
+     0.0,
+     0.0,
+     0.72,
+     1.0
+    ]
+   ]
+  ],
+  "wechat/primary": [
+   [
+    "wechat",
+    [
+     0.36,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "xfinity/primary": [
+   [
+    "comcast",
+    [
+     0.0,
+     0.58,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "youtube/primary": [
+   [
+    "youtube",
+    [
+     0.34,
+     0.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ]
+ }
+}

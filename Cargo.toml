@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/library",
+    "crates/detect",
+    "crates/track",
+    "crates/mask",
+    "crates/policy",
+    "crates/synth",
+    "crates/eval",
+    "crates/gpu",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+brandmask-core = { path = "crates/core" }
+brandmask-library = { path = "crates/library" }
+brandmask-detect = { path = "crates/detect" }
+brandmask-track = { path = "crates/track" }
+brandmask-mask = { path = "crates/mask" }
+brandmask-policy = { path = "crates/policy" }
+brandmask-synth = { path = "crates/synth" }
+brandmask-eval = { path = "crates/eval" }
+brandmask-gpu = { path = "crates/gpu" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+nalgebra = "0.33"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+resvg = "0.50"
+clap = { version = "4.6", features = ["derive"] }
+rayon = "1.10"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+debug = 1

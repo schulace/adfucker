@@ -1,0 +1,18 @@
+[package]
+name = "brandmask-synth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Deterministic synthetic video with exact ground-truth masks (PLAN.md Step 2)."
+
+[dependencies]
+brandmask-core.workspace = true
+brandmask-library.workspace = true
+brandmask-mask.workspace = true
+brandmask-gpu.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+rayon.workspace = true

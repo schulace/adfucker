@@ -1,0 +1,35 @@
+[package]
+name = "brandmask-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "brandmask: fetch-logos | build-library | synth | run | eval"
+
+[[bin]]
+name = "brandmask"
+path = "src/main.rs"
+
+[dependencies]
+brandmask-core.workspace = true
+brandmask-library.workspace = true
+brandmask-detect.workspace = true
+brandmask-track.workspace = true
+brandmask-mask.workspace = true
+brandmask-policy.workspace = true
+brandmask-synth.workspace = true
+brandmask-eval.workspace = true
+brandmask-gpu.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+clap.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "pipeline"
+harness = false

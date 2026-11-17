@@ -1,0 +1,22 @@
+# Example: a Mets home broadcast keeps the ballpark naming-rights sponsor visible.
+# Rules are checked in order; the first match wins. Brand slugs match data/brands/<slug>.
+name = "mets-home-broadcast"
+default = "mask"
+
+[fill]
+mode = "blur_mean"
+radius_frac = 0.25
+noise = 6.0
+
+[[rule]]
+action = "allow"
+brand = "citigroup"
+note = "Citi Field venue signage"
+
+# Time-limited allow, e.g. a sponsored segment between 1:10:00 and 1:12:30.
+# [[rule]]
+# action = "allow"
+# brand = "pepsico"
+# variant = "pepsi*"
+# start = "01:10:00"
+# end = "01:12:30"

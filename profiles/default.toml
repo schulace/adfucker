@@ -1,0 +1,8 @@
+# Mask every library brand everywhere.
+name = "mask-everything"
+default = "mask"
+
+[fill]
+mode = "blur_mean"
+radius_frac = 0.25
+noise = 6.0

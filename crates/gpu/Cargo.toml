@@ -1,0 +1,16 @@
+[package]
+name = "brandmask-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "GPU compute (wgpu + WGSL): Hamming k-NN over the shared index, orientation response maps and shape matching."
+
+[dependencies]
+brandmask-core.workspace = true
+brandmask-library.workspace = true
+anyhow.workspace = true
+image.workspace = true
+wgpu = "30"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }

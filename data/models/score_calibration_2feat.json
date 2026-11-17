@@ -1,0 +1,17 @@
+{
+  "keypoint": {
+    "bias": -14.903447550943412,
+    "w": [
+      5.027764500975038,
+      9.095379000552029
+    ]
+  },
+  "shape": {
+    "bias": -6.652863029353347,
+    "w": [
+      0.0,
+      0.0
+    ]
+  },
+  "fitted_on": "data/synth/calib_fg, data/synth/calib_proc (every 2 frames, 425 detections)"
+}

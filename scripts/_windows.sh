@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Shared helpers: drive the Windows-native (DX12) build from WSL through interop.
+# Source after _tmux.sh (uses `log`). Call win_init first.
+#
+# Sources and data are copied to a Windows-local folder: building over \\wsl.localhost is
+# slow and would share target/ with the Linux build. Env vars reach the .exe via WSLENV.
+
+# win_init [DEST]: sets WIN_HOME, WIN_DEST (default %USERPROFILE%\brandmask-bench), CARGO_EXE.
+win_init() {
+    WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
+    WIN_DEST="${1:-$WIN_HOME/brandmask-bench}"
+    CARGO_EXE="$WIN_HOME/.cargo/bin/cargo.exe"
+    [[ -x "$CARGO_EXE" ]] || { log "no cargo.exe at $CARGO_EXE (install rustup on Windows)"; exit 1; }
+    mkdir -p "$WIN_DEST"
+}
+
+# Sources without -t: changed files get a fresh mtime, so cargo on Windows rebuilds them.
+win_sync_sources() {
+    rsync -r --checksum --delete Cargo.toml Cargo.lock crates "$WIN_DEST/"
+}
+
+# win_sync_data PATH...: mirror each repo-relative data path to the same place under WIN_DEST.
+win_sync_data() {
+    local p
+    for p in "$@"; do
+        mkdir -p "$WIN_DEST/$(dirname "$p")"
+        rsync -a --delete "$p" "$WIN_DEST/$(dirname "$p")/"
+    done
+}
+
+win_msvc_ready() {
+    local vswhere="/mnt/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" path
+    [[ -x "$vswhere" ]] || return 1
+    path="$("$vswhere" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>/dev/null | tr -d '\r')"
+    [[ -n "$path" ]] || return 1
+    ! tasklist.exe 2>/dev/null | grep -qiE '^(vs_buildtools|vs_setup_bootstrapper|vs_installer)\.exe'
+}
+
+win_wait_msvc() {
+    until win_msvc_ready; do
+        log "waiting for the MSVC build tools install to finish"
+        sleep 30
+    done
+}
+
+# win_cargo ARGS...: cargo.exe in WIN_DEST on DX12; set WGPU_ADAPTER_NAME to pick the GPU.
+win_cargo() {
+    # cwd under /mnt/c is translated to the matching Windows directory for the .exe
+    (cd "$WIN_DEST" && CARGO_TERM_COLOR=never WGPU_BACKEND=dx12 WSLENV="${WSLENV:+$WSLENV:}CARGO_TERM_COLOR:WGPU_BACKEND:WGPU_ADAPTER_NAME" "$CARGO_EXE" "$@")
+}

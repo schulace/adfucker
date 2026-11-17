@@ -1,0 +1,15 @@
+[package]
+name = "brandmask-track"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "KLT point tracking, per-frame geometry refit, temporal smoothing, N-of-M hysteresis."
+
+
+[dependencies]
+brandmask-core.workspace = true
+brandmask-detect.workspace = true
+anyhow.workspace = true
+image.workspace = true
+rayon.workspace = true

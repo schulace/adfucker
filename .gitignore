@@ -1,0 +1,12 @@
+/target
+/data/library_built
+/data/synth
+/data/runs
+/reports
+/logs
+/data/*
+!/data/models/
+/data/models/*
+!/data/models/*.json
+/target-*/
+__pycache__/

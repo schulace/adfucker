@@ -1,0 +1,15 @@
+[package]
+name = "brandmask-mask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "PLAN.md Step 3 masking rules: template-space hulls, warp, margin, occlusion indent, fill."
+
+
+[dependencies]
+brandmask-core.workspace = true
+brandmask-gpu.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+image.workspace = true
