@@ -12,23 +12,28 @@ pub mod background;
 pub mod proc_logo;
 pub mod scene;
 
+use std::array;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use image::{GrayImage, Luma, Rgb, RgbImage, RgbaImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use brandmask_core::geom::{pt, Pt};
 use brandmask_core::ids::VariantId;
-use brandmask_core::raster::{bilinear_f32, count_on, erode, mask_bbox};
+use brandmask_core::raster::{count_on, erode, mask_bbox};
 use brandmask_core::render::{render_warped, TemplatePyramid, WarpedLayer};
 use brandmask_core::template::HullOverride;
-use brandmask_core::video::{ffmpeg_available, frame_name};
+use brandmask_core::timing::{format_breakdown, StageTimer};
+use brandmask_core::video::{ffmpeg_available, frame_name, h264_roundtrip_preset};
 use brandmask_core::warp::{Geometry, Warp};
 use brandmask_gpu::{GpuContext, GpuMasker};
 use brandmask_mask::{region_geometry, template_hulls, HullConfig, RegionConfig, TemplateHull};
@@ -167,18 +172,35 @@ fn light(layer: &mut WarpedLayer, gain: [f64; 3], bias: [f64; 3]) {
 
 fn directional_blur(img: &RgbImage, v: [f64; 2]) -> RgbImage {
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let chans: Vec<Vec<f32>> = (0..3).map(|c| img.pixels().map(|p| p[c] as f32).collect()).collect();
+    let src = img.as_raw();
     let n = ((v[0].abs().max(v[1].abs())).ceil() as usize).max(1) + 1;
+    // Tap offsets along the motion vector, centred on the pixel.
+    let taps: Vec<(f32, f32)> = (0..n).map(|k| {
+        let t = k as f32 / (n - 1) as f32 - 0.5;
+        (t * v[0] as f32, t * v[1] as f32)
+    }).collect();
+    let inv = 1.0 / n as f32;
+    let (wm, hm) = ((w - 1) as f32, (h - 1) as f32);
     let mut out = RgbImage::new(img.width(), img.height());
     out.as_mut().par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
         for x in 0..w {
-            for c in 0..3 {
-                let mut acc = 0f32;
-                for k in 0..n {
-                    let t = k as f64 / (n - 1) as f64 - 0.5;
-                    acc += bilinear_f32(&chans[c], w, h, x as f64 + t * v[0], y as f64 + t * v[1]);
+            let mut acc = [0f32; 3];
+            for &(dx, dy) in &taps {
+                // Bilinear sample of all three channels at once (clamped to the frame).
+                let xf = (x as f32 + dx).clamp(0.0, wm);
+                let yf = (y as f32 + dy).clamp(0.0, hm);
+                let (x0, y0) = (xf as usize, yf as usize);
+                let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+                let (fx, fy) = (xf - x0 as f32, yf - y0 as f32);
+                let (i00, i01, i10, i11) = ((y0 * w + x0) * 3, (y0 * w + x1) * 3, (y1 * w + x0) * 3, (y1 * w + x1) * 3);
+                for c in 0..3 {
+                    let a = src[i00 + c] as f32 * (1.0 - fx) + src[i01 + c] as f32 * fx;
+                    let b = src[i10 + c] as f32 * (1.0 - fx) + src[i11 + c] as f32 * fx;
+                    acc[c] += a * (1.0 - fy) + b * fy;
                 }
-                row[x * 3 + c] = (acc / n as f32).round().clamp(0.0, 255.0) as u8;
+            }
+            for c in 0..3 {
+                row[x * 3 + c] = (acc[c] * inv).round().clamp(0.0, 255.0) as u8;
             }
         }
     });
@@ -193,10 +215,19 @@ struct RenderedFrame {
     labels: FrameLabels,
 }
 
+/// Per-stage synthesis time (summed over frames rendered in parallel, so stage totals are
+/// thread time); printed by [`run_synth`].
+pub fn synth_timer() -> &'static StageTimer {
+    static T: OnceLock<StageTimer> = OnceLock::new();
+    T.get_or_init(StageTimer::default)
+}
+
 fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemplate], dist: &[SynthTemplate], bg: &dyn Background, masker: &GpuMasker) -> Result<RenderedFrame> {
     let (w, h) = (cfg.width, cfg.height);
     let t = if cfg.frames > 1 { idx as f64 / (cfg.frames - 1) as f64 } else { 0.0 };
-    let mut frame = bg.frame(idx, w, h)?;
+    let tm = synth_timer();
+    let mut frame = tm.time("synth.background", || bg.frame(idx, w, h))?;
+    let t_logos = Instant::now();
     struct Placed<'a> {
         k: usize,
         tpl: &'a SynthTemplate,
@@ -215,6 +246,8 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
         }
         placed.push(Placed { k, tpl, geom, layer, in_library: inst.in_library });
     }
+    tm.add("synth.logos", t_logos.elapsed().as_secs_f64() * 1000.0);
+    let t_occ = Instant::now();
     // Occluders go on top of every logo.
     let mut occ_all = GrayImage::new(w, h);
     for p in &placed {
@@ -232,6 +265,8 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
             }
         }
     }
+    tm.add("synth.occluders", t_occ.elapsed().as_secs_f64() * 1000.0);
+    let t_gt = Instant::now();
     let mut sil = GrayImage::new(w, h);
     let mut inst_img = GrayImage::new(w, h);
     let mut labels = FrameLabels { frame: idx, instances: Vec::new(), distractors: Vec::new() };
@@ -302,40 +337,20 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
             indented,
         });
     }
+    tm.add("synth.gt_masks", t_gt.elapsed().as_secs_f64() * 1000.0);
+    let t_post = Instant::now();
     if let Some(v) = spec.motion_blur {
-        frame = directional_blur(&frame, v);
+        frame = tm.time("synth.motion_blur", || directional_blur(&frame, v));
     }
-    for p in frame.pixels_mut() {
+    let lut: [[u8; 256]; 3] = array::from_fn(|c| array::from_fn(|v| (v as f64 * spec.colour_gain[c]).round().clamp(0.0, 255.0) as u8));
+    frame.as_mut().par_chunks_mut(3).for_each(|p| {
         for c in 0..3 {
-            p[c] = (p[c] as f64 * spec.colour_gain[c]).round().clamp(0.0, 255.0) as u8;
+            p[c] = lut[c][p[c] as usize];
         }
-    }
-    let rule = masker.masks_only(w, h, &rule_jobs)?;
+    });
+    tm.add("synth.post", t_post.elapsed().as_secs_f64() * 1000.0);
+    let rule = tm.time("synth.rule_gpu", || masker.masks_only(w, h, &rule_jobs))?;
     Ok(RenderedFrame { frame, sil, rule, inst: inst_img, labels })
-}
-
-fn h264_roundtrip_dir(dir: &Path, fps: f64, crf: u32) -> Result<()> {
-    let tmp = dir.join("roundtrip.mp4");
-    let pattern = dir.join("%06d.png");
-    let enc = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-framerate"])
-        .arg(format!("{fps}"))
-        .args(["-start_number", "0", "-i"])
-        .arg(&pattern)
-        .args(["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-crf"])
-        .arg(crf.to_string())
-        .arg(&tmp)
-        .status()
-        .context("running ffmpeg")?;
-    if !enc.success() {
-        bail!("ffmpeg encode failed");
-    }
-    let dec = Command::new("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(&tmp).args(["-start_number", "0"]).arg(&pattern).status()?;
-    if !dec.success() {
-        bail!("ffmpeg decode failed");
-    }
-    fs::remove_file(tmp)?;
-    Ok(())
 }
 
 pub fn clip_dir(out: &Path, clip: usize) -> PathBuf {
@@ -352,50 +367,110 @@ pub fn synth_clip(cfg: &SynthConfig, clip: usize, lib: &[SynthTemplate], dist: &
     }
     let spec = make_clip_spec(cfg, clip, lib.len(), dist.len(), ffmpeg_available());
     fs::write(dir.join("clip.json"), serde_json::to_vec_pretty(&serde_json::json!({ "config": cfg, "spec": &spec, "background": bg.name() }))?)?;
-    let labels: Vec<Result<FrameLabels>> = (0..cfg.frames)
+    // Render every frame in memory (in parallel); compression artefacts are applied to the
+    // frames in memory (raw frames piped through ffmpeg), so each PNG is written once.
+    let t_frames = Instant::now();
+    let rendered: Vec<RenderedFrame> = (0..cfg.frames)
         .into_par_iter()
-        .map(|i| {
-            let r = render_frame(cfg, &spec, i, lib, dist, bg, masker)?;
+        .map(|i| synth_timer().time("synth.render", || render_frame(cfg, &spec, i, lib, dist, bg, masker)))
+        .collect::<Result<_>>()?;
+    synth_timer().add("synth.frames_wall", t_frames.elapsed().as_secs_f64() * 1000.0);
+    let rendered = match spec.h264_crf {
+        Some(crf) => {
+            let frames: Vec<RgbImage> = rendered.iter().map(|r| r.frame.clone()).collect();
+            let frames = synth_timer().time("synth.h264_roundtrip", || h264_roundtrip_preset(&frames, cfg.fps, crf, "veryfast", &dir))?;
+            rendered.into_iter().zip(frames).map(|(r, frame)| RenderedFrame { frame, ..r }).collect()
+        }
+        None => rendered,
+    };
+    let labels: Vec<FrameLabels> = rendered
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, r)| -> Result<FrameLabels> {
+            let tm = synth_timer();
             let name = frame_name(i);
-            r.frame.save(dir.join("frames").join(&name))?;
-            r.sil.save(dir.join("gt_sil").join(&name))?;
-            r.rule.save(dir.join("gt_rule").join(&name))?;
-            r.inst.save(dir.join("gt_inst").join(&name))?;
+            tm.time("synth.png_frame", || r.frame.save(dir.join("frames").join(&name)))?;
+            tm.time("synth.png_masks", || -> Result<()> {
+                r.sil.save(dir.join("gt_sil").join(&name))?;
+                r.rule.save(dir.join("gt_rule").join(&name))?;
+                r.inst.save(dir.join("gt_inst").join(&name))?;
+                Ok(())
+            })?;
             Ok(r.labels)
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let mut f = BufWriter::new(File::create(dir.join("labels.jsonl"))?);
     for l in labels {
-        serde_json::to_writer(&mut f, &l?)?;
+        serde_json::to_writer(&mut f, &l)?;
         f.write_all(b"\n")?;
     }
     f.flush()?;
-    if let Some(crf) = spec.h264_crf {
-        h264_roundtrip_dir(&dir.join("frames"), cfg.fps, crf)?;
-    }
     fs::write(dir.join("DONE"), b"")?;
     Ok(spec)
 }
 
 /// Run all clips, skipping finished ones. `progress` gets one line per clip.
-pub fn run_synth(cfg: &SynthConfig, lib: &[SynthTemplate], dist: &[SynthTemplate], bg_for_clip: &dyn Fn(usize) -> Result<Box<dyn Background>>, out: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
+/// Clips synthesised at the same time (each also renders its frames in parallel). Bounded so
+/// memory stays small: the template library is shared, each clip in flight adds ~100 MB.
+const CLIPS_IN_FLIGHT: usize = 4;
+
+pub fn run_synth(cfg: &SynthConfig, lib: &[SynthTemplate], dist: &[SynthTemplate], bg_for_clip: &(dyn Fn(usize) -> Result<Box<dyn Background>> + Sync), out: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
     fs::create_dir_all(out)?;
     fs::write(out.join("synth_config.json"), serde_json::to_vec_pretty(cfg)?)?;
     let masker = GpuMasker::new(Arc::new(GpuContext::new()?), RegionConfig::default().feather_px as f32);
-    for clip in 0..cfg.clips {
-        if clip_dir(out, clip).join("DONE").exists() {
-            progress(&format!("clip {clip:04} already done, skipping"));
-            continue;
+    let t_run = Instant::now();
+    let pending: Vec<usize> = (0..cfg.clips).filter(|&c| !clip_dir(out, c).join("DONE").exists()).collect();
+    let skipped = cfg.clips - pending.len();
+    if skipped > 0 {
+        progress(&format!("{skipped} clips already done, skipping"));
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let (tx, rx) = channel::<Result<String>>();
+    let made = thread::scope(|s| {
+        for _ in 0..CLIPS_IN_FLIGHT.min(pending.len()) {
+            let tx = tx.clone();
+            let (pending, next, failed, masker) = (&pending, &next, &failed, &masker);
+            s.spawn(move || {
+                while !failed.load(Ordering::Relaxed) {
+                    let Some(&clip) = pending.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    let r = synth_timer().time("synth.bg_open", || bg_for_clip(clip)).and_then(|bg| synth_timer().time("synth.clip", || synth_clip(cfg, clip, lib, dist, bg.as_ref(), out, masker))).map(|spec| {
+                        format!(
+                            "clip {clip:04} done: {} logos, {} distractors, blur={}, h264={:?}",
+                            spec.instances.iter().filter(|i| i.in_library).count(),
+                            spec.instances.iter().filter(|i| !i.in_library).count(),
+                            spec.motion_blur.is_some(),
+                            spec.h264_crf
+                        )
+                    }).with_context(|| format!("clip {clip:04}"));
+                    if r.is_err() {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                    if tx.send(r).is_err() {
+                        break;
+                    }
+                }
+            });
         }
-        let bg = bg_for_clip(clip)?;
-        let spec = synth_clip(cfg, clip, lib, dist, bg.as_ref(), out, &masker)?;
-        progress(&format!(
-            "clip {clip:04} done: {} logos, {} distractors, blur={}, h264={:?}",
-            spec.instances.iter().filter(|i| i.in_library).count(),
-            spec.instances.iter().filter(|i| !i.in_library).count(),
-            spec.motion_blur.is_some(),
-            spec.h264_crf
-        ));
+        drop(tx);
+        let mut made = 0usize;
+        let mut first_err = None;
+        for r in rx {
+            match r {
+                Ok(line) => {
+                    made += 1;
+                    progress(&line);
+                }
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        first_err.map_or(Ok(made), Err)
+    })?;
+    if made > 0 {
+        let frames = (made * cfg.frames) as f64;
+        progress(&format!("timing: {made} clips, wall {:.0} ms/frame; thread time per frame: {}", t_run.elapsed().as_secs_f64() * 1000.0 / frames, format_breakdown(&synth_timer().snapshot(), frames)));
     }
     Ok(())
 }

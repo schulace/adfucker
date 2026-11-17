@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Result};
 use image::{Rgb, RgbImage};
 
+use rayon::prelude::*;
+
 use brandmask_core::rng::Rng;
 
 pub trait Background: Send + Sync {
@@ -119,8 +121,36 @@ impl FrameDirBackground {
 pub fn cover_resize(img: &RgbImage, w: u32, h: u32) -> RgbImage {
     let s = (w as f64 / img.width() as f64).max(h as f64 / img.height() as f64);
     let (rw, rh) = (((img.width() as f64 * s).ceil() as u32).max(w), ((img.height() as f64 * s).ceil() as u32).max(h));
-    let r = image::imageops::resize(img, rw, rh, image::imageops::FilterType::Triangle);
-    image::imageops::crop_imm(&r, (rw - w) / 2, (rh - h) / 2, w, h).to_image()
+    if s < 1.0 {
+        // Downscale: the triangle filter averages over the footprint (no aliasing).
+        let r = image::imageops::resize(img, rw, rh, image::imageops::FilterType::Triangle);
+        return image::imageops::crop_imm(&r, (rw - w) / 2, (rh - h) / 2, w, h).to_image();
+    }
+    // Upscale (the usual case: 720p footage -> 1440p): bilinear straight into the centred
+    // crop, rows in parallel (the triangle filter is bilinear when upscaling).
+    let (sw, sh) = (img.width() as usize, img.height() as usize);
+    let (ox, oy) = ((rw - w) / 2, (rh - h) / 2);
+    let (kx, ky) = (sw as f32 / rw as f32, sh as f32 / rh as f32);
+    let src = img.as_raw();
+    let mut out = RgbImage::new(w, h);
+    out.as_mut().par_chunks_mut(w as usize * 3).enumerate().for_each(|(y, row)| {
+        let yf = (((y as u32 + oy) as f32 + 0.5) * ky - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = yf as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = yf - y0 as f32;
+        for x in 0..w as usize {
+            let xf = (((x as u32 + ox) as f32 + 0.5) * kx - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = xf as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = xf - x0 as f32;
+            for c in 0..3 {
+                let p = |xx: usize, yy: usize| src[(yy * sw + xx) * 3 + c] as f32;
+                let v = (p(x0, y0) * (1.0 - fx) + p(x1, y0) * fx) * (1.0 - fy) + (p(x0, y1) * (1.0 - fx) + p(x1, y1) * fx) * fy;
+                row[x * 3 + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    });
+    out
 }
 
 impl Background for FrameDirBackground {

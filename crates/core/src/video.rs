@@ -358,15 +358,20 @@ pub struct FfmpegSink {
 }
 
 impl FfmpegSink {
-    /// H.264 (libx264) at constant quality `crf`.
+    /// H.264 (libx264) at constant quality `crf`, preset `medium`.
     pub fn create(path: &Path, width: u32, height: u32, fps: f64, crf: u32) -> Result<Self> {
+        FfmpegSink::create_with_preset(path, width, height, fps, crf, "medium")
+    }
+
+    /// H.264 (libx264) at constant quality `crf` and the given x264 `preset`.
+    pub fn create_with_preset(path: &Path, width: u32, height: u32, fps: f64, crf: u32, preset: &str) -> Result<Self> {
         require_ffmpeg()?;
         let mut child = Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s"])
             .arg(format!("{width}x{height}"))
             .arg("-r")
             .arg(format!("{fps}"))
-            .args(["-i", "-", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-crf"])
+            .args(["-i", "-", "-c:v", "libx264", "-preset", preset, "-pix_fmt", "yuv420p", "-crf"])
             .arg(crf.to_string())
             .arg(path)
             .stdin(Stdio::piped())
@@ -709,10 +714,16 @@ pub fn open_source(path: &Path, fps: f64, opts: &SourceOptions) -> Result<Box<dy
 
 /// H.264 encode -> decode round trip, used by synth to add realistic compression artefacts.
 pub fn h264_roundtrip(frames: &[RgbImage], fps: f64, crf: u32, tmp_dir: &Path) -> Result<Vec<RgbImage>> {
+    h264_roundtrip_preset(frames, fps, crf, "medium", tmp_dir)
+}
+
+/// [`h264_roundtrip`] with an explicit x264 `preset` (faster presets keep the quality set by
+/// `crf` but compress less efficiently).
+pub fn h264_roundtrip_preset(frames: &[RgbImage], fps: f64, crf: u32, preset: &str, tmp_dir: &Path) -> Result<Vec<RgbImage>> {
     let Some(first) = frames.first() else { return Ok(Vec::new()) };
     fs::create_dir_all(tmp_dir)?;
     let path = tmp_dir.join("roundtrip.mp4");
-    let mut sink = Box::new(FfmpegSink::create(&path, first.width(), first.height(), fps, crf)?);
+    let mut sink = Box::new(FfmpegSink::create_with_preset(&path, first.width(), first.height(), fps, crf, preset)?);
     for f in frames {
         sink.write(f)?;
     }
