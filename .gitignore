@@ -10,3 +10,4 @@
 !/data/models/*.json
 /target-*/
 __pycache__/
+/.claude/worktrees/
