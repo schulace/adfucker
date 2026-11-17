@@ -116,6 +116,10 @@ impl GpuContext {
 
     /// Copy `count` elements of `T` starting at element `offset` of `src` back to the host
     /// (blocking).
+    ///
+    /// Safe to call from several threads at once: each waits for its own copy's submission
+    /// only (not for work other threads submitted after it), and its map callback may be
+    /// fired by another thread's poll, which the blocking `recv` covers.
     pub fn read_back_at<T: Pod>(&self, src: &wgpu::Buffer, offset: usize, count: usize) -> Result<Vec<T>> {
         let bytes = (count * size_of::<T>()) as u64;
         if bytes == 0 {
@@ -125,13 +129,13 @@ impl GpuContext {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_buffer_to_buffer(src, (offset * size_of::<T>()) as u64, &staging, 0, size);
-        self.queue.submit([enc.finish()]);
+        let index = self.queue.submit([enc.finish()]);
         let slice = staging.slice(..);
         let (tx, rx) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("device poll: {e}"))?;
+        self.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map_err(|e| anyhow!("device poll: {e}"))?;
         rx.recv().context("map callback dropped")?.map_err(|e| anyhow!("map failed: {e}"))?;
         let out = {
             let view = slice.get_mapped_range().map_err(|e| anyhow!("mapped range: {e:?}"))?;

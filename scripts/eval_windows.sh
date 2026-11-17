@@ -6,13 +6,14 @@
 # Windows side), so re-running the same command continues where it stopped.
 # Runs in tmux window "eval-win-<name>".
 #
-# Usage: scripts/eval_windows.sh NAME [--library DIR] [--synth DIR] [--gpu SUBSTR] [--keyframe-every N] [--proposal MODEL.json] [--scores CAL.json] [--min-confidence P] [--work-side N] [--set key=value]... [--dest WSLPATH]
+# Usage: scripts/eval_windows.sh NAME [--library DIR] [--synth DIR] [--gpu SUBSTR] [--keyframe-every N] [--proposal MODEL.json] [--scores CAL.json] [--min-confidence P] [--work-side N] [--set key=value]... [--serial] [--dest WSLPATH]
 #   --library  built library (default data/library_bench)
 #   --synth    synth clips with ground truth (default data/synth/bench)
 #   --gpu      adapter name substring, WGPU_ADAPTER_NAME (default geforce)
 #   --proposal branding-region proposal model gating the matchers (default: none)
 #   --scores   score calibration (calibrate-scores); --min-confidence drops less likely detections
 #   --work-side detect + track at this longest side (masks stay full resolution)
+#   --serial   run all stages on one thread (default: pipelined; identical output)
 # Log: logs/eval-win-<name>.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,6 +36,7 @@ while [[ $# -gt 0 ]]; do
         --min-confidence) min_conf="$2"; shift 2 ;;
         --work-side) prop_work+=(--work-side "$2"); shift 2 ;;
         --set) prop_work+=(--set "$2"); shift 2 ;;
+        --serial) prop_work+=(--serial); shift ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done

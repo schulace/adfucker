@@ -406,10 +406,11 @@ fn run_pipelined(src: &mut dyn VideoSource, ops: &GpuFrameOps, detector: &mut De
         let ingest_res = ingest_stage.join().map_err(|_| anyhow!("ingest stage panicked"))?;
         detect_stage.join().map_err(|_| anyhow!("detection stage panicked"))?;
         let write_res = write_stage.join().map_err(|_| anyhow!("write stage panicked"))?;
-        let n = main?;
+        // A failed ingest or write stage is the root cause of the in-order stage's "writer
+        // stopped" error (a failed detection reaches it through the channel), so it goes first.
         ingest_res?;
         write_res?;
-        Ok(n)
+        main
     })
 }
 
