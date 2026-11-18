@@ -90,8 +90,50 @@ The stage-2 student was trained on clean crops around ground-truth logos, but in
 the segmenter's output: fragments, loose crops, and ~3.7 false segments per frame on footage.
 Route: retrain stage 2 on crops of stage-1's actual segments (logo fragments keep the logo's
 brand, distractors = unknown branding, stage-1 false positives = not-branding hard negatives),
-distilled from the DINO teacher as before; compare old vs new student end to end. Running as a
-subagent on branch `stage2-closed-loop`.
+distilled from the DINO teacher as before; compare old vs new student end to end. Branch
+`stage2-closed-loop`, merged into `two-stage`.
+
+## Closed-loop stage 2: result (new default model data/models/stage2_cl)
+
+Data: 2,000 synth clips + logo-free footage through stage 1 -> 54,647 segment crops (pack r3s:
+~23% positive incl. fragments, ~32% unknown branding, ~45% not branding), frames deleted after
+each shard was verified. Student cl_plain_emb4 (s_plain, 48 px, DINO teacher) on r2 + r3s,
+30 epochs, 33 min. Clean ground-truth crops: brand top-1 @48 76.6% (old 75.5%).
+
+Held-out segment crops (cl_test_fg, 23,630 crops; cl_test_foot, logo-free footage):
+
+| | old r2t_plain_emb4 | new, run2 rule, t 0.3 | **new, t 0.3, branding mass 0.5** |
+|---|---|---|---|
+| positives masked | 82.8% | 75.3% | **89.1%** |
+| positives right brand | 51.2% | 53.8% | **55.0%** |
+| fragments right brand | 8.5% | 15.8% (top-1) | 15.8% |
+| stage-1 false positives masked | 52.4% | 24.2% | **46.4%** |
+| footage false positives masked | 53.8% | 26.7% | 55.5% |
+| unknown-branding logos masked | 69.3% | 95.4% | **96.7%** |
+
+End to end the plain new student leaked more (eval2_fg leakage 10.9 -> 19.7%; one large Pepsi
+can and a Ram logo): where the old student masked a logo under a *wrong* brand, the new one says
+"not branding". New rule (crates/classify, `branding_mass` in head.json, `--branding-mass`): a
+decision that is not an accepted brand counts as unknown branding (masked by the default
+profile) when 1 - P(not branding) >= m. m = 0.5 chosen end to end:
+
+| run2 end to end | demo_long old | demo_long new | eval2_fg old | eval2_fg new |
+|---|---|---|---|---|
+| logo pixels leaked | 22.7% | 22.8% | 10.9% | 11.0% |
+| recall | 50.3% | 50.4% | 41.3% | 41.6% |
+| masks off any logo | 233 | 251 | 457 | **382** |
+| whole logos right / wrong / unknown | 449 / 21 / 1 | 450 / **8** / 21 | 179 / 104 / 1 | 180 / **49** / 50 |
+
+So: same leakage and recall, about half the wrong-brand labels (now "unknown branding", still
+masked), 16% fewer false masks on eval2_fg. m = 0.7 cut false masks further (319) but leaked
+19.5% on eval2_fg. The old student stays in data/models/stage2 (`--model data/models/stage2`).
+
+What still limits accuracy (next round):
+- Stage 1 recall: small logos (< 40 px) are 0-20% recalled; flat >= 80 px 35% on demo_long
+  (fragments, missed segments). That is stage 1, not stage 2.
+- False masks: ~35% of masked boxes on eval2_fg lie on no logo; stage-1 false positives that
+  stage 2 cannot reject. A stage-1 retrain with the r3s hard negatives, or a stricter stage-1
+  threshold, is the next lever.
 
 ## Other changes tonight
 - master: storage fixes (frames pruned after crop extraction, packs are the single copy),
