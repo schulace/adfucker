@@ -9,8 +9,14 @@ Output TSV (crates/synth/src/movie.rs): name, source URL (no token), duration_s,
 The token comes from BRANDMASK_PLEX_TOKEN or ~/.config/brandmask/plex_token and is never written
 or printed.
 
+With --path-map SERVER_PREFIX=LOCAL_PREFIX the source is the movie's file under a local mount
+(e.g. sshfs of the NAS share: /volume1/media/Plex/Movies=$HOME/mnt/plex) instead of the Plex
+part URL: Plex's HTTP server refuses concurrent range requests (5xx, ~2.9 s per fetch), the
+sshfs mount serves them in parallel (~0.5 s).
+
 Usage: python3 ml/plex_movies.py --server http://192.168.1.14:32400 --out data/footage
            [--max 60] [--test-frac 0.2] [--min-width 1280] [--exclude-genres Animation] [--seed 1]
+           [--path-map /volume1/media/Plex/Movies=$HOME/mnt/plex]
 """
 import argparse
 import hashlib
@@ -98,7 +104,9 @@ def main():
     ap.add_argument("--min-width", type=int, default=1280)
     ap.add_argument("--exclude-genres", default="Animation")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--path-map", default="", help="SERVER_PREFIX=LOCAL_PREFIX: sources are local files")
     a = ap.parse_args()
+    pmap = tuple(a.path_map.split("=", 1)) if a.path_map else None
     tok = token()
     server = a.server.rstrip("/")
     excl = {g.strip().lower() for g in a.exclude_genres.split(",") if g.strip()}
@@ -122,7 +130,15 @@ def main():
             if w < a.min_width or dur < 600:
                 continue
             name = slug(f"{v.get('title', 'untitled')} {v.get('year', '')}")
-            cands.append(dict(name=name, key=v.get("ratingKey"), source=server + part.get("key"), duration=dur, w=w, h=h))
+            source = server + part.get("key")
+            if pmap:
+                fp = part.get("file", "")
+                if not fp.startswith(pmap[0]):
+                    continue
+                source = pmap[1] + fp[len(pmap[0]):]
+                if not os.path.exists(source):
+                    continue
+            cands.append(dict(name=name, key=v.get("ratingKey"), source=source, duration=dur, w=w, h=h))
         log(f"library {d.get('title')!r}: {n_lib} movies")
     log(f"{len(cands)} candidates (>= {a.min_width} px wide, >= 10 min, genres not in {sorted(excl)})")
     random.Random(a.seed).shuffle(cands)
@@ -133,7 +149,8 @@ def main():
         try:
             if is_hdr(server, c["key"], tok):
                 continue
-            c["crop"] = cropdetect(with_token(c["source"], tok), c["duration"], c["w"], c["h"])
+            src = c["source"] if pmap else with_token(c["source"], tok)
+            c["crop"] = cropdetect(src, c["duration"], c["w"], c["h"])
         except Exception as e:  # noqa: BLE001 - one bad item should not stop the list
             log(f"  skip {c['name']}: {type(e).__name__}")
             continue

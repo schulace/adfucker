@@ -3,7 +3,8 @@
 # the movie frames are streamed from the Plex server whenever a clip is used, so no movie frame
 # is stored. Steps (each resumable):
 #   1. movie lists data/footage/movies_{train,test}.tsv (ml/plex_movies.py; token in
-#      ~/.config/brandmask/plex_token) unless present
+#      ~/.config/brandmask/plex_token) unless present; sources are files under the sshfs mount
+#      ~/mnt/plex of the NAS share (mounted here if needed; key login as shoeless)
 #   2. synth s1m_train_fg (1600 clips, seed 1404, movies_train) and s1m_val_fg (60 clips, seed
 #      1505, movies_test): overlays + ground truth (as scripts/seg_synth.sh: 400 distractor
 #      templates, up to 4 per clip)
@@ -39,9 +40,19 @@ cargo build --release -p brandmask-cli 2>&1 | tail -n 1 | tee -a "$LOG"
 
 if [[ ! -s data/footage/movies_train.tsv || ! -s data/footage/movies_test.tsv ]]; then
     log "movie lists from $server (max $max_movies)"
-    python3 ml/plex_movies.py --server "$server" --out data/footage --max "$max_movies" 2>&1 | tee -a "$LOG"
+    mkdir -p "$HOME/mnt/plex"
+    mountpoint -q "$HOME/mnt/plex" || sshfs shoeless@192.168.1.14:/media/Plex/Movies "$HOME/mnt/plex" -o ro,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,max_conns=8,BatchMode=yes
+    python3 ml/plex_movies.py --server "$server" --out data/footage --max "$max_movies" --path-map "/volume1/media/Plex/Movies=$HOME/mnt/plex" 2>&1 | tee -a "$LOG"
 fi
 log "movies: $(grep -vc '^#' data/footage/movies_train.tsv) train, $(grep -vc '^#' data/footage/movies_test.tsv) test"
+# Movie files on the NAS through sshfs (much faster than Plex's HTTP server, which refuses
+# concurrent range requests); mounted here when the lists point there and it is not mounted.
+mnt=$HOME/mnt/plex
+if grep -q "$mnt/" data/footage/movies_train.tsv && ! mountpoint -q "$mnt"; then
+    log "mount $mnt (sshfs shoeless@192.168.1.14:/media/Plex/Movies, read-only)"
+    mkdir -p "$mnt"
+    sshfs shoeless@192.168.1.14:/media/Plex/Movies "$mnt" -o ro,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,max_conns=8,BatchMode=yes
+fi
 
 synth() {
     local name=$1 clips=$2 seed=$3 list=$4
