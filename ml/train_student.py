@@ -1,0 +1,245 @@
+"""Distils the stage-2 DINOv2 classifier (teacher) into a small CNN with 48x48 input (student).
+
+Data: a pack (ml/cls_pack.py). All crops are area-downscaled once to --store px (default 80) and
+kept in GPU memory as uint8; augmentation and resizing run on the GPU. Per step, every crop is
+rotated / colour-jittered once at --store px; from that same view
+  * the teacher sees the crop resized to its input (112), without further degradation;
+  * the student sees it area-downscaled to 48 px, or (mixed degradation) to 32 / 24 / 16 px and
+    upsampled back to 48, with blur / JPEG at the working size (p = 0.5 each).
+Loss = hard hierarchical CE (0.25 variant + 0.25 design + 0.5 brand, logsumexp group logits,
+spend weights ^ alpha; as in train_classifier.py)
+     + --kd  * T^2 * KL(teacher || student) on the variant-level logits [nv + 2] at temperature T
+     + --emb * (1 - cos(student embedding, teacher embedding)).
+The student's prototypes start from the teacher's (--init-protos teacher) or at random. With
+--kd 0 --emb 0 --init-protos random the teacher is not used at all (control).
+
+Checkpoints are compatible with eval_classifier.py (load_checkpoint). Resumable after every epoch.
+
+Usage: python train_student.py --pack P --teacher T.pt --arch s_plain --out C/ckpt/NAME.pt
+           --library L --spend TSV --cache C [--epochs 40] [--kd 1] [--emb 1] [--T 4]
+"""
+import argparse
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from cls_common import (KIND_POS, MODELS, Classifier, GpuUtil, Hierarchy, Labels, augment_128, augment_small,
+                        embed_all, hier_loss, load_checkpoint, load_pack, load_shards, log, normalise, to_float)
+
+
+def build_store(crops_np, store, dev, chunk=4096):
+    """uint8 [N,store,store,3] on the GPU, area-downscaled from the 128 px pack."""
+    n = len(crops_np)
+    out = torch.empty((n, store, store, 3), dtype=torch.uint8, device=dev)
+    for i in range(0, n, chunk):
+        x = torch.from_numpy(np.ascontiguousarray(crops_np[i:i + chunk])).to(dev)
+        x = F.interpolate(to_float(x), size=(store, store), mode="area")
+        out[i:i + chunk] = (x * 255).round_().clamp_(0, 255).to(torch.uint8).permute(0, 2, 3, 1)
+        if (i // chunk) % 20 == 0:
+            log(f"  store {min(n, i + chunk)}/{n}")
+    return out
+
+
+def student_view(x, n_in, g, sizes, probs):
+    """x [B,3,S,S] in [0,1] (augmented) -> normalised [B,3,n_in,n_in]: area-downscale to a size
+    drawn from `sizes` (with `probs`), blur / JPEG there, bilinear back up to n_in."""
+    B = x.shape[0]
+    pick = torch.multinomial(probs, B, replacement=True, generator=g)
+    out = torch.empty(B, 3, n_in, n_in, device=x.device)
+    for i, r in enumerate(sizes):
+        m = pick == i
+        if m.any():
+            xs = F.interpolate(x[m], size=(r, r), mode="area")
+            xs = augment_small(xs, g)
+            if r != n_in:
+                xs = F.interpolate(xs, size=(n_in, n_in), mode="bilinear", align_corners=False)
+            out[m] = xs
+    return normalise(out)
+
+
+@torch.no_grad()
+def validate(model, hier, val, n_in, sizes=(48, 32, 24)):
+    model.eval()
+    res = {}
+    clean = val["jit_t"] == 0
+    for r in sizes:
+        e = embed_all(model, val["crops"][clean], r, n_in)
+        _, _, lb = hier.levels(model.proto_logits(e))
+        pred = lb.argmax(1)
+        tb = val["tb"][clean]
+        pos = val["kind_t"][clean] == KIND_POS
+        res[f"brand@{r}"] = (pred[pos] == tb[pos]).float().mean().item()
+        res[f"reject@{r}"] = (pred[~pos] == tb[~pos]).float().mean().item()
+    model.train()
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cache", required=True)
+    ap.add_argument("--library", required=True)
+    ap.add_argument("--spend", required=True)
+    ap.add_argument("--pack", required=True)
+    ap.add_argument("--teacher", default="")
+    ap.add_argument("--arch", default="s_plain", choices=[k for k in MODELS if k.startswith("s_")])
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--epochs", type=int, default=40)
+    ap.add_argument("--batch", type=int, default=512)
+    ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--wd", type=float, default=0.05)
+    ap.add_argument("--alpha", type=float, default=0.5)
+    ap.add_argument("--kd", type=float, default=1.0, help="weight of the variant-logit KL term (times T^2)")
+    ap.add_argument("--emb", type=float, default=1.0, help="weight of the embedding cosine term")
+    ap.add_argument("--T", type=float, default=4.0)
+    ap.add_argument("--init-protos", default="teacher", choices=["teacher", "random"])
+    ap.add_argument("--store", type=int, default=80, help="px of the GPU-resident crops")
+    ap.add_argument("--sizes", default="48:0.5,32:0.1667,24:0.1667,16:0.1666",
+                    help="student working sizes and probabilities (below 48: upsampled back to 48)")
+    ap.add_argument("--val-set", default="cls_val_fg")
+    ap.add_argument("--max-steps", type=int, default=0, help="stop after this many steps (smoke tests)")
+    ap.add_argument("--seed", type=int, default=0)
+    a = ap.parse_args()
+    torch.manual_seed(a.seed)
+    dev = torch.device("cuda")
+    n_in = MODELS[a.arch][1]
+    labels = Labels(a.library, a.spend)
+    hier = Hierarchy(labels, dev)
+    use_teacher = a.kd > 0 or a.emb > 0 or a.init_protos == "teacher"
+    if use_teacher and not a.teacher:
+        raise SystemExit("--teacher required unless --kd 0 --emb 0 --init-protos random")
+
+    crops_np, tr = load_pack(a.pack)
+    tv, td, tb = labels.targets(tr["kind"], tr["variant"])
+    w = labels.sample_weights(tr["kind"], tr["variant"], a.alpha)
+    n = len(tv)
+    counts = np.bincount(tr["kind"], minlength=4)
+    pos = tr["kind"] == KIND_POS
+    seen_v = np.unique(tr["variant"][(tr["src"] == 0) & pos])
+    n_extra = int((tr["src"] == 1).sum())
+    log(f"pack {a.pack}: {n} crops (pos {counts[0]}, unknown {counts[1]}, footage {counts[2]}, look-alike {counts[3]}; "
+        f"{n_extra} rendered views); variants seen in synth clips {len(seen_v)}/{labels.nv}")
+    t0 = time.time()
+    store = build_store(crops_np, a.store, dev)
+    log(f"GPU store {store.numel() / 1e9:.2f} GB at {a.store} px ({time.time() - t0:.0f}s)")
+    tv_t, td_t, tb_t = (torch.from_numpy(t).to(dev) for t in (tv, td, tb))
+    w_t = torch.from_numpy(w).float().to(dev)
+    va = load_shards([Path(a.cache) / a.val_set])
+    _, _, vtb = labels.targets(va["kind"], va["variant"])
+    val = {"crops": torch.from_numpy(va["crops"]).to(dev), "tb": torch.from_numpy(vtb).to(dev),
+           "kind_t": torch.from_numpy(va["kind"]).to(dev), "jit_t": torch.from_numpy(va["jit"]).to(dev)}
+
+    teacher, t_in = None, 0
+    if use_teacher:
+        teacher, tck = load_checkpoint(a.teacher, dev)
+        teacher = teacher.to(memory_format=torch.channels_last)
+        for p in teacher.parameters():
+            p.requires_grad_(False)
+        t_in = tck["input"]
+        log(f"teacher {a.teacher} ({tck['arch']}, input {t_in})")
+
+    model = Classifier(a.arch, labels.nv).to(dev).to(memory_format=torch.channels_last)
+    if a.init_protos == "teacher":
+        with torch.no_grad():
+            model.protos.copy_(teacher.protos)
+    if not (a.kd > 0 or a.emb > 0):
+        teacher = None  # only the prototypes were taken from it
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
+    steps_per_epoch = math.ceil(n / a.batch)
+    total = steps_per_epoch * a.epochs
+    warm = steps_per_epoch
+    n_params = sum(p.numel() for p in model.net.parameters())
+    sizes = [int(s.split(":")[0]) for s in a.sizes.split(",")]
+    probs = torch.tensor([float(s.split(":")[1]) for s in a.sizes.split(",")], device=dev)
+    log(f"student {a.arch}: {n_params / 1e6:.3f} M embedding params; {steps_per_epoch} steps/epoch, {total} steps; "
+        f"kd {a.kd} (T {a.T}) emb {a.emb} protos {a.init_protos}; sizes {sizes} p {probs.tolist()}")
+
+    g = torch.Generator(device=dev)
+    g.manual_seed(a.seed)
+    step, hist, ep0 = 0, [], 0
+    resume = Path(a.out + ".resume.pt")
+    if resume.exists():
+        r = torch.load(resume, map_location=dev, weights_only=False)
+        model.load_state_dict(r["model"])
+        opt.load_state_dict(r["opt"])
+        g.set_state(r["g"].cpu())
+        step, hist, ep0 = r["step"], r["hist"], r["epoch"]
+        log(f"resumed from {resume} after epoch {ep0}")
+    gpu = GpuUtil()
+    T = a.T
+    for ep in range(ep0, a.epochs):
+        t0 = time.time()
+        perm = torch.randperm(n, device=dev, generator=g)
+        sums = torch.zeros(4, device=dev)
+        cnt = 0
+        for i in range(0, n, a.batch):
+            idx = perm[i:i + a.batch]
+            f = min(1.0, (step + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, step / total)))
+            for pg in opt.param_groups:
+                pg["lr"] = a.lr * f
+            with torch.no_grad():
+                x = augment_128(to_float(store[idx]), g)
+                xs = student_view(x, n_in, g, sizes, probs).contiguous(memory_format=torch.channels_last)
+                if teacher is not None:
+                    xt = normalise(F.interpolate(x, size=(t_in, t_in), mode="bilinear", align_corners=False))
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        et = teacher.embed(xt.contiguous(memory_format=torch.channels_last))
+                    lt = teacher.proto_logits(et)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                es = model.embed(xs)
+            ls = model.proto_logits(es)
+            hard = hier_loss(ls, hier, tv_t[idx], td_t[idx], tb_t[idx], w_t[idx])
+            loss = hard
+            kd = emb = torch.zeros((), device=dev)
+            if teacher is not None:
+                if a.kd > 0:
+                    kd = F.kl_div(F.log_softmax(ls / T, 1), F.log_softmax(lt / T, 1), log_target=True,
+                                  reduction="batchmean") * T * T
+                    loss = loss + a.kd * kd
+                if a.emb > 0:
+                    emb = (1 - (es * et).sum(1)).mean()
+                    loss = loss + a.emb * emb
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            sums += torch.stack([loss.detach(), hard.detach(), kd.detach(), emb.detach()]) * len(idx)
+            cnt += len(idx)
+            step += 1
+            if a.max_steps and step >= a.max_steps:
+                break
+        torch.cuda.synchronize()
+        util, ns = gpu.take()
+        el = time.time() - t0
+        v = validate(model, hier, val, n_in)
+        gpu.take()  # drop validation samples
+        L = (sums / cnt).tolist()
+        hist.append({"epoch": ep + 1, "loss": L[0], "hard": L[1], "kd": L[2], "emb": L[3], "gpu_util": util,
+                     "seconds": el, **v})
+        log(f"epoch {ep + 1:3d} loss {L[0]:.4f} (hard {L[1]:.4f} kd {L[2]:.4f} emb {L[3]:.4f}) | "
+            + " ".join(f"{k} {x:.3f}" for k, x in v.items()) + f" | GPU {util:.0f}% ({ns} samples) {el:.1f}s")
+        if a.max_steps and step >= a.max_steps:
+            break
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "g": g.get_state(),
+                    "step": step, "hist": hist, "epoch": ep + 1}, str(resume) + ".tmp")
+        os.replace(str(resume) + ".tmp", resume)
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"arch": a.arch, "nv": labels.nv, "input": n_in, "alpha": a.alpha, "epochs": a.epochs,
+                "state": model.state_dict(), "history": hist, "n_params": n_params, "net_cfg": model.net.cfg,
+                "train_counts": counts.tolist(), "seen_variants": seen_v.tolist(), "n_extra_refs": n_extra,
+                "train_sets": tr["names"]["sets"] + tr["names"]["refs"],
+                "distill": {"teacher": a.teacher if teacher is not None else "", "kd": a.kd, "emb": a.emb, "T": a.T,
+                            "init_protos": a.init_protos, "store": a.store, "sizes": a.sizes, "lr": a.lr}}, out)
+    json.dump(hist, open(out.with_suffix(".history.json"), "w"), indent=1)
+    utils = [h["gpu_util"] for h in hist if not math.isnan(h["gpu_util"])]
+    resume.unlink(missing_ok=True)
+    log(f"saved {out}; mean training GPU utilisation {np.mean(utils):.0f}%")
+
+
+if __name__ == "__main__":
+    main()
