@@ -5,6 +5,8 @@
 //! - `gt_sil/NNNNNN.png`   raw visible silhouette of library logos (255)
 //! - `gt_rule/NNNNNN.png`  the mask the Step 3 rules should produce (feathered alpha)
 //! - `gt_inst/NNNNNN.png`  instance index (1-based) on visible silhouette pixels
+//! - `gt_dist/NNNNNN.png`  visible silhouette of distractor logos (procedural, not in the
+//!                         library; 255): unknown branding, positives for the stage-1 segmenter
 //! - `labels.jsonl`        one line per frame: instances with brand/variant/geometry/etc.
 //! - `clip.json`           the clip spec; `DONE` marks a finished clip (resume skips it)
 
@@ -212,6 +214,7 @@ struct RenderedFrame {
     sil: GrayImage,
     rule: GrayImage,
     inst: GrayImage,
+    dist: GrayImage,
     labels: FrameLabels,
 }
 
@@ -269,6 +272,7 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
     let t_gt = Instant::now();
     let mut sil = GrayImage::new(w, h);
     let mut inst_img = GrayImage::new(w, h);
+    let mut dist_img = GrayImage::new(w, h);
     let mut labels = FrameLabels { frame: idx, instances: Vec::new(), distractors: Vec::new() };
     let region_cfg = RegionConfig::default();
     let mut rule_jobs = Vec::new();
@@ -277,10 +281,6 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
         let full = layer.alpha_mask(cfg.sil_alpha);
         let Some((bx0, by0, bx1, by1)) = mask_bbox(&full.alpha, 128) else { continue };
         let bbox = [(full.x0 + bx0 as i64) as f64, (full.y0 + by0 as i64) as f64, (full.x0 + bx1 as i64 + 1) as f64, (full.y0 + by1 as i64 + 1) as f64];
-        if !p.in_library {
-            labels.distractors.push(bbox);
-            continue;
-        }
         // Visible = covered by this logo, not by an occluder, not by a later logo.
         let mut full_px = 0usize;
         let mut vis_px = 0usize;
@@ -296,8 +296,16 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
                 continue;
             }
             vis_px += 1;
-            sil.put_pixel(x as u32, y as u32, Luma([255]));
-            inst_img.put_pixel(x as u32, y as u32, Luma([inst_id]));
+            if p.in_library {
+                sil.put_pixel(x as u32, y as u32, Luma([255]));
+                inst_img.put_pixel(x as u32, y as u32, Luma([inst_id]));
+            } else {
+                dist_img.put_pixel(x as u32, y as u32, Luma([255]));
+            }
+        }
+        if !p.in_library {
+            labels.distractors.push(bbox);
+            continue;
         }
         if vis_px == 0 {
             continue;
@@ -350,7 +358,7 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
     });
     tm.add("synth.post", t_post.elapsed().as_secs_f64() * 1000.0);
     let rule = tm.time("synth.rule_gpu", || masker.masks_only(w, h, &rule_jobs))?;
-    Ok(RenderedFrame { frame, sil, rule, inst: inst_img, labels })
+    Ok(RenderedFrame { frame, sil, rule, inst: inst_img, dist: dist_img, labels })
 }
 
 pub fn clip_dir(out: &Path, clip: usize) -> PathBuf {
@@ -362,7 +370,7 @@ pub fn clip_dir(out: &Path, clip: usize) -> PathBuf {
 /// `masker` renders the rule ground truth (the Step 3 regions) on the GPU.
 pub fn synth_clip(cfg: &SynthConfig, clip: usize, lib: &[SynthTemplate], dist: &[SynthTemplate], bg: &dyn Background, out: &Path, masker: &GpuMasker) -> Result<ClipSpec> {
     let dir = clip_dir(out, clip);
-    for sub in ["frames", "gt_sil", "gt_rule", "gt_inst"] {
+    for sub in ["frames", "gt_sil", "gt_rule", "gt_inst", "gt_dist"] {
         fs::create_dir_all(dir.join(sub))?;
     }
     let spec = make_clip_spec(cfg, clip, lib.len(), dist.len(), ffmpeg_available());
@@ -394,6 +402,7 @@ pub fn synth_clip(cfg: &SynthConfig, clip: usize, lib: &[SynthTemplate], dist: &
                 r.sil.save(dir.join("gt_sil").join(&name))?;
                 r.rule.save(dir.join("gt_rule").join(&name))?;
                 r.inst.save(dir.join("gt_inst").join(&name))?;
+                r.dist.save(dir.join("gt_dist").join(&name))?;
                 Ok(())
             })?;
             Ok(r.labels)
