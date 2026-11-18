@@ -1,7 +1,11 @@
 //! Device setup and small buffer helpers shared by every kernel.
 //!
-//! The device is created with the WebGPU baseline limits (`Limits::defaults()`) and no
-//! optional features, so every kernel here also runs under a browser's WebGPU.
+//! Our kernels are written to the WebGPU baseline limits (`GpuContext::limits` =
+//! `Limits::defaults()`, which they size their work by) and use no optional features, so every
+//! kernel here also runs under a browser's WebGPU. The device itself is created with the
+//! adapter's (non-experimental) features and limits, because Burn (crates/segment) shares it: its reductions need
+//! float atomics and it sizes its kernels by the adapter. Instance and adapter are kept for
+//! Burn's device setup.
 
 use std::env;
 use std::sync::mpsc;
@@ -11,9 +15,13 @@ use bytemuck::Pod;
 use wgpu::util::DeviceExt;
 
 pub struct GpuContext {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
+    /// The WebGPU baseline limits our kernels are written to (the device itself has the
+    /// adapter's limits, for Burn).
     pub limits: wgpu::Limits,
 }
 
@@ -50,7 +58,7 @@ impl GpuContext {
         let info = adapter.get_info();
         let limits = wgpu::Limits::defaults();
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor { label: Some("brandmask"), required_features: wgpu::Features::empty(), required_limits: limits.clone(), ..Default::default() })
+            .request_device(&wgpu::DeviceDescriptor { label: Some("brandmask"), required_features: adapter.features() - wgpu::Features::all_experimental_mask(), required_limits: adapter.limits(), ..Default::default() })
             .await
             .with_context(|| format!("creating a device on {} ({:?})", info.name, info.backend))?;
         let name = info.name.clone();
@@ -62,7 +70,7 @@ impl GpuContext {
         if info.device_type == wgpu::DeviceType::Cpu {
             eprintln!("warning: GPU adapter '{}' is a software rasteriser; expect far-from-real-time speed", info.name);
         }
-        Ok(GpuContext { device, queue, info, limits })
+        Ok(GpuContext { instance, adapter, device, queue, info, limits })
     }
 
     pub fn describe(&self) -> String {
