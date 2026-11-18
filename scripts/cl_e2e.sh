@@ -12,7 +12,8 @@ in_tmux_window cl-e2e "$@"
 name="$1"; model="$2"; shift 2
 bin="$PWD/target/release/brandmask"
 runs=/home/schulace/prog/adfucker/data/runs/cl-$name
-lock=/home/schulace/prog/adfucker/logs/gpu.lock
+# BM_GPU_LOCK: another lock file, for accuracy-only runs next to a long GPU job (timings then meaningless).
+lock=${BM_GPU_LOCK:-/home/schulace/prog/adfucker/logs/gpu.lock}
 gpu_env=(env WGPU_BACKEND=gl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA)
 for set in demo_long eval2_fg; do
     out="$runs/$set"
