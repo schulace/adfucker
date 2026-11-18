@@ -12,7 +12,7 @@ use image::{Rgb, RgbImage};
 
 use brandmask_classify::eval::{evaluate, ParityFixture};
 use brandmask_classify::weights::SafetensorsFile;
-use brandmask_classify::{BurnGpu, Classifier, CropBatch, CropSquare, EmbedModel, GpuCropper, Grouping, Head, Level, LevelConfig, StudentNet, DEFAULT_MODEL_DIR};
+use brandmask_classify::{BurnGpu, Classifier, ConvMode, CropBatch, CropSquare, EmbedModel, GpuCropper, Grouping, Head, Level, LevelConfig, StudentNet, DEFAULT_MODEL_DIR};
 use brandmask_gpu::{GpuContext, GpuFrameOps};
 
 fn root() -> PathBuf {
@@ -51,18 +51,21 @@ fn embeddings_logits_and_probabilities_match_the_pytorch_reference() {
     let Some(dir) = model_dir() else { return };
     let gpu = gpu();
     eprintln!("adapter: {}", gpu.ctx.describe());
-    let net = StudentNet::load(&gpu, &dir).unwrap();
+    let mut net = StudentNet::load(&gpu, &dir).unwrap();
     let head = Head::load(&gpu, &dir).unwrap();
     let r = SafetensorsFile::open(&dir.join("reference.safetensors")).unwrap();
     let input = r.f32("input").unwrap();
     let k = input.shape[0];
     let crops = CropBatch::from_host(&gpu, input.data, 48).unwrap();
-    let e = net.embed(&crops);
-    let got = e.to_vec().unwrap();
     let want = r.f32("embedding").unwrap();
-    let (rel, abs) = row_errors(&got, &want.data, 128);
-    eprintln!("embedding: max relative L2 error {rel:.3e}, max abs error {abs:.3e} ({k} inputs)");
-    assert!(rel <= 1e-4, "embedding relative error {rel:.3e}");
+    for mode in [ConvMode::Direct, ConvMode::Im2col] {
+        net.set_conv_mode(mode);
+        let got = net.embed(&crops).to_vec().unwrap();
+        let (rel, abs) = row_errors(&got, &want.data, 128);
+        eprintln!("embedding ({mode:?} conv): max relative L2 error {rel:.3e}, max abs error {abs:.3e} ({k} inputs)");
+        assert!(rel <= 1e-4, "embedding relative error {rel:.3e}");
+    }
+    let e = net.embed(&crops);
 
     let logits = head.proto_logits_host(&e).unwrap();
     let (_, labs) = row_errors(&logits, &r.f32("proto_logits").unwrap().data, head.n_protos());

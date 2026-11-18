@@ -3,7 +3,7 @@
 //! embedded. The only module that names Burn / CubeCL types.
 
 use anyhow::{anyhow, ensure, Result};
-use burn::backend::wgpu::{init_device, RuntimeOptions, WgpuSetup};
+use burn::backend::wgpu::{init_device, CubeBackend, RuntimeOptions, WgpuSetup};
 use burn::backend::Wgpu;
 use burn::tensor::{Device, Tensor};
 use cubecl_wgpu::{AutoCompiler, WgpuServer};
@@ -29,7 +29,9 @@ pub struct BurnSegNet {
 /// Buffer range of a Burn tensor, with the tensor itself and the managed resource as the pin.
 /// Flushes Burn's queued work first, so our later submissions see its results.
 fn tensor_buffer(t: &Tensor<4>) -> Result<NetBuffer> {
-    let prim = t.clone().try_into_primitive::<Wgpu>().map_err(|e| anyhow!("burn tensor is not a wgpu tensor: {e:?}"))?;
+    // Burn runs with op fusion (see Cargo.toml): resolving executes the fused ops that produce `t`.
+    let fused = t.clone().try_into_primitive::<Wgpu>().map_err(|e| anyhow!("burn tensor is not a wgpu tensor: {e:?}"))?;
+    let prim = fused.client.clone().resolve_tensor_float::<CubeBackend>(fused);
     ensure!(prim.is_contiguous() && prim.is_contiguous_buffer(), "burn tensor is not contiguous");
     let client = prim.client.clone();
     client.flush().map_err(|e| anyhow!("burn flush: {e:?}"))?;

@@ -28,8 +28,14 @@ pub struct GpuContext {
 
 /// Features requested on the shared device: everything the adapter offers except
 /// MAPPABLE_PRIMARY_BUFFERS (slow on discrete GPUs), as Burn's own device setup does.
+/// BRANDMASK_NO_SUBGROUPS=1 also leaves out the subgroup features, so Burn/CubeCL pick kernels
+/// that don't use subgroup (plane) operations.
 fn device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features().difference(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | wgpu::Features::all_experimental_mask())
+    let mut drop = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | wgpu::Features::all_experimental_mask();
+    if env::var("BRANDMASK_NO_SUBGROUPS").is_ok_and(|v| v == "1") {
+        drop |= wgpu::Features::SUBGROUP | wgpu::Features::SUBGROUP_BARRIER | wgpu::Features::SUBGROUP_VERTEX;
+    }
+    adapter.features().difference(drop)
 }
 
 impl GpuContext {

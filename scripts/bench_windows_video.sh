@@ -5,11 +5,11 @@
 # (the lock watchdog's bench mode keeps other jobs off most CPUs meanwhile).
 # Results: data/runs/<tag>-run and <tag>-run2 (timing.json, masks, detections.jsonl) copied
 # back from the Windows dest; summary in logs/bench-video-<tag>.log.
-# Usage: scripts/bench_windows_video.sh [--video data/synth/bench30s/bench30s.mp4] [--tag bench30s]
+# Usage: scripts/bench_windows_video.sh [--video data/synth/bench30s/bench30s.y4m (Y4M or PNG dir: no ffmpeg on Windows)] [--tag bench30s]
 #        [--dest /mnt/c/Users/schulace/brandmask-video] [--gpu geforce] [--modes "run run2"]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-video=data/synth/bench30s/bench30s.mp4; tag=bench30s; dest=/mnt/c/Users/schulace/brandmask-video; gpu=geforce; modes="run run2"
+video=data/synth/bench30s/bench30s.y4m; tag=bench30s; dest=/mnt/c/Users/schulace/brandmask-video; gpu=geforce; modes="run run2"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --video) video="$2"; shift 2 ;;
@@ -30,6 +30,7 @@ win_sync_data data/library_bench data/models data/brands.csv data/brand_groups.t
 mkdir -p "$WIN_DEST/$(dirname "$video")"
 rsync -aL "$video" "$WIN_DEST/$video"
 win_wait_msvc
+win_dxc release
 log "build"
 win_cargo build --release -q -p brandmask-cli 2>&1 | tr -d '\r' | tail -n 3 | tee -a "$LOG"
 for mode in $modes; do

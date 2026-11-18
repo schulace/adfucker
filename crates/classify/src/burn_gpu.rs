@@ -11,12 +11,19 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, ensure, Result};
-use burn::backend::wgpu::{try_init_device, AutoCompiler, RuntimeOptions, WgpuSetup};
+use burn::backend::wgpu::{CubeBackend, try_init_device, AutoCompiler, CubeTensor, RuntimeOptions, WgpuSetup};
 use burn::backend::Wgpu;
 use burn::tensor::{DType, Device, Tensor, TensorData};
 use cubecl_wgpu::WgpuServer;
 
 use brandmask_gpu::{wgpu, GpuContext};
+
+/// The CubeCL tensor behind `t`, after executing the fused ops that produce it.
+fn cube_tensor<const D: usize>(t: Tensor<D>) -> Result<CubeTensor> {
+    let f = t.try_into_primitive::<Wgpu>().map_err(|e| anyhow!("Burn tensor is not a wgpu tensor: {e:?}"))?;
+    let client = f.client.clone();
+    Ok(client.resolve_tensor_float::<CubeBackend>(f))
+}
 
 /// Burn's wgpu runtime registered on our [`GpuContext`]'s device and queue. Create one per
 /// context and clone it (registering the same device twice would start a second runtime).
@@ -49,7 +56,7 @@ impl BurnGpu {
     /// `t` must be contiguous with standard strides (fresh `empty`/`zeros` tensors are).
     pub fn with_binding<const D: usize, R>(&self, t: &Tensor<D>, f: impl FnOnce(wgpu::BindingResource<'_>) -> R) -> Result<R> {
         let numel: usize = t.dims().iter().product();
-        let prim = t.clone().try_into_primitive::<Wgpu>().map_err(|e| anyhow!("Burn tensor is not a wgpu tensor: {e:?}"))?;
+        let prim = cube_tensor(t.clone())?;
         ensure!(prim.dtype == DType::F32 && prim.is_contiguous(), "Burn tensor of shape {:?} ({:?}) is not contiguous f32", t.dims(), prim.dtype);
         let client = prim.client.clone();
         client.flush().map_err(|e| anyhow!("flushing Burn: {e:?}"))?;
