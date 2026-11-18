@@ -116,15 +116,20 @@ fn resolved_input(source: &str) -> String {
 /// prematurely"); ffmpeg reconnects within an attempt, and a failed attempt is retried.
 const FETCH_ATTEMPTS: u32 = 4;
 
+/// Wall-clock limit of one attempt (s): a stalled HTTP read can otherwise keep ffmpeg waiting
+/// for minutes, and every clip of a seg-pack chunk waits for its slowest fetch. Enforced with
+/// coreutils `timeout` (these tools run on Linux / WSL).
+const FETCH_TIMEOUT_S: u32 = 45;
+
 fn fetch_once(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Vec<RgbImage>> {
     let input = resolved_input(&bg.source);
     let bars = bg.crop.as_deref().filter(|c| valid_crop(c)).map(|c| format!("crop={c},")).unwrap_or_default();
     let vf = format!("{bars}scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,crop={w}:{h},format=rgb24");
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-v", "error", "-nostdin"]);
+    let mut cmd = Command::new("timeout");
+    cmd.args(["-k", "5", &FETCH_TIMEOUT_S.to_string(), "ffmpeg", "-v", "error", "-nostdin"]);
     if is_url(&bg.source) {
         // Fail instead of hanging on a stalled connection (microseconds); reconnect on drops.
-        cmd.args(["-rw_timeout", "60000000", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "4"]);
+        cmd.args(["-rw_timeout", "15000000", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "4"]);
     }
     cmd.args(["-ss", &format!("{:.3}", bg.start_s), "-i", &input, "-an", "-sn", "-dn", "-frames:v", &n.to_string(), "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("spawning ffmpeg for a movie background")?;

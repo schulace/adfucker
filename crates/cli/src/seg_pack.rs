@@ -216,7 +216,7 @@ pub fn cmd_seg_pack(out: &Path, sets: &[String], want_inst: bool, max_clips: usi
         let (mut ox, mut oy, mut oi) = (0u64, 0u64, 0u64);
         let (mut pos_px, mut tot_px) = (0u64, 0u64);
         let mut done_frames = 0usize;
-        for chunk in clip_chunks(&items, 32) {
+        for chunk in clip_chunks(&items, 64) {
             let frames = chunk_frames(chunk)?;
             let loaded: Vec<Loaded> = chunk.par_iter().zip(frames).map(|(it, rgb)| load(it, rgb, want_inst)).collect::<Result<_>>()?;
             // GPU: area downscale of the frame (f32 CHW) and of the positive mask (u8)
