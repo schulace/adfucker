@@ -1,6 +1,7 @@
 //! `brandmask` command-line tool.
 
 mod calibrate;
+mod classify;
 mod cue_maps;
 mod prune;
 mod run;
@@ -15,6 +16,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use image::{Rgb, RgbImage};
 
+use brandmask_classify::levels::{DEFAULT_BRANDS_CSV, DEFAULT_GROUPS_FILE};
+use brandmask_classify::{Level, DEFAULT_MODEL_DIR};
 use brandmask_core::geom::{pt, Pt};
 use brandmask_core::ids::VariantId;
 use brandmask_core::frame::{YuvMatrix, YuvRange};
@@ -37,6 +40,7 @@ use brandmask_synth::background::{Background, FrameDirBackground, ProceduralBack
 use brandmask_synth::proc_logo::{alpha_mask, procedural_logo, write_procedural_sources};
 use brandmask_synth::{run_synth, SynthConfig, SynthTemplate};
 
+use crate::classify::ClassifyOptions;
 use crate::run::{make_detector, resolve_inputs, RunOptions, Runner};
 
 #[derive(Parser)]
@@ -306,6 +310,67 @@ enum Cmd {
         #[arg(long, default_value_t = 4)]
         previews: usize,
     },
+    /// Stage-2 classifier on boxes of one image: decision at the chosen level, top brands and
+    /// groups (debugging).
+    ClassifyCrops {
+        #[arg(long)]
+        image: PathBuf,
+        /// Box in frame px, x0,y0,x1,y1 (repeatable).
+        #[arg(long = "box")]
+        boxes: Vec<String>,
+        /// Also classify the instance boxes of a synth frame (its clip's labels.jsonl).
+        #[arg(long)]
+        labels: bool,
+        /// Write the 48 px model-input crops here as PNGs (local debugging only).
+        #[arg(long)]
+        crops_out: Option<PathBuf>,
+        #[command(flatten)]
+        cls: ClassifierArgs,
+    },
+    /// Stage-2 accuracy parity with the Python evaluation on the test-crop fixture
+    /// (scripts/cls_parity_fixture.sh): brand top-1 per level from the Python model inputs and
+    /// from our GPU crops of the synth frames.
+    ClassifyEval {
+        /// Fixture directory (parity.json + parity.safetensors).
+        #[arg(long)]
+        fixture: PathBuf,
+        /// Synth clips of the fixture's set (default data/synth/<set>).
+        #[arg(long)]
+        synth: Option<PathBuf>,
+        /// First N crops (0 = all).
+        #[arg(long, default_value_t = 0)]
+        n: usize,
+        /// Levels to score, comma-separated.
+        #[arg(long, value_delimiter = ',', default_value = "variant,design,brand,company,custom")]
+        levels: Vec<Level>,
+        #[command(flatten)]
+        cls: ClassifierArgs,
+    },
+}
+
+/// Stage-2 classifier model and classification level.
+#[derive(clap::Args)]
+struct ClassifierArgs {
+    /// Student + head export (student_arch.json, student.safetensors, head.json, head.safetensors).
+    #[arg(long, default_value = DEFAULT_MODEL_DIR)]
+    model: PathBuf,
+    /// Classification level: variant, design, brand, company (data/brands.csv) or custom (--groups).
+    #[arg(long, default_value = "brand")]
+    level: Level,
+    #[arg(long, default_value = DEFAULT_BRANDS_CSV)]
+    brands_csv: PathBuf,
+    /// Custom brand groups (TOML) for --level custom.
+    #[arg(long, default_value = DEFAULT_GROUPS_FILE)]
+    groups: PathBuf,
+    /// Reject threshold on the decided group's probability (default: the head's calibrated one).
+    #[arg(long)]
+    threshold: Option<f32>,
+}
+
+impl ClassifierArgs {
+    fn options(self) -> ClassifyOptions {
+        ClassifyOptions { model: self.model, level: self.level, brands_csv: self.brands_csv, groups: self.groups, threshold: self.threshold }
+    }
 }
 
 fn stamp(msg: &str) {
@@ -642,5 +707,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
+        Cmd::ClassifyCrops { image, boxes, labels, crops_out, cls } => classify::cmd_classify_crops(&image, &boxes, labels, &cls.options(), crops_out.as_deref()),
+        Cmd::ClassifyEval { fixture, synth, n, levels, cls } => classify::cmd_classify_eval(&fixture, synth.as_deref(), n, &levels, &cls.options(), &mut |m| stamp(m)),
     }
 }

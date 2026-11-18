@@ -1,0 +1,255 @@
+//! Prototype head on the GPU: scaled cosine logits against the learned prototypes
+//! (`head.safetensors`, 765 variants + 4 unknown-branding + 8 not-branding), softmax over
+//! all prototypes, then per-level probabilities as sums over each label's prototypes (one
+//! matmul with a 0/1 membership matrix). This equals the export's definition (group logit
+//! = logsumexp of member logits, softmax over groups + the two reject classes).
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{ensure, Context, Result};
+use burn::tensor::{activation, Tensor};
+use serde::Deserialize;
+
+use crate::burn_gpu::{to_vec, BurnGpu};
+use crate::levels::{Grouping, Labels, Level};
+use crate::model::Embeddings;
+use crate::weights::SafetensorsFile;
+
+#[derive(Deserialize)]
+struct HeadFile {
+    scale: f64,
+    n_variants: usize,
+    n_unknown: usize,
+    n_not_branding: usize,
+    variants: Vec<String>,
+    designs: Vec<String>,
+    brands: Vec<String>,
+    reject_threshold: f64,
+}
+
+pub struct Head {
+    pub labels: Labels,
+    pub scale: f32,
+    pub n_unknown: usize,
+    pub n_not_branding: usize,
+    /// Minimum probability of a brand (or coarser group) to accept it (keeps 97% of true
+    /// brand crops on the test set at brand level).
+    pub reject_threshold: f32,
+    gpu: BurnGpu,
+    /// scale * prototypes^T, [dim, n_protos].
+    protos_t: Tensor<2>,
+}
+
+/// The most probable label at a level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label {
+    /// Index into the level's [`Grouping::names`].
+    Group(usize),
+    UnknownBranding,
+    NotBranding,
+}
+
+/// One crop's classification at one level.
+#[derive(Clone, Debug)]
+pub struct Decision {
+    /// The level the decision was made at.
+    pub level: Level,
+    pub label: Label,
+    /// Group name, "unknown branding" or "not branding".
+    pub name: String,
+    /// Probability of `label`.
+    pub prob: f32,
+    /// `label` is a group and passed the reject threshold: branding of that group. The
+    /// threshold applies to the label's probability at brand level or coarser (company,
+    /// custom), and to the probability of the label's brand at variant / design level.
+    pub accepted: bool,
+    /// The brand, when the level determines it (variant, design, brand, or a group with a
+    /// single member brand).
+    pub brand: Option<String>,
+    /// The variant (the part after '/'), at variant level.
+    pub variant: Option<String>,
+    /// Most probable brand-level label and its probability (for logs; reject classes
+    /// included).
+    pub top_brand: String,
+    pub top_brand_prob: f32,
+}
+
+impl Decision {
+    /// Group or company names the decision was made at (empty at brand level and finer, and
+    /// for rejected crops): what policy rules match besides the brand.
+    pub fn groups(&self) -> Vec<&str> {
+        match (self.level, self.label) {
+            (Level::Company | Level::Custom, Label::Group(_)) => vec![self.name.as_str()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// A level ready to score on the GPU.
+pub struct LevelHead {
+    pub grouping: Grouping,
+    /// [n_protos, cols] 0/1: brand-level columns (brands, unknown, not branding), then the
+    /// level's columns (groups, unknown, not branding) unless the level is brand.
+    membership: Tensor<2>,
+    brand_cols: usize,
+    level_cols: usize,
+}
+
+/// Per-crop probabilities read back from the GPU.
+pub struct Scores {
+    pub n: usize,
+    /// [n, brands + 2]: brand probabilities, then unknown branding, not branding.
+    pub brand: Vec<f32>,
+    /// [n, groups + 2] at the level (the same as `brand` at brand level).
+    pub level: Vec<f32>,
+}
+
+impl Scores {
+    pub fn brand_row(&self, i: usize) -> &[f32] {
+        let c = self.brand.len() / self.n.max(1);
+        &self.brand[i * c..(i + 1) * c]
+    }
+
+    pub fn level_row(&self, i: usize) -> &[f32] {
+        let c = self.level.len() / self.n.max(1);
+        &self.level[i * c..(i + 1) * c]
+    }
+}
+
+fn argmax(v: &[f32]) -> usize {
+    v.iter().enumerate().fold(0, |best, (i, &x)| if x > v[best] { i } else { best })
+}
+
+impl Head {
+    /// Loads `head.json` + `head.safetensors` from `dir`.
+    pub fn load(gpu: &BurnGpu, dir: &Path) -> Result<Head> {
+        let json_path = dir.join("head.json");
+        let text = fs::read_to_string(&json_path).with_context(|| format!("reading {}", json_path.display()))?;
+        let h: HeadFile = serde_json::from_str(&text).with_context(|| format!("parsing {}", json_path.display()))?;
+        let st = SafetensorsFile::open(&dir.join("head.safetensors"))?;
+        let protos = st.f32("prototypes")?;
+        let n_protos = h.n_variants + h.n_unknown + h.n_not_branding;
+        ensure!(protos.shape.len() == 2 && protos.shape[0] == n_protos, "prototypes {:?}, expected [{n_protos}, dim]", protos.shape);
+        let dim = protos.shape[1];
+        let to_idx = |name: &str, n: usize| -> Result<Vec<usize>> {
+            let t = st.i32(name)?;
+            ensure!(t.data.len() == h.n_variants && t.data.iter().all(|&i| i >= 0 && (i as usize) < n), "{name}: bad table");
+            Ok(t.data.iter().map(|&i| i as usize).collect())
+        };
+        ensure!(h.variants.len() == h.n_variants, "head.json: {} variant names for {} variants", h.variants.len(), h.n_variants);
+        let labels = Labels {
+            variant_design: to_idx("variant_design", h.designs.len())?,
+            variant_brand: to_idx("variant_brand", h.brands.len())?,
+            variants: h.variants,
+            designs: h.designs,
+            brands: h.brands,
+        };
+        let scale = h.scale as f32;
+        let protos_t: Vec<f32> = (0..dim).flat_map(|d| (0..n_protos).map(move |p| (d, p))).map(|(d, p)| scale * protos.data[p * dim + d]).collect();
+        Ok(Head { labels, scale, n_unknown: h.n_unknown, n_not_branding: h.n_not_branding, reject_threshold: h.reject_threshold as f32, gpu: gpu.clone(), protos_t: gpu.tensor(protos_t, [dim, n_protos]) })
+    }
+
+    pub fn n_variants(&self) -> usize {
+        self.labels.variants.len()
+    }
+
+    pub fn n_protos(&self) -> usize {
+        self.n_variants() + self.n_unknown + self.n_not_branding
+    }
+
+    pub fn dim(&self) -> usize {
+        self.protos_t.dims()[0]
+    }
+
+    /// scale * cosine to every prototype, [n, n_protos], on the GPU.
+    pub fn proto_logits(&self, e: &Embeddings) -> Tensor<2> {
+        e.t.clone().matmul(self.protos_t.clone())
+    }
+
+    /// Host copy of [`Head::proto_logits`] (tests, debugging).
+    pub fn proto_logits_host(&self, e: &Embeddings) -> Result<Vec<f32>> {
+        to_vec(self.proto_logits(e))
+    }
+
+    /// Writes the membership columns of `g` (groups, unknown, not branding) into `m`
+    /// (row-major [n_protos, width]) starting at column `first`.
+    fn fill_columns(&self, g: &Grouping, m: &mut [f32], width: usize, first: usize) {
+        let nv = self.n_variants();
+        for (v, &grp) in g.variant_group.iter().enumerate() {
+            m[v * width + first + grp] = 1.0;
+        }
+        for p in nv..nv + self.n_unknown {
+            m[p * width + first + g.len()] = 1.0;
+        }
+        for p in nv + self.n_unknown..self.n_protos() {
+            m[p * width + first + g.len() + 1] = 1.0;
+        }
+    }
+
+    /// Prepares `grouping` for scoring (uploads its membership matrix).
+    pub fn level(&self, grouping: Grouping) -> LevelHead {
+        let brands = Grouping::brands(&self.labels);
+        let brand_cols = brands.len() + 2;
+        let level_cols = if grouping.level == Level::Brand { 0 } else { grouping.len() + 2 };
+        let width = brand_cols + level_cols;
+        let mut m = vec![0f32; self.n_protos() * width];
+        self.fill_columns(&brands, &mut m, width, 0);
+        if level_cols > 0 {
+            self.fill_columns(&grouping, &mut m, width, brand_cols);
+        }
+        LevelHead { grouping, membership: self.gpu.tensor(m, [self.n_protos(), width]), brand_cols, level_cols }
+    }
+
+    /// Brand- and level-probabilities of each embedding (GPU; one readback).
+    pub fn scores(&self, lh: &LevelHead, e: &Embeddings) -> Result<Scores> {
+        let n = e.len();
+        let p = activation::softmax(self.proto_logits(e), 1);
+        let all = to_vec(p.matmul(lh.membership.clone()))?;
+        let width = lh.brand_cols + lh.level_cols;
+        let mut brand = Vec::with_capacity(n * lh.brand_cols);
+        let mut level = Vec::with_capacity(n * lh.level_cols);
+        for row in all.chunks_exact(width) {
+            brand.extend_from_slice(&row[..lh.brand_cols]);
+            level.extend_from_slice(&row[lh.brand_cols..]);
+        }
+        if lh.level_cols == 0 {
+            level = brand.clone();
+        }
+        Ok(Scores { n, brand, level })
+    }
+
+    /// Decision for crop `i` of `s`, using `threshold` (usually [`Head::reject_threshold`]).
+    pub fn decide(&self, lh: &LevelHead, s: &Scores, i: usize, threshold: f32) -> Decision {
+        let g = &lh.grouping;
+        let (brow, lrow) = (s.brand_row(i), s.level_row(i));
+        let nb = self.labels.brands.len();
+        let reject_name = |k: usize| if k == 0 { "unknown branding" } else { "not branding" };
+        let tb = argmax(brow);
+        let top_brand = if tb < nb { self.labels.brands[tb].clone() } else { reject_name(tb - nb).to_string() };
+        let k = argmax(lrow);
+        let prob = lrow[k];
+        if k >= g.len() {
+            let label = if k == g.len() { Label::UnknownBranding } else { Label::NotBranding };
+            return Decision { level: g.level, label, name: reject_name(k - g.len()).to_string(), prob, accepted: false, brand: None, variant: None, top_brand, top_brand_prob: brow[tb] };
+        }
+        let brand = (g.group_brands[k].len() == 1).then(|| g.group_brands[k][0]);
+        // Fine levels split a brand's probability over its variants / designs: accept on the brand's.
+        let p_accept = match (g.level, brand) {
+            (Level::Variant | Level::Design, Some(b)) => brow[b],
+            _ => prob,
+        };
+        let variant = (g.level == Level::Variant).then(|| g.names[k].split_once('/').map_or(g.names[k].as_str(), |(_, v)| v).to_string());
+        Decision {
+            level: g.level,
+            label: Label::Group(k),
+            name: g.names[k].clone(),
+            prob,
+            accepted: p_accept >= threshold,
+            brand: brand.map(|b| self.labels.brands[b].clone()),
+            variant,
+            top_brand,
+            top_brand_prob: brow[tb],
+        }
+    }
+}

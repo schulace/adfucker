@@ -8,6 +8,10 @@
 !/data/models/
 /data/models/*
 !/data/models/*.json
+!/data/models/stage2/
+/data/models/stage2/*
+!/data/models/stage2/*.json
+!/data/brand_groups.toml
 /target-*/
 __pycache__/
 /.claude/worktrees/

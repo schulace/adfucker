@@ -1,0 +1,16 @@
+# Custom classification groups for the stage-2 classifier (`--level custom`, the default
+# custom grouping). Each group merges library brands (slugs of data/library_bench) whose
+# marks the classifier confuses because they are the same company's or the same mark
+# (reports/stage2_distill.md, "Sibling labels": ~20% of brand errors, ~+4.4 points of
+# brand top-1 when counted as correct). Brands not listed stay groups of their own.
+#
+# A group's probability is the sum of its member brands' probabilities; policy rules can
+# match the group name like a brand slug.
+
+[groups]
+telekom = ["telekom", "deutsche-telekom", "t-mobile"]
+henkel = ["henkel", "schwarzkopf"]
+adidas = ["adidas", "three-stripes"]
+comcast = ["comcast", "xfinity"]
+verizon = ["verizon", "fios"]
+jpmorgan = ["jpmorgan-chase", "j-p-morgan"]
