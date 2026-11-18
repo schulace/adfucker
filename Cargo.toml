@@ -11,6 +11,7 @@ members = [
     "crates/eval",
     "crates/gpu",
     "crates/classify",
+    "crates/segment",
     "crates/cli",
 ]
 
@@ -31,6 +32,7 @@ brandmask-synth = { path = "crates/synth" }
 brandmask-eval = { path = "crates/eval" }
 brandmask-gpu = { path = "crates/gpu" }
 brandmask-classify = { path = "crates/classify" }
+brandmask-segment = { path = "crates/segment" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
