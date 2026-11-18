@@ -245,7 +245,8 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
     let mut frame = Frame::default();
     let mut idx = 0usize;
     let mut classified = 0usize;
-    log(&format!("two-stage: {}x{}, classifier level {}, reclassify every {} frames", w, h, cls.grouping().level, opts.reclassify_every));
+    let mass = cls.branding_mass().map_or("off".to_string(), |m| format!("{m}"));
+    log(&format!("two-stage: {}x{}, classifier level {}, reject threshold {}, branding mass {mass}, reclassify every {} frames", w, h, cls.grouping().level, cls.threshold(), opts.reclassify_every));
     loop {
         let t0 = Instant::now();
         if !timer.time("decode", || src.read_frame(&mut frame))? {

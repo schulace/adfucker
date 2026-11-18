@@ -511,11 +511,15 @@ struct ClassifierArgs {
     /// Reject threshold on the decided group's probability (default: the head's calibrated one).
     #[arg(long)]
     threshold: Option<f32>,
+    /// A crop that is not an accepted group counts as unknown branding (masked by default) when
+    /// 1 - P(not branding) is at least this (default: the head's `branding_mass`; > 1 = off).
+    #[arg(long)]
+    branding_mass: Option<f32>,
 }
 
 impl ClassifierArgs {
     fn options(self) -> ClassifyOptions {
-        ClassifyOptions { model: self.model, level: self.level, brands_csv: self.brands_csv, groups: self.groups, threshold: self.threshold }
+        ClassifyOptions { model: self.model, level: self.level, brands_csv: self.brands_csv, groups: self.groups, threshold: self.threshold, branding_mass: self.branding_mass }
     }
 }
 

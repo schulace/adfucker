@@ -1075,5 +1075,7 @@
    "unk_as_brand": 0.019268451992161987
   }
  },
- "reject_threshold_gt_crops": 0.039674364030361176
+ "reject_threshold_gt_crops": 0.039674364030361176,
+ "branding_mass": 0.5,
+ "branding_mass_note": "end to end (run2, demo_long + eval2_fg) at reject threshold 0.3: m 0.5 keeps the old student's leakage (22.8 / 11.0% vs 22.7 / 10.9%) with fewer masks off logos on eval2_fg (382 vs 457) and half the wrong-brand whole-logo matches; m 0.7 leaked 19.5% on eval2_fg. Segment crops (ml/eval_branding_mass.py) at m 0.5: positives masked 89.1%, stage-1 false positives 46.4%, footage 55.5% (old student 82.8 / 52.4 / 53.8%)"
 }

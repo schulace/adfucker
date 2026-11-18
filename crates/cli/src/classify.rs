@@ -20,11 +20,12 @@ pub struct ClassifyOptions {
     pub brands_csv: PathBuf,
     pub groups: PathBuf,
     pub threshold: Option<f32>,
+    pub branding_mass: Option<f32>,
 }
 
 impl ClassifyOptions {
     pub fn level_config(&self, level: Level) -> LevelConfig {
-        LevelConfig { level, brands_csv: self.brands_csv.clone(), groups_file: self.groups.clone(), threshold: self.threshold }
+        LevelConfig { level, brands_csv: self.brands_csv.clone(), groups_file: self.groups.clone(), threshold: self.threshold, branding_mass: self.branding_mass }
     }
 }
 
