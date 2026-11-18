@@ -152,7 +152,7 @@ def main():
         n = names[0]
         for mode in ("proto", "refs"):
             pb = G(R[n], "new", mode)[S]["per_brand"]
-            items = [(brands[i], pb["n"][i], pb["correct"][i], pb["correct"][i] / pb["n"][i], spend[brands[i]])
+            items = [(brands[i], int(pb["n"][i]), int(pb["correct"][i]), pb["correct"][i] / pb["n"][i], spend[brands[i]])
                      for i in range(len(brands)) if pb["n"][i] > 0]
             items.sort(key=lambda t: (t[3], -t[1]))
             print(f"\n**{labels[n]}, {mode} prototypes, {S} px, clean; {len(items)} brands; worst 15**\n")
