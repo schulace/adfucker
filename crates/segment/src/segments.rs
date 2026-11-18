@@ -79,17 +79,14 @@ fn dilate(on: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
             rows[y * w + x] = count > 0;
         }
     }
+    // vertical pass row by row (cache friendly): OR of the 2r+1 rows around each row
     let mut out = vec![false; w * h];
-    for x in 0..w {
-        let mut count = (0..r.min(h)).filter(|&y| rows[y * w + x]).count();
-        for y in 0..h {
-            if y + r < h && rows[(y + r) * w + x] {
-                count += 1;
+    for y in 0..h {
+        let dst = &mut out[y * w..(y + 1) * w];
+        for sy in y.saturating_sub(r)..(y + r + 1).min(h) {
+            for (d, s) in dst.iter_mut().zip(&rows[sy * w..(sy + 1) * w]) {
+                *d |= *s;
             }
-            if y > r && rows[(y - r - 1) * w + x] {
-                count -= 1;
-            }
-            out[y * w + x] = count > 0;
         }
     }
     out
