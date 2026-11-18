@@ -10,7 +10,8 @@ synth="$1"; run_a="$2"; run_b="$3"; out="$4"; label_a="${5:-before}"; label_b="$
 font=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-label() { echo "drawtext=fontfile=$font:text='$1':x=24:y=20:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=10"; }
+# Labels: ':' separates drawtext options, so colons in the text are escaped.
+label() { local t="${1//:/\\:}"; echo "drawtext=fontfile=$font:text='$t':x=24:y=20:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=10"; }
 parts=()
 for clip in "$synth"/clip_*; do
     c="$(basename "$clip")"
