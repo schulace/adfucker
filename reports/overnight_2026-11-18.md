@@ -1,0 +1,63 @@
+# Overnight log, 2026-11-17/18
+
+Branch `two-stage` (worktree .claude/worktrees/two-stage): master + stage2-burn (Burn
+classifier, classification levels, policy groups) + stage1-seg (trained segmenter) + the
+two-stage runner `brandmask run2`. Everything here is committed; revert any commit freely.
+
+## What runs now (`brandmask run2`)
+
+Every frame: upload, stage-1 segmenter (Burn, 640x384 U-Net), segments tracked by box IoU,
+stage-2 student (48 px, Burn) on new tracks and re-checks every 15 frames (majority of the
+last 3 decisions), at most 16 crops per frame (new tracks first), policy per track (accepted
+brand -> profile rules incl. groups; unknown branding -> profile default (mask); look-alike or
+low-confidence -> left alone), mask = segment convex hull + margin cut to pixels near the
+segment, GPU fill. Output identical in layout to `brandmask run` (eval/demo scripts work).
+
+## Speed: 30 s of 1440p video (900 frames, raw Y4M input, native Windows, RTX 3080 Ti)
+
+| Pipeline | mean | median | p90 | p99 | max |
+|---|---|---|---|---|---|
+| keypoint pipeline (keyframes every 5) | 73.9 ms | 31.7 | 190.7 | 466.8 | 1021.7 |
+| two-stage run2 (no keyframes) | **30.1 ms** | **26.0** | 43.3 | 93.3 | 133.7 |
+
+run2 per frame: segment 8.0, classify 9.4 (avg ~4 crops/frame), mask+fill 7.6, mask PNG write
+13.4 (outside the loop; overlappable). Burn warm-up 224 s on the first Windows run (autotune
+for 4 batch sizes): persistence enabled since (commit 9362e0a); re-measure pending.
+
+**Decision: no keyframes.** The segmenter runs every frame (8 ms); classification is already
+per track and is now budgeted per frame, which targets the tail (p90/p99 come from bursts of
+new tracks being classified in one frame).
+
+## Accuracy on the 5 demo clips (data/synth/demo_long, 889 instances)
+
+| | old (keypoint) | run2 | run2 + fragment merge 0.5 |
+|---|---|---|---|
+| recall (brand + IoU 0.3) | 40.6% | 50.3% | 41.7% |
+| precision (same rule) | 91.9% | 17.4% | 27.8% |
+| logo pixels left unmasked | 33.2% | 22.7% | 23.6% |
+| flat >=80 px recall | 73.2% | 34.9% | 32.3% |
+| flat 40-80 px | 0% | 95.2% | 95.2% |
+| cylinder >=80 px | 0% | 70.8% | 75.8% |
+| cloth >=80 px | 63.6% | 100% | 91.6% |
+
+The "precision" rule (whole-logo box IoU >= 0.3 with the right brand) undercounts run2: its
+segments are often fragments of a logo. Masked boxes: 79% lie >= 50% on a logo (library or
+distractor), 5% partly, 16% on no logo (half of those in one clip). Fragment merging (0.5 of
+height) merged neighbouring logos and lost recall and brand matches: off by default.
+
+Video: reports/demo/before_after_v1.mp4 (input | ground truth / before | after).
+
+## Accuracy route chosen
+
+The stage-2 student was trained on clean crops around ground-truth logos, but in run2 it sees
+the segmenter's output: fragments, loose crops, and ~3.7 false segments per frame on footage.
+Route: retrain stage 2 on crops of stage-1's actual segments (logo fragments keep the logo's
+brand, distractors = unknown branding, stage-1 false positives = not-branding hard negatives),
+distilled from the DINO teacher as before; compare old vs new student end to end. Running as a
+subagent on branch `stage2-closed-loop`.
+
+## Other changes tonight
+- master: storage fixes (frames pruned after crop extraction, packs are the single copy),
+  stage-2 merged, demo comparison script.
+- GPU tests fixed for NVIDIA/AMD (deterministic shape banding, rounding), merged earlier.
+- Disk: C: 29 -> ~54-78 GB free after pruning ~40 GB of training frames and duplicate crops.

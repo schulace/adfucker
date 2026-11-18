@@ -16,7 +16,7 @@ toml.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 # Burn is pinned exactly: its API moves fast; everything Burn- or CubeCL-specific lives in
 # src/burn_gpu.rs and src/student.rs behind our own types.
-burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu"] }
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence"] }
 cubecl-wgpu = "=0.11.4"
 safetensors = "0.8"
 csv = "1"
