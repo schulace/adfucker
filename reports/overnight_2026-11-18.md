@@ -141,6 +141,44 @@ What still limits accuracy (next round):
   stage 2 cannot reject. A stage-1 retrain with the r3s hard negatives, or a stricter stage-1
   threshold, is the next lever.
 
+## Stage 1 trained longer: s1_c (branch `stage1-longer`)
+
+s1_a stopped at 30 epochs while still improving; s1_c is the same net and data for 90 epochs
+(2 h 22 min, best at epoch 86). Validation: IoU 0.67 -> 0.79, precision 0.76 -> 0.84, recall
+0.86 -> 0.92, instances found >=50% 0.455 -> 0.50 (<40 px 0.20 -> 0.24, >=200 px 0.88 -> 0.96).
+
+Stage 1 alone (instances found >= 50% of pixels):
+
+| | eval2_fg s1_a | eval2_fg s1_c | demo_long s1_a | demo_long s1_c |
+|---|---|---|---|---|
+| all | 63.0% | 71.6% | 61.1% | 66.5% |
+| < 40 px | 35.9% | 51.9% | 2.4% | 34.6% |
+| flat >= 80 px | 93.2% | 97.4% | 53.0% | 45.5% (>=90%: 22 -> 30%) |
+| cylinder | 72.2% | - | 64.2% | 93.3% |
+
+Footage (logo-free) false segments: 3.72 -> 4.35 per frame, pixels masked 1.1 -> 2.8%.
+Merge distance (2/3/5 px) changes nothing in pixel coverage: the demo_long misses are pixels
+the net does not fire on (Booking.com 12 px and Vrbo 74 px: 0% in both; the white Cadillac,
+a blown-out crest on sky that looks like a synthesis artefact: 38 -> 23%).
+
+End to end with the s1_a-trained stage2_cl (t 0.3, m 0.5):
+
+| run2 | demo_long s1_a | demo_long s1_c | eval2_fg s1_a | eval2_fg s1_c |
+|---|---|---|---|---|
+| logo pixels leaked | 22.8% | **19.9%** | 11.0% | **9.2%** |
+| recall | 50.4% | 49.7% | 41.6% | **45.3%** |
+| small < 40 px recall | 0% | 0% | 19.9% | **33.6%** |
+| flat >= 80 px recall / leak | 34.9 / 31.9% | 23.7 / 41.9% | 61.5 / 7.8% | 59.0 / **5.4%** |
+| cylinder >= 80 px leak | 28.2% | **0.6%** | 23.4% | 39.5% |
+| masks off any logo | 251 | 305 | 382 | 372 |
+| whole logos right / wrong / unknown | 450 / 8 / 21 | 443 / 74 / 26 | 180 / 49 / 50 | 196 / 66 / 30 |
+
+Less leakage on both sets; adopted (commit adbb51e; s1_a kept in data/models/seg_s1_a).
+The regressions (more wrong-brand labels, Ram/Pfizer/AB InBev rejected by stage 2 although
+stage 1 finds them) point at stage 2 having been trained on s1_a's segments: closed-loop
+round c4 (same 2,000 clips, seed 9501, crops of s1_c's segments, pack r4s, student
+c4_plain_emb4) is the follow-up.
+
 ## Other changes tonight
 - master: storage fixes (frames pruned after crop extraction, packs are the single copy),
   stage-2 merged, demo comparison script.
