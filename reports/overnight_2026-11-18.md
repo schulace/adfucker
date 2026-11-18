@@ -47,7 +47,9 @@ What was found on the way:
 - The ~155 s warm-up was DX12 shader compilation with FXC (wgpu's fallback when no
   dxcompiler.dll is found), not autotune. Windows scripts now put the SDK's DXC (1.9.2602) next
   to the binaries and select it. CubeCL's persistent autotune cache still writes nothing
-  (target/environment/default.db stays 0 bytes); not investigated further.
+  on Windows (target/environment/default.db stays 0 bytes, no WAL; on WSL the same store holds
+  18 MB), so every Windows start re-tunes. CubeCL's `minimal` autotune level gave the same
+  warm-up (25 s) and frame time (18.4 ms): the remaining warm-up is kernel compilation.
 - With DXC (shader model 6) wgpu exposes subgroups and CubeCL switches to subgroup kernels,
   which gave **wrong results** on DX12: stage-2 reference tests failed and the segmenter output
   changed (12.4 vs 8.4 segments/frame). GpuContext now leaves out the subgroup features on DX12
