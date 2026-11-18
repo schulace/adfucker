@@ -10,7 +10,8 @@
 //!
 //! [[rule]]                    # rules are checked in order; FIRST match wins
 //! action = "allow"
-//! brand = "citigroup"         # exact slug, or a glob with '*' (e.g. "citi*")
+//! brand = "citigroup"         # exact slug, or a glob with '*' (e.g. "citi*"); also matches
+//!                             # a group or company name (classification levels, see Subject)
 //! variant = "*"               # optional, default "*"
 //! start = "00:00:00"          # optional, video time (HH:MM:SS[.fff] or seconds)
 //! end = "03:30:00"            # optional, exclusive
@@ -142,6 +143,29 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+/// What a detection was classified as. `brand` and `variant` are set when the classifier
+/// decided at that level or a finer one; `groups` are the group / company names it decided
+/// at (stage-2 classification levels `company` / `custom`), e.g. "Deutsche Telekom" or
+/// "telekom". A rule's `brand` pattern matches the brand slug or any of the groups; its
+/// `variant` pattern needs a known variant unless it is all '*'.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Subject<'a> {
+    pub brand: Option<&'a str>,
+    pub variant: Option<&'a str>,
+    pub groups: &'a [&'a str],
+}
+
+impl Rule {
+    fn matches(&self, s: &Subject) -> bool {
+        let brand = s.brand.is_some_and(|b| glob_match(&self.brand, b)) || s.groups.iter().any(|g| glob_match(&self.brand, g));
+        let variant = match s.variant {
+            Some(v) => glob_match(&self.variant, v),
+            None => self.variant.chars().all(|c| c == '*'),
+        };
+        brand && variant
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub action: Action,
@@ -171,8 +195,13 @@ impl Profile {
     }
 
     pub fn decide(&self, brand: &str, variant: &str, t_seconds: f64) -> Decision {
+        self.decide_subject(&Subject { brand: Some(brand), variant: Some(variant), groups: &[] }, t_seconds)
+    }
+
+    /// [`Profile::decide`] for a detection classified at any level (see [`Subject`]).
+    pub fn decide_subject(&self, subject: &Subject, t_seconds: f64) -> Decision {
         for (i, r) in self.rules.iter().enumerate() {
-            if !glob_match(&r.brand, brand) || !glob_match(&r.variant, variant) {
+            if !r.matches(subject) {
                 continue;
             }
             let start = r.start.as_ref().and_then(|t| t.seconds().ok()).unwrap_or(f64::NEG_INFINITY);
@@ -244,6 +273,38 @@ mod tests {
         assert!(p.decide("nike", "icon", 0.0).action.masks());
         assert_eq!(p.decide("nike", "icon", 0.0).rule, Some(0));
         assert_eq!(p.decide("adidas", "icon", 0.0).action, Action::Allow);
+    }
+
+    #[test]
+    fn rules_match_group_and_company_names_as_well_as_brands() {
+        let p: Profile = toml::from_str(
+            r#"
+            [[rule]]
+            action = "allow"
+            brand = "deutsche telekom"
+            [[rule]]
+            action = "allow"
+            brand = "adidas"
+            [[rule]]
+            action = "allow"
+            brand = "verizon"
+            variant = "primary"
+        "#,
+        )
+        .unwrap();
+        let group = |g: &'static [&'static str]| Subject { brand: None, variant: None, groups: g };
+        // Company-level decision: the company name matches (case-insensitive).
+        assert_eq!(p.decide_subject(&group(&["Deutsche Telekom"]), 0.0).rule, Some(0));
+        assert!(p.decide_subject(&group(&["Henkel"]), 0.0).action.masks());
+        // Custom group "adidas" (adidas + three-stripes) matches the adidas rule, as does the brand.
+        assert_eq!(p.decide_subject(&group(&["adidas"]), 0.0).rule, Some(1));
+        assert_eq!(p.decide_subject(&Subject { brand: Some("adidas"), variant: Some("primary"), groups: &[] }, 0.0).rule, Some(1));
+        // A rule naming a variant needs a known variant.
+        assert!(p.decide_subject(&group(&["verizon"]), 0.0).action.masks());
+        assert_eq!(p.decide_subject(&Subject { brand: Some("verizon"), variant: Some("primary"), groups: &[] }, 0.0).rule, Some(2));
+        // The brand entry point behaves as before.
+        assert_eq!(p.decide("adidas", "icon", 0.0).rule, Some(1));
+        assert!(p.decide("three-stripes", "primary", 0.0).action.masks());
     }
 
     #[test]
