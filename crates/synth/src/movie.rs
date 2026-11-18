@@ -11,6 +11,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use image::RgbImage;
@@ -110,17 +112,19 @@ fn resolved_input(source: &str) -> String {
     }
 }
 
-/// `n` consecutive frames from `bg.start_s`, scaled to cover `w`x`h` and centre-cropped, as RGB.
-/// Only the needed byte ranges of an HTTP source are read (ffmpeg seeks before decoding).
-pub fn fetch_frames(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Vec<RgbImage>> {
+/// Attempts per fetch: an HTTP server may drop a long-lived range request ("stream ends
+/// prematurely"); ffmpeg reconnects within an attempt, and a failed attempt is retried.
+const FETCH_ATTEMPTS: u32 = 4;
+
+fn fetch_once(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Vec<RgbImage>> {
     let input = resolved_input(&bg.source);
     let bars = bg.crop.as_deref().filter(|c| valid_crop(c)).map(|c| format!("crop={c},")).unwrap_or_default();
     let vf = format!("{bars}scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,crop={w}:{h},format=rgb24");
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error", "-nostdin"]);
     if is_url(&bg.source) {
-        // Fail instead of hanging on a stalled connection (microseconds).
-        cmd.args(["-rw_timeout", "60000000"]);
+        // Fail instead of hanging on a stalled connection (microseconds); reconnect on drops.
+        cmd.args(["-rw_timeout", "60000000", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "4"]);
     }
     cmd.args(["-ss", &format!("{:.3}", bg.start_s), "-i", &input, "-an", "-sn", "-dn", "-frames:v", &n.to_string(), "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("spawning ffmpeg for a movie background")?;
@@ -136,16 +140,32 @@ pub fn fetch_frames(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Ve
     }
     drop(stdout);
     let out = child.wait_with_output().context("waiting for ffmpeg")?;
-    let token = plex_token();
-    let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    let err = match &token {
-        Some(t) => err.replace(t.as_str(), "<token>"),
-        None => err,
-    };
     if frames.len() != n {
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        let err = match plex_token() {
+            Some(t) => err.replace(t.as_str(), "<token>"),
+            None => err,
+        };
         bail!("movie {:?} at {:.1} s: got {} of {n} frames (ffmpeg {}): {}", bg.name, bg.start_s, frames.len(), out.status, err.trim());
     }
     Ok(frames)
+}
+
+/// `n` consecutive frames from `bg.start_s`, scaled to cover `w`x`h` and centre-cropped, as RGB.
+/// Only the needed byte ranges of an HTTP source are read (ffmpeg seeks before decoding).
+/// Retried with back-off ([`FETCH_ATTEMPTS`]); the last error is returned.
+pub fn fetch_frames(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Vec<RgbImage>> {
+    let mut last = None;
+    for attempt in 0..FETCH_ATTEMPTS {
+        if attempt > 0 {
+            thread::sleep(Duration::from_secs(2u64 << attempt));
+        }
+        match fetch_once(bg, n, w, h) {
+            Ok(f) => return Ok(f),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("no fetch attempt")).context(format!("{FETCH_ATTEMPTS} attempts")))
 }
 
 #[cfg(test)]
