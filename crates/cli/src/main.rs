@@ -8,6 +8,7 @@ mod run;
 mod seg_pack;
 mod segment;
 mod trace_frame;
+mod two_stage;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -380,6 +381,36 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, default_value_t = 4)]
         previews: usize,
+    },
+    /// The two-stage pipeline: stage-1 segmenter every frame, stage-2 classifier on new and
+    /// stale tracks, policy, GPU masks and fills (no keyframes, no template library).
+    Run2 {
+        /// A synth root (clip_* dirs), a PNG frame dir, a video file, or - with --raw.
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Policy profile (TOML); default masks everything branded.
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        #[arg(long, default_value_t = 30.0)]
+        fps: f64,
+        /// Write only masks (no filled frames).
+        #[arg(long)]
+        masks_only: bool,
+        /// Write masked.mp4 instead of PNG frames.
+        #[arg(long)]
+        video: bool,
+        #[arg(long)]
+        force: bool,
+        /// Stage-1 probability threshold.
+        #[arg(long, default_value_t = 0.5)]
+        seg_threshold: f32,
+        /// Re-classify a track after this many frames.
+        #[arg(long, default_value_t = 15)]
+        reclassify_every: usize,
+        #[command(flatten)]
+        cls: ClassifierArgs,
     },
     /// Stage-2 classifier on boxes of one image: decision at the chosen level, top brands and
     /// groups (debugging).
@@ -797,6 +828,29 @@ fn main() -> Result<()> {
             let rep = evaluate(&gt, &pred, &out, &EvalConfig { previews, ..Default::default() })?;
             println!("{}", rep.markdown());
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
+            Ok(())
+        }
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, reclassify_every, cls } => {
+            let profile = match profile {
+                Some(p) => Profile::load(&p)?,
+                None => Profile::default(),
+            };
+            let opts = two_stage::TwoStageOptions {
+                fps,
+                source: SourceOptions::default(),
+                write_frames: !masks_only,
+                video_out: video,
+                force,
+                segment: brandmask_segment::SegmentConfig { threshold: seg_threshold, ..Default::default() },
+                classify: cls.options(),
+                reclassify_every,
+                match_iou: 0.3,
+                max_missing: 5,
+                margin_frac: 0.04,
+            };
+            for (inp, o) in resolve_inputs(&input, &out)? {
+                two_stage::run_two_stage(&inp, &o, &profile, &opts, &mut |m| stamp(m))?;
+            }
             Ok(())
         }
         Cmd::ClassifyCrops { image, boxes, labels, crops_out, cls } => classify::cmd_classify_crops(&image, &boxes, labels, &cls.options(), crops_out.as_deref()),

@@ -29,7 +29,7 @@ pub struct GpuContext {
 /// Features requested on the shared device: everything the adapter offers except
 /// MAPPABLE_PRIMARY_BUFFERS (slow on discrete GPUs), as Burn's own device setup does.
 fn device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features().difference(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+    adapter.features().difference(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | wgpu::Features::all_experimental_mask())
 }
 
 impl GpuContext {

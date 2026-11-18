@@ -23,7 +23,7 @@ pub struct ClassifyOptions {
 }
 
 impl ClassifyOptions {
-    fn level_config(&self, level: Level) -> LevelConfig {
+    pub fn level_config(&self, level: Level) -> LevelConfig {
         LevelConfig { level, brands_csv: self.brands_csv.clone(), groups_file: self.groups.clone(), threshold: self.threshold }
     }
 }
