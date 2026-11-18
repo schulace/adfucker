@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use image::{GrayImage, Luma, RgbImage};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -25,6 +25,7 @@ use brandmask_core::video::frame_name;
 use brandmask_eval::{clip_dirs, Timing};
 use brandmask_gpu::{GpuContext, GpuFrameOps, GpuMaskUpsampler, UpsampleConfig};
 use brandmask_segment::{Segment, SegmentConfig, Segmenter};
+use brandmask_synth::{clip_frames, read_labels};
 
 #[derive(Serialize)]
 struct FrameSegments<'a> {
@@ -32,8 +33,12 @@ struct FrameSegments<'a> {
     segments: &'a [Segment],
 }
 
-/// (clip name, sorted PNG frames) for every clip of the input.
-fn input_clips(input: &Path) -> Result<Vec<(String, Vec<PathBuf>)>> {
+/// An input clip: its name, its frames (PNG paths; for an overlay clip the names it would
+/// have), and the clip dir when the frames are composed (synth --movies).
+type InputClip = (String, Vec<PathBuf>, Option<PathBuf>);
+
+/// Every clip of the input.
+fn input_clips(input: &Path) -> Result<Vec<InputClip>> {
     let pngs = |dir: &Path| -> Result<Vec<PathBuf>> {
         let mut v: Vec<PathBuf> = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().map(|e| e == "png").unwrap_or(false)).collect();
         v.sort();
@@ -42,15 +47,25 @@ fn input_clips(input: &Path) -> Result<Vec<(String, Vec<PathBuf>)>> {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let synth = clip_dirs(input)?;
     if !synth.is_empty() {
-        return synth.iter().filter(|c| c.join("DONE").exists()).map(|c| Ok((name(c), pngs(&c.join("frames"))?))).collect();
+        return synth
+            .iter()
+            .filter(|c| c.join("DONE").exists())
+            .map(|c| {
+                if !c.join("frames").is_dir() && c.join("overlay").is_dir() {
+                    let n = read_labels(c)?.len();
+                    return Ok((name(c), (0..n).map(|i| c.join("frames").join(frame_name(i))).collect(), Some(c.clone())));
+                }
+                Ok((name(c), pngs(&c.join("frames"))?, None))
+            })
+            .collect();
     }
     let own = pngs(input)?;
     if !own.is_empty() {
-        return Ok(vec![(name(input), own)]);
+        return Ok(vec![(name(input), own, None)]);
     }
     let mut subs: Vec<PathBuf> = fs::read_dir(input)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect();
     subs.sort();
-    let clips: Vec<(String, Vec<PathBuf>)> = subs.iter().map(|d| Ok((name(d), pngs(d)?))).collect::<Result<Vec<_>>>()?.into_iter().filter(|(_, f)| !f.is_empty()).collect();
+    let clips: Vec<InputClip> = subs.iter().map(|d| Ok((name(d), pngs(d)?, None))).collect::<Result<Vec<_>>>()?.into_iter().filter(|(_, f, _)| !f.is_empty()).collect();
     if clips.is_empty() {
         bail!("no frames under {}", input.display());
     }
@@ -77,7 +92,7 @@ pub fn cmd_segment(input: &Path, out: &Path, cfg: SegmentConfig, maps: bool, ful
     seg.segment(&ops.upload_rgb(&RgbImage::new(2560, 1440)))?;
     let (mut nf, mut nseg) = (0usize, 0usize);
     let t_all = Instant::now();
-    for (clip, frames) in &clips {
+    for (clip, frames, overlay) in &clips {
         let dir = out.join(clip);
         if dir.join("DONE").exists() {
             continue;
@@ -86,12 +101,19 @@ pub fn cmd_segment(input: &Path, out: &Path, cfg: SegmentConfig, maps: bool, ful
         for s in subs {
             fs::create_dir_all(dir.join(s))?;
         }
+        let mut composed: Option<Vec<Option<RgbImage>>> = match overlay {
+            Some(c) => Some(clip_frames(c, frames.len())?.into_iter().map(Some).collect()),
+            None => None,
+        };
         let frames: Vec<(usize, &PathBuf)> = frames.iter().enumerate().filter(|(i, _)| i % every.max(1) == 0).map(|(i, p)| (frame_index(p, i), p)).collect();
         let mut seg_log = BufWriter::new(File::create(dir.join("segments.jsonl"))?);
         let mut per_frame_ms = Vec::new();
         // decode / encode in parallel chunks around the sequential GPU work
         for chunk in frames.chunks(8) {
-            let imgs: Vec<RgbImage> = chunk.par_iter().map(|(_, p)| Ok(image::open(p).with_context(|| format!("reading {}", p.display()))?.to_rgb8())).collect::<Result<_>>()?;
+            let imgs: Vec<RgbImage> = match composed.as_mut() {
+                Some(c) => chunk.iter().map(|(i, p)| c[*i].take().ok_or_else(|| anyhow!("{}: no composed frame", p.display()))).collect::<Result<_>>()?,
+                None => chunk.par_iter().map(|(_, p)| Ok(image::open(p).with_context(|| format!("reading {}", p.display()))?.to_rgb8())).collect::<Result<_>>()?,
+            };
             let mut outs: Vec<(usize, GrayImage, Option<(GrayImage, GrayImage)>)> = Vec::new();
             for ((idx, _), img) in chunk.iter().zip(&imgs) {
                 let t0 = Instant::now();
