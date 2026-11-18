@@ -7,23 +7,26 @@
 #   2. synth s1m_train_fg (1600 clips, seed 1404, movies_train) and s1m_val_fg (60 clips, seed
 #      1505, movies_test): overlays + ground truth (as scripts/seg_synth.sh: 400 distractor
 #      templates, up to 4 per clip)
-#   3. bg-ignore on both (real branding in the movies -> gt_ignore), GPU lock
+#   3. only with --bg-ignore: bg-ignore on both (confident known brands in the movies ->
+#      gt_ignore). Off by default: spot checks of its regions on the first run were all false
+#      positives (a lamp, a hand, glasses, a face), i.e. the hard negatives this round is for.
 #   4. seg-pack s1m_train_fg (--prune: overlays deleted once packed) and s1m_val_fg (--inst)
 #   5. train RUN (default s1_d) on s1_train_fg + s1_train_proc + s1m_train_fg, val s1_val_fg,
 #      the s1_c recipe (arch s1, batch 24, 90 x 500 steps); export
-# Usage: scripts/movie_round.sh [--run s1_d] [--max-movies 80] [--server http://192.168.1.14:32400]
+# Usage: scripts/movie_round.sh [--run s1_d] [--max-movies 80] [--server http://192.168.1.14:32400] [--bg-ignore]
 # Window brandmask:movie-round, log logs/movie-round.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
 in_tmux_window movie-round "$@"
 
-run=s1_d; max_movies=80; server=http://192.168.1.14:32400
+run=s1_d; max_movies=80; server=http://192.168.1.14:32400; bg_ignore=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --run) run="$2"; shift 2 ;;
         --max-movies) max_movies="$2"; shift 2 ;;
         --server) server="$2"; shift 2 ;;
+        --bg-ignore) bg_ignore=1; shift ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -54,8 +57,8 @@ packed s1m_train_fg || synth s1m_train_fg 1600 1404 data/footage/movies_train.ts
 packed s1m_val_fg || synth s1m_val_fg 60 1505 data/footage/movies_test.tsv
 
 ign=()
-packed s1m_train_fg || ign+=(data/synth/s1m_train_fg)
-packed s1m_val_fg || ign+=(data/synth/s1m_val_fg)
+[[ $bg_ignore == 1 ]] && ! packed s1m_train_fg && ign+=(data/synth/s1m_train_fg)
+[[ $bg_ignore == 1 ]] && ! packed s1m_val_fg && ign+=(data/synth/s1m_val_fg)
 if [[ ${#ign[@]} -gt 0 ]]; then
     log "bg-ignore ${ign[*]}: waiting for the GPU lock"
     flock "$lock" "${gpu_env[@]}" "$bm" bg-ignore --sets "${ign[@]}" 2>&1 | grep --line-buffered -v libEGL | tee -a "$LOG"

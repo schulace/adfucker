@@ -5,6 +5,9 @@
 //! branding-mass rule; unknown branding not counted: on movie frames run2's recall-leaning masks
 //! are mostly eyes, hair and helmet stripes, i.e. the hard negatives stage 1 should learn).
 //! Those masks are written to `gt_ignore/NNNNNN.png` (255 = real branding found there).
+//! Caution: spot checks on Plex movies (s1m_train_fg) found its regions to be false positives
+//! (a lamp, a hand, glasses, a face; stage 2 accepts them as known brands at 0.6), so
+//! scripts/movie_round.sh does not run it by default.
 //! seg-pack labels those pixels "ignore" instead of "not branding", and seg-crops leaves out
 //! segments on them. Stage-1 false positives that stage 2 rejects are not ignored: they stay
 //! negatives (hard negatives).
