@@ -156,7 +156,9 @@ Stage 1 alone (instances found >= 50% of pixels):
 | flat >= 80 px | 93.2% | 97.4% | 53.0% | 45.5% (>=90%: 22 -> 30%) |
 | cylinder | 72.2% | - | 64.2% | 93.3% |
 
-Footage (logo-free) false segments: 3.72 -> 4.35 per frame, pixels masked 1.1 -> 2.8%.
+Footage (logo-free) false segments: 3.72 -> 4.35 per frame, pixels masked 1.1 -> 2.8%. A
+stricter threshold hardly helps (0.6: 4.18/frame, 0.7: 4.09, losing ~1 point of instance
+recall): s1_c's false positives are confident; the threshold stays 0.5.
 Merge distance (2/3/5 px) changes nothing in pixel coverage: the demo_long misses are pixels
 the net does not fire on (Booking.com 12 px and Vrbo 74 px: 0% in both; the white Cadillac,
 a blown-out crest on sky that looks like a synthesis artefact: 38 -> 23%).
