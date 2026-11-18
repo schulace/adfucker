@@ -2,7 +2,7 @@
 //! inputs with fp32 embeddings, prototype logits and brand probabilities), and, ignored by
 //! default, accuracy parity on real test crops (scripts/cls_parity_fixture.sh first).
 //!
-//! Model files: data/models/stage2_cl (DEFAULT_MODEL_DIR, copy of the export), or BRANDMASK_STAGE2_MODEL.
+//! Model files: data/models/stage2_c4 (DEFAULT_MODEL_DIR, copy of the export), or BRANDMASK_STAGE2_MODEL.
 
 use std::env;
 use std::path::{Path, PathBuf};
