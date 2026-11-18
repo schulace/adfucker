@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,6 +47,8 @@ pub struct TwoStageOptions {
     pub max_missing: usize,
     /// Mask margin around the segment, as a fraction of its longest side (at least 4 px).
     pub margin_frac: f64,
+    /// Segments closer than this fraction of their height are merged (0 = off).
+    pub merge_gap_frac: f32,
 }
 
 /// Classifications kept per track; the track's label is the majority of these.
@@ -95,6 +98,79 @@ impl Track {
         d.accepted = acc * 2 > n;
         Some((d, p / n as f32))
     }
+}
+
+/// Gap between two boxes (0 when they overlap), in frame px.
+fn box_gap(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let dx = (a[0] - b[2]).max(b[0] - a[2]).max(0.0);
+    let dy = (a[1] - b[3]).max(b[1] - a[3]).max(0.0);
+    dx.max(dy)
+}
+
+/// Merges segments that are pieces of one logo (letters of a wordmark, parts of a symbol):
+/// boxes closer than `gap_frac` of the larger box height (at least `min_gap_px`) join, as do
+/// their masks. One stage-1 logo often comes out as several segments; classifying the pieces
+/// separately is both slower and much less accurate than classifying the whole logo.
+fn merge_fragments(segs: Vec<Segment>, gap_frac: f32, min_gap_px: f32) -> Vec<Segment> {
+    let n = segs.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            let (a, b) = (&segs[i].bbox, &segs[j].bbox);
+            let h = (a[3] - a[1]).max(b[3] - b[1]);
+            if box_gap(a, b) <= (gap_frac * h).max(min_gap_px) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                parent[ri.max(rj)] = ri.min(rj);
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        let r = root(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+    let mut keys: Vec<usize> = groups.keys().copied().collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .map(|k| {
+            let members = &groups[&k];
+            if members.len() == 1 {
+                return segs[members[0]].clone();
+            }
+            let cells = members.iter().fold([u32::MAX, u32::MAX, 0, 0], |c, &i| {
+                let s = segs[i].cells;
+                [c[0].min(s[0]), c[1].min(s[1]), c[2].max(s[2]), c[3].max(s[3])]
+            });
+            let bbox = members.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |c, &i| {
+                let s = segs[i].bbox;
+                [c[0].min(s[0]), c[1].min(s[1]), c[2].max(s[2]), c[3].max(s[3])]
+            });
+            let cw = (cells[2] - cells[0]) as usize;
+            let mut mask = vec![0u8; cw * (cells[3] - cells[1]) as usize];
+            for &i in members {
+                let s = &segs[i];
+                let sw = (s.cells[2] - s.cells[0]) as usize;
+                for (k, &v) in s.mask.iter().enumerate() {
+                    if v > 0 {
+                        let (x, y) = (s.cells[0] as usize + k % sw - cells[0] as usize, s.cells[1] as usize + k / sw - cells[1] as usize);
+                        mask[y * cw + x] = 255;
+                    }
+                }
+            }
+            let area_cells: u32 = members.iter().map(|&i| segs[i].area_cells).sum();
+            let area_px: f64 = members.iter().map(|&i| segs[i].area_px).sum();
+            let mean_prob = members.iter().map(|&i| segs[i].mean_prob * segs[i].area_cells as f32).sum::<f32>() / area_cells.max(1) as f32;
+            let max_prob = members.iter().map(|&i| segs[i].max_prob).fold(0.0, f32::max);
+            Segment { bbox, cells, area_cells, area_px, mean_prob, max_prob, mask }
+        })
+        .collect()
 }
 
 fn iou(a: &[f32; 4], b: &[f32; 4]) -> f64 {
@@ -224,7 +300,10 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
             break;
         }
         let rgb = timer.time("upload", || ops.upload_frame(&frame.view()?))?;
-        let seg = timer.time("segment", || segmenter.segment(&rgb))?;
+        let mut seg = timer.time("segment", || segmenter.segment(&rgb))?;
+        if opts.merge_gap_frac > 0.0 {
+            seg.segments = merge_fragments(mem::take(&mut seg.segments), opts.merge_gap_frac, 6.0);
+        }
         // Match segments to tracks (greedy, best IoU first).
         let t_track = Instant::now();
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();

@@ -409,6 +409,9 @@ enum Cmd {
         /// Re-classify a track after this many frames.
         #[arg(long, default_value_t = 15)]
         reclassify_every: usize,
+        /// Merge segments closer than this fraction of their height (pieces of one logo; 0 = off).
+        #[arg(long, default_value_t = 0.5)]
+        merge_gap: f32,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -830,7 +833,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, reclassify_every, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, reclassify_every, merge_gap, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -847,6 +850,7 @@ fn main() -> Result<()> {
                 match_iou: 0.3,
                 max_missing: 5,
                 margin_frac: 0.04,
+                merge_gap_frac: merge_gap,
             };
             for (inp, o) in resolve_inputs(&input, &out)? {
                 two_stage::run_two_stage(&inp, &o, &profile, &opts, &mut |m| stamp(m))?;
