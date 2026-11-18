@@ -377,8 +377,8 @@ enum Cmd {
         /// Stage-1 probability threshold (as run2).
         #[arg(long, default_value_t = 0.5)]
         seg_threshold: f32,
-        /// Fragment merge gap, fraction of the height (as run2; 0 = off).
-        #[arg(long, default_value_t = 0.5)]
+        /// Fragment merge gap, fraction of the height (keep equal to run2's --merge-gap; 0 = off).
+        #[arg(long, default_value_t = 0.0)]
         merge_gap: f32,
         /// Footage: every n-th frame.
         #[arg(long, default_value_t = 1)]

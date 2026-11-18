@@ -1,7 +1,8 @@
 //! `brandmask seg-crops`: stage-2 crops of what stage 1 actually outputs (closed loop).
 //!
-//! Runs the stage-1 segmenter plus [`merge_fragments`] exactly as `brandmask run2` does over
-//! synth clips (and logo-free footage), and writes per clip one shard of 128x128 crops of every
+//! Runs the stage-1 segmenter (and [`merge_fragments`] when `--merge-gap` > 0; keep it equal to
+//! run2's `--merge-gap`, default 0 = off) exactly as `brandmask run2` does over synth clips (and
+//! logo-free footage), and writes per clip one shard of 128x128 crops of every
 //! segment, labelled from ground truth, in the format of ml/cls_data.py (`<out>/<set>/
 //! clip_NNNN.npz`, read by ml/cls_pack.py / cls_common.load_shards).
 //!
