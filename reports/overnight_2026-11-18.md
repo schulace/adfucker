@@ -124,6 +124,12 @@ profile) when 1 - P(not branding) >= m. m = 0.5 chosen end to end:
 | masks off any logo | 233 | 251 | 457 | **382** |
 | whole logos right / wrong / unknown | 449 / 21 / 1 | 450 / **8** / 21 | 179 / 104 / 1 | 180 / **49** / 50 |
 
+Speed with the new default (30 s video, Windows, quiet): mean 19.1 ms, median 18.7, p90 24.9,
+p99 32.7, max 70.8; warm-up 25 s.
+
+Video: /home/schulace/prog/adfucker/reports/demo/before_after_v2.mp4 (input | ground truth /
+keypoint pipeline | run2 with the closed-loop stage 2). Local only (trademark logos).
+
 So: same leakage and recall, about half the wrong-brand labels (now "unknown branding", still
 masked), 16% fewer false masks on eval2_fg. m = 0.7 cut false masks further (319) but leaked
 19.5% on eval2_fg. The old student stays in data/models/stage2 (`--model data/models/stage2`).
