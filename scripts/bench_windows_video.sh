@@ -2,7 +2,7 @@
 # Per-frame timing of the keyframe pipeline (brandmask run) and the two-stage pipeline
 # (brandmask run2) on one video, natively on Windows (RTX 3080 Ti, DX12). Masks only (no
 # frame writes), so the numbers are decode + pipeline. Holds logs/gpu.lock for the whole run
-# (the lock watchdog's bench mode keeps other jobs off most CPUs meanwhile).
+# (other tmux windows' WSL jobs are paused meanwhile: scripts/_bench_quiet.sh).
 # Results: data/runs/<tag>-run and <tag>-run2 (timing.json, masks, detections.jsonl) copied
 # back from the Windows dest; summary in logs/bench-video-<tag>.log.
 # Usage: scripts/bench_windows_video.sh [--video data/synth/bench30s/bench30s.y4m (Y4M or PNG dir: no ffmpeg on Windows)] [--tag bench30s]
@@ -43,7 +43,8 @@ for mode in $modes; do
     fi
     log "$mode: waiting for gpu.lock"
     flock /home/schulace/prog/adfucker/logs/gpu.lock bash -c "
-        source scripts/_windows.sh; LOG='$LOG'; log() { :; }; win_init '$dest'
+        source scripts/_windows.sh; source scripts/_bench_quiet.sh; LOG='$LOG'; log() { :; }; win_init '$dest'
+        quiet_begin
         WGPU_ADAPTER_NAME='$gpu' win_cargo run --release -q -p brandmask-cli -- ${args[*]} --input '$video' --out '$out' --masks-only --force" 2>&1 | tr -d '\r' | grep -v "^ *Compiling" | tee -a "$LOG"
     rm -rf "$out"
     mkdir -p "$(dirname "$out")"
