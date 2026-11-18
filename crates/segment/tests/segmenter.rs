@@ -104,8 +104,8 @@ fn segmenter_matches_pytorch_reference_on_real_frames() {
         }
         let img = image::open(&p).unwrap().to_rgb8();
         let (prob, _) = seg.maps(&ops.upload_rgb(&img)).unwrap();
-        // The reference ran on PIL's u8 downscale (rounded), the GPU kernel keeps f32: allow a
-        // little more than the u8 quantisation of the probability map.
+        // The reference used a float area downscale like the GPU kernel; allow the u8
+        // quantisation of the probability map plus float noise.
         let (w, h) = prob.dimensions();
         let mut worst = 0f32;
         let mut n = 0;
@@ -119,6 +119,6 @@ fn segmenter_matches_pytorch_reference_on_real_frames() {
             n += 1;
         }
         eprintln!("{}: max |gpu - pytorch| = {worst:.3} over {n} values", f.path);
-        assert!(worst < 0.03, "{}: max diff {worst}", f.path);
+        assert!(worst < 0.01, "{}: max diff {worst}", f.path);
     }
 }

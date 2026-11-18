@@ -40,8 +40,9 @@ def hash_input(c, h, w):
 
 
 def frame_input(path):
-    img = Image.open(path).convert("RGB")
-    small = np.asarray(img.resize((IN_W, IN_H), Image.BOX), dtype=np.float32).transpose(2, 0, 1) / 255.0 - 0.5
+    # float BOX per channel (mode "F"), like the GPU kernel: no u8 rounding of the downscale
+    rgb = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32)
+    small = np.stack([np.asarray(Image.fromarray(rgb[..., c], mode="F").resize((IN_W, IN_H), Image.BOX)) for c in range(3)]) / 255.0 - 0.5
     x = np.zeros((1, 3, PAD_H, IN_W), np.float32)
     x[0, :, :IN_H] = small
     return x
