@@ -48,5 +48,5 @@ win_wait_msvc() {
 # win_cargo ARGS...: cargo.exe in WIN_DEST on DX12; set WGPU_ADAPTER_NAME to pick the GPU.
 win_cargo() {
     # cwd under /mnt/c is translated to the matching Windows directory for the .exe
-    (cd "$WIN_DEST" && CARGO_TERM_COLOR=never WGPU_BACKEND=dx12 WSLENV="${WSLENV:+$WSLENV:}CARGO_TERM_COLOR:WGPU_BACKEND:WGPU_ADAPTER_NAME" "$CARGO_EXE" "$@")
+    (cd "$WIN_DEST" && CARGO_TERM_COLOR=never WGPU_BACKEND=dx12 WSLENV="${WSLENV:+$WSLENV:}CARGO_TERM_COLOR:WGPU_BACKEND:WGPU_ADAPTER_NAME:WGPU_DX12_COMPILER" "$CARGO_EXE" "$@")
 }

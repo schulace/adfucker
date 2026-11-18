@@ -22,7 +22,20 @@ segment, GPU fill. Output identical in layout to `brandmask run` (eval/demo scri
 
 run2 per frame: segment 8.0, classify 9.4 (avg ~4 crops/frame), mask+fill 7.6, mask PNG write
 13.4 (outside the loop; overlappable). Burn warm-up 224 s on the first Windows run (autotune
-for 4 batch sizes): persistence enabled since (commit 9362e0a); re-measure pending.
+for 4 batch sizes): persistence enabled since (commit 9362e0a).
+
+With the per-frame classification budget (16 crops, new tracks first), two repeat runs:
+
+| run2 | mean | median | p90 | p99 | max |
+|---|---|---|---|---|---|
+| budget, run b | **24.1 ms** | 22.4 | 35.4 | 42.8 | 93.8 |
+| budget, run c | 24.5 ms | 22.8 | 36.1 | 42.8 | 94.4 |
+
+Per frame: segment 7.2, classify 6.9, mask.gpu 6.4, write 1.3. The p99 halved (93 -> 43 ms).
+Warm-up is still ~155 s on Windows even on the second run: CubeCL's persistent autotune
+cache stays empty (target/environment/default.db is 0 bytes). WSL GL warms up in ~30 s,
+which points at DX12 shader compilation with FXC (wgpu's fallback when no dxcompiler.dll is
+found) rather than autotune; testing DXC next.
 
 **Decision: no keyframes.** The segmenter runs every frame (8 ms); classification is already
 per track and is now budgeted per frame, which targets the tail (p90/p99 come from bursts of
