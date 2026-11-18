@@ -414,6 +414,9 @@ enum Cmd {
         /// (50.3% -> 41.7%) and correct brand matches (449 -> 371).
         #[arg(long, default_value_t = 0.0)]
         merge_gap: f32,
+        /// Most crops classified per frame (new tracks first; the rest wait).
+        #[arg(long, default_value_t = 16)]
+        max_classify: usize,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -835,7 +838,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, reclassify_every, merge_gap, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, reclassify_every, merge_gap, max_classify, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -853,6 +856,7 @@ fn main() -> Result<()> {
                 max_missing: 5,
                 margin_frac: 0.04,
                 merge_gap_frac: merge_gap,
+                max_classify_per_frame: max_classify,
             };
             for (inp, o) in resolve_inputs(&input, &out)? {
                 two_stage::run_two_stage(&inp, &o, &profile, &opts, &mut |m| stamp(m))?;

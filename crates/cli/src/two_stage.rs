@@ -49,6 +49,9 @@ pub struct TwoStageOptions {
     pub margin_frac: f64,
     /// Segments closer than this fraction of their height are merged (0 = off).
     pub merge_gap_frac: f32,
+    /// Most crops classified per frame: new tracks first, then the stalest re-checks; the
+    /// rest wait for later frames (keeps bursts of new tracks from spiking the frame time).
+    pub max_classify_per_frame: usize,
 }
 
 /// Classifications kept per track; the track's label is the majority of these.
@@ -339,12 +342,16 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
         }
         timer.add("track", t_track.elapsed().as_secs_f64() * 1000.0);
         // Classify new tracks and those due for a re-check.
-        let due: Vec<usize> = (0..seg.segments.len())
-            .filter(|&si| {
+        let mut due: Vec<(usize, usize)> = (0..seg.segments.len())
+            .filter_map(|si| {
                 let t = &tracks[seg_track[si].unwrap()];
-                t.classified_at == usize::MAX || idx - t.classified_at >= opts.reclassify_every
+                let age = if t.classified_at == usize::MAX { usize::MAX } else { idx - t.classified_at };
+                (age >= opts.reclassify_every).then_some((age, si))
             })
             .collect();
+        due.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        due.truncate(opts.max_classify_per_frame.max(1));
+        let due: Vec<usize> = due.into_iter().map(|(_, si)| si).collect();
         if !due.is_empty() {
             let boxes: Vec<BBox> = due.iter().map(|&si| {
                 let b = seg.segments[si].bbox;
