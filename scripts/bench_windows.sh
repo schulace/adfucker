@@ -10,26 +10,34 @@
 # marker to re-run it. Runs in tmux window "bench-windows".
 #
 # Usage: scripts/bench_windows.sh [--dest WSLPATH] [--gpus "nvidia=geforce amd=radeon"] [--only REGEX] [--tag NAME]
+#            [--test-pkg PKG] [--bench-pkg PKG] [--bench NAME]
 #   --gpus  space-separated label=adapter-name-substring pairs (WGPU_ADAPTER_NAME)
 #   --only  criterion filter for every GPU (default: all groups on the first GPU, only the
 #           keyframe bench after; its per-stage breakdown covers the k-NN and shape kernels)
 #   --tag   suffix for per-GPU logs, done markers and baselines (default: none)
+#   --test-pkg / --bench-pkg / --bench   crate tested, crate + bench target benched
+#           (default: brandmask-gpu; brandmask-cli pipeline)
+# Env BENCH_WINDOW: tmux window / log name (default bench-windows).
 # Log: logs/bench-windows.log (per-GPU output: logs/bench-windows-<gpu>[-<tag>].log)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
 source scripts/_windows.sh
-in_tmux_window bench-windows "$@"
+in_tmux_window "${BENCH_WINDOW:-bench-windows}" "$@"
 
 dest=""
 gpus="nvidia=geforce amd=radeon"
 only=""; tag=""
+test_pkg=brandmask-gpu; bench_pkg=brandmask-cli; bench=pipeline
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dest) dest="$2"; shift 2 ;;
         --gpus) gpus="$2"; shift 2 ;;
         --only) only="$2"; shift 2 ;;
         --tag) tag="-$2"; shift 2 ;;
+        --test-pkg) test_pkg="$2"; shift 2 ;;
+        --bench-pkg) bench_pkg="$2"; shift 2 ;;
+        --bench) bench="$2"; shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -42,12 +50,13 @@ log "sync sources + fixtures"
 win_sync_sources
 win_sync_data data/library_bench data/synth/bench/clip_0000
 [[ -d data/models ]] && win_sync_data data/models
+for f in data/brand_groups.toml data/brands.csv; do if [[ -e "$f" ]]; then win_sync_data "$f"; fi; done
 win_wait_msvc
 log "MSVC build tools ready"
 
 log "build tests + benches (release)"
-win_cargo test -p brandmask-gpu --no-run 2>&1 | tail -n 3 | tee -a "$LOG"
-win_cargo bench -p brandmask-cli --bench pipeline --no-run 2>&1 | tail -n 3 | tee -a "$LOG"
+win_cargo test -p "$test_pkg" --no-run 2>&1 | tail -n 3 | tee -a "$LOG"
+win_cargo bench -p "$bench_pkg" --bench "$bench" --no-run 2>&1 | tail -n 3 | tee -a "$LOG"
 
 first=1
 for pair in $gpus; do
@@ -56,14 +65,14 @@ for pair in $gpus; do
     if [[ -e "logs/bench-windows-$gpu.done" ]]; then
         log "$gpu: already done, skipping"; first=0; continue
     fi
-    log "$gpu: gpu tests on adapter '$name'"
+    log "$gpu: $test_pkg tests on adapter '$name'"
     : > "$out"
-    WGPU_ADAPTER_NAME="$name" win_cargo test -p brandmask-gpu 2>&1 | tee -a "$out" | grep -E '^(test result|failures)' | tee -a "$LOG" \
+    WGPU_ADAPTER_NAME="$name" win_cargo test -p "$test_pkg" 2>&1 | tee -a "$out" | grep -E '^(test result|failures)' | tee -a "$LOG" \
         || log "$gpu: gpu tests FAILED (see $out); benching anyway"
     filter=()
     if [[ -n "$only" ]]; then filter=("$only"); elif [[ $first -eq 0 ]]; then filter=("$gpu_groups"); fi
     log "$gpu: criterion ${filter[*]:-(all groups)} -> baseline $gpu"
-    WGPU_ADAPTER_NAME="$name" win_cargo bench -p brandmask-cli --bench pipeline -- "${filter[@]}" --save-baseline "$gpu" 2>&1 | tee -a "$out" \
+    WGPU_ADAPTER_NAME="$name" win_cargo bench -p "$bench_pkg" --bench "$bench" -- "${filter[@]}" --save-baseline "$gpu" 2>&1 | tee -a "$out" \
         || { log "$gpu: bench FAILED (see $out)"; continue; }
     rsync -a "$WIN_DEST/target/criterion/" reports/criterion-windows/
     touch "logs/bench-windows-$gpu.done"
