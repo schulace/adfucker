@@ -9,14 +9,16 @@ use brandmask_gpu::GpuRgb;
 
 use crate::burn_gpu::BurnGpu;
 use crate::crops::GpuCropper;
-use crate::head::{Decision, Head, LevelHead, Scores};
+use crate::head::{Decision, Head, Label, LevelHead, Scores};
 use crate::levels::{Grouping, Level, DEFAULT_BRANDS_CSV, DEFAULT_GROUPS_FILE};
 use crate::model::{CropBatch, EmbedModel, Embeddings};
 use crate::student::StudentNet;
 
 /// Default model directory (relative to the workspace root): the files of the student export
-/// (student_arch.json, student.safetensors, head.json, head.safetensors).
-pub const DEFAULT_MODEL_DIR: &str = "data/models/stage2";
+/// (student_arch.json, student.safetensors, head.json, head.safetensors): the closed-loop
+/// student cl_plain_emb4 (trained on stage-1 segment crops too). data/models/stage2 holds the
+/// previous one (r2t_plain_emb4).
+pub const DEFAULT_MODEL_DIR: &str = "data/models/stage2_cl";
 
 /// Where the level's tables come from and the reject threshold.
 #[derive(Clone, Debug)]
@@ -26,12 +28,14 @@ pub struct LevelConfig {
     pub groups_file: PathBuf,
     /// None: the head's calibrated threshold.
     pub threshold: Option<f32>,
+    /// None: the head's branding-mass threshold ([`Head::branding_mass`]); above 1 turns it off.
+    pub branding_mass: Option<f32>,
 }
 
 impl LevelConfig {
     /// `level` with the default tables under `root` (the workspace root).
     pub fn new(level: Level, root: &Path) -> LevelConfig {
-        LevelConfig { level, brands_csv: root.join(DEFAULT_BRANDS_CSV), groups_file: root.join(DEFAULT_GROUPS_FILE), threshold: None }
+        LevelConfig { level, brands_csv: root.join(DEFAULT_BRANDS_CSV), groups_file: root.join(DEFAULT_GROUPS_FILE), threshold: None, branding_mass: None }
     }
 }
 
@@ -41,6 +45,19 @@ pub struct Classifier {
     pub head: Head,
     level: LevelHead,
     threshold: f32,
+    branding_mass: Option<f32>,
+}
+
+/// `d` as unknown branding when it is not an accepted group and its branding mass
+/// 1 - P(not branding) reaches `mass`.
+fn apply_branding_mass(d: Decision, mass: Option<f32>) -> Decision {
+    let branded = 1.0 - d.p_not_branding;
+    match mass {
+        Some(m) if !d.accepted && d.label != Label::UnknownBranding && branded >= m => {
+            Decision { label: Label::UnknownBranding, name: "unknown branding".into(), prob: branded, accepted: false, brand: None, variant: None, ..d }
+        }
+        _ => d,
+    }
 }
 
 impl Classifier {
@@ -51,7 +68,8 @@ impl Classifier {
         ensure!(model.dim() == head.dim(), "embedding size {} != prototype size {}", model.dim(), head.dim());
         let level = head.level(Grouping::brands(&head.labels));
         let threshold = head.reject_threshold;
-        Ok(Classifier { cropper: GpuCropper::new(gpu), model: Box::new(model), head, level, threshold })
+        let branding_mass = head.branding_mass;
+        Ok(Classifier { cropper: GpuCropper::new(gpu), model: Box::new(model), head, level, threshold, branding_mass })
     }
 
     /// Switches the classification level (and threshold) at run time.
@@ -59,6 +77,7 @@ impl Classifier {
         let g = Grouping::for_level(cfg.level, &self.head.labels, &cfg.brands_csv, &cfg.groups_file)?;
         self.level = self.head.level(g);
         self.threshold = cfg.threshold.unwrap_or(self.head.reject_threshold);
+        self.branding_mass = cfg.branding_mass.or(self.head.branding_mass).filter(|&m| m <= 1.0);
         Ok(())
     }
 
@@ -68,6 +87,10 @@ impl Classifier {
 
     pub fn threshold(&self) -> f32 {
         self.threshold
+    }
+
+    pub fn branding_mass(&self) -> Option<f32> {
+        self.branding_mass
     }
 
     pub fn input_side(&self) -> usize {
@@ -89,7 +112,7 @@ impl Classifier {
     }
 
     pub fn decisions(&self, s: &Scores) -> Vec<Decision> {
-        (0..s.n).map(|i| self.head.decide(&self.level, s, i, self.threshold)).collect()
+        (0..s.n).map(|i| apply_branding_mass(self.head.decide(&self.level, s, i, self.threshold), self.branding_mass)).collect()
     }
 
     /// Classifies crops (decisions in order).

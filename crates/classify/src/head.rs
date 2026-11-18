@@ -26,6 +26,9 @@ struct HeadFile {
     designs: Vec<String>,
     brands: Vec<String>,
     reject_threshold: f64,
+    /// Branding-mass masking threshold (see [`Head::branding_mass`]); absent in older exports.
+    #[serde(default)]
+    branding_mass: Option<f64>,
 }
 
 pub struct Head {
@@ -36,6 +39,10 @@ pub struct Head {
     /// Minimum probability of a brand (or coarser group) to accept it (keeps 97% of true
     /// brand crops on the test set at brand level).
     pub reject_threshold: f32,
+    /// A crop whose decision is not an accepted group counts as unknown branding when its
+    /// branding mass 1 - P(not branding) is at least this (None: off). Fitted with
+    /// ml/eval_branding_mass.py on stage-1 segment crops.
+    pub branding_mass: Option<f32>,
     gpu: BurnGpu,
     /// scale * prototypes^T, [dim, n_protos].
     protos_t: Tensor<2>,
@@ -73,6 +80,8 @@ pub struct Decision {
     /// included).
     pub top_brand: String,
     pub top_brand_prob: f32,
+    /// Probability of the not-branding column at brand level.
+    pub p_not_branding: f32,
 }
 
 impl Decision {
@@ -147,7 +156,7 @@ impl Head {
         };
         let scale = h.scale as f32;
         let protos_t: Vec<f32> = (0..dim).flat_map(|d| (0..n_protos).map(move |p| (d, p))).map(|(d, p)| scale * protos.data[p * dim + d]).collect();
-        Ok(Head { labels, scale, n_unknown: h.n_unknown, n_not_branding: h.n_not_branding, reject_threshold: h.reject_threshold as f32, gpu: gpu.clone(), protos_t: gpu.tensor(protos_t, [dim, n_protos]) })
+        Ok(Head { labels, scale, n_unknown: h.n_unknown, n_not_branding: h.n_not_branding, reject_threshold: h.reject_threshold as f32, branding_mass: h.branding_mass.map(|m| m as f32), gpu: gpu.clone(), protos_t: gpu.tensor(protos_t, [dim, n_protos]) })
     }
 
     pub fn n_variants(&self) -> usize {
@@ -226,12 +235,13 @@ impl Head {
         let nb = self.labels.brands.len();
         let reject_name = |k: usize| if k == 0 { "unknown branding" } else { "not branding" };
         let tb = argmax(brow);
+        let p_not_branding = brow.get(nb + 1).copied().unwrap_or(0.0);
         let top_brand = if tb < nb { self.labels.brands[tb].clone() } else { reject_name(tb - nb).to_string() };
         let k = argmax(lrow);
         let prob = lrow[k];
         if k >= g.len() {
             let label = if k == g.len() { Label::UnknownBranding } else { Label::NotBranding };
-            return Decision { level: g.level, label, name: reject_name(k - g.len()).to_string(), prob, accepted: false, brand: None, variant: None, top_brand, top_brand_prob: brow[tb] };
+            return Decision { level: g.level, label, name: reject_name(k - g.len()).to_string(), prob, accepted: false, brand: None, variant: None, top_brand, top_brand_prob: brow[tb], p_not_branding };
         }
         let brand = (g.group_brands[k].len() == 1).then(|| g.group_brands[k][0]);
         // Fine levels split a brand's probability over its variants / designs: accept on the brand's.
@@ -250,6 +260,7 @@ impl Head {
             variant,
             top_brand,
             top_brand_prob: brow[tb],
+            p_not_branding,
         }
     }
 }

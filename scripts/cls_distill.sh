@@ -9,24 +9,31 @@
 #       ml/cls_pack.py -> cls_cache/packs/NAME (CPU only).                  window cls-pack
 #   scripts/cls_distill.sh teacher --pack NAME --ckpt NAME [--epochs 30]
 #       ml/train_classifier.py dino, input 112, alpha 0.5.                 window cls-teacher
-#   scripts/cls_distill.sh student --pack NAME --teacher CKPT --run NAME:ARCH:KD:EMB:PROTOS:EPOCHS [--run ...]
-#       [--extra "ARGS"]  ml/train_student.py, runs one after another.     window cls-student
+#   scripts/cls_distill.sh student --pack "NAME [NAME ...]" --teacher CKPT --run NAME:ARCH:KD:EMB:PROTOS:EPOCHS
+#       [--run ...] [--extra "ARGS"]  ml/train_student.py (packs concatenated), runs one after another.
+#                                                                           window cls-student
 #   scripts/cls_distill.sh eval --groups "G=SET,SET ..." [--refs refs_v20.npz] [--results results2] CKPT...
 #       ml/eval_classifier.py (CKPT = checkpoint name in cls_cache/ckpt).   window cls-eval
 #   scripts/cls_distill.sh export --ckpt CKPT [--teacher CKPT] [--results results2]
+#       [--reject-threshold T --reject-note TEXT]
 #       ml/cls_export_burn.py -> cls_cache/export/CKPT (ONNX, safetensors, reference data; CPU only,
-#       uses <results>/CKPT.json for the reject threshold if present).   window cls-export
-# Logs: logs/cls-<command>.log.
+#       uses <results>/CKPT.json for the reject threshold if present, unless --reject-threshold).
+#                                                                           window cls-export
+#   scripts/cls_distill.sh segeval --sets "G=SET,SET ..." [--shards DIR] [--fit-set cl_val_fg]
+#       [--results segresults] [--gt-results results2] [--thresholds 0.1,0.3] CKPT...
+#       ml/eval_segments.py on stage-1 segment crops (brandmask seg-crops shards in cls_cache).
+#                                                                           window cls-segeval
+# Logs: logs/cls-<command>.log. BM_WIN_PREFIX (default cls) renames the window and log prefix.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
 source scripts/_cpus.sh
 cmd="${1:-}"
 case "$cmd" in
-    pack|teacher|student|eval|export) ;;
-    *) echo "usage: $0 pack|teacher|student|eval|export ..." >&2; exit 2 ;;
+    pack|teacher|student|eval|export|segeval) ;;
+    *) echo "usage: $0 pack|teacher|student|eval|export|segeval ..." >&2; exit 2 ;;
 esac
-in_tmux_window "cls-$cmd" "$@"
+in_tmux_window "${BM_WIN_PREFIX:-cls}-$cmd" "$@"
 shift
 
 WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
@@ -49,14 +56,18 @@ pack)
     # Disk: the pack is the one copy of the crops. By default the consumed per-set shards and the
     # --base pack (which the new pack contains) are deleted once the pack is written;
     # --keep-sources keeps them.
-    name=""; sets=""; refs=""; base=""; keep=0
+    # --shards DIR: read the --sets shards from DIR instead of the cache (e.g. segment crops on the
+    # WSL disk); --keep-base: delete the consumed shards but keep the --base pack.
+    name=""; sets=""; refs=""; base=""; keep=0; keep_base=0; shards="$cache"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --name) name="$2"; shift 2 ;;
             --sets) sets="$2"; shift 2 ;;
             --refs) refs="$2"; shift 2 ;;
             --base) base="$2"; shift 2 ;;
+            --shards) shards="$2"; shift 2 ;;
             --keep-sources) keep=1; shift ;;
+            --keep-base) keep_base=1; shift ;;
             *) echo "unknown option $1" >&2; exit 2 ;;
         esac
     done
@@ -68,10 +79,10 @@ pack)
     [[ -n "$base" ]] && xargs_+=(--base "$(w "$cache/packs/$base")")
     if [[ $keep -eq 0 ]]; then
         xargs_+=(--delete-sources)
-        [[ -n "$base" ]] && xargs_+=(--delete-base)
+        [[ -n "$base" && $keep_base -eq 0 ]] && xargs_+=(--delete-base)
     fi
     log "pack $name: sets $sets; refs $refs${base:+; base $base}$([[ $keep -eq 0 ]] && echo '; deleting consumed shards/base afterwards')"
-    run_py "$(w ml/cls_pack.py)" --cache "$(w "$cache")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
+    run_py "$(w ml/cls_pack.py)" --cache "$(w "$shards")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
         ${rargs[@]+--refs "${rargs[@]}"} ${xargs_[@]+"${xargs_[@]}"}
     [[ -f "$cache/packs/$name/meta.npz" ]] || { log "packing failed"; exit 1; }
     ;;
@@ -110,8 +121,11 @@ student)
         targs=()
         [[ -n "$teacher" ]] && targs=(--teacher "$(w "$cache/ckpt/$teacher.pt")")
         log "student $name: $arch kd $kd emb $emb protos $protos epochs $epochs $extra"
+        pargs=()
+        # a pack is a name in cls_cache/packs or an absolute WSL path (e.g. a pack on the WSL disk)
+        for p in $pack; do if [[ "$p" == /* ]]; then pargs+=("$(w "$p")"); else pargs+=("$(w "$cache/packs/$p")"); fi; done
         # shellcheck disable=SC2086
-        gpu_py "$(w ml/train_student.py)" "${common[@]}" --pack "$(w "$cache/packs/$pack")" "${targs[@]}" \
+        gpu_py "$(w ml/train_student.py)" "${common[@]}" --pack "${pargs[@]}" "${targs[@]}" \
             --arch "$arch" --kd "$kd" --emb "$emb" --init-protos "$protos" --epochs "$epochs" --out "$(w "$out")" $extra
         [[ -f "$out" ]] || { log "student $name failed"; exit 1; }
     done
@@ -131,22 +145,41 @@ eval)
         --groups "$groups" "${cks[@]}"
     ;;
 export)
-    ck=""; teacher=""; results=results2
+    ck=""; teacher=""; results=results2; eargs=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --ckpt) ck="$2"; shift 2 ;;
             --teacher) teacher="$2"; shift 2 ;;
             --results) results="$2"; shift 2 ;;
+            --reject-threshold) eargs+=(--reject-threshold "$2"); shift 2 ;;
+            --reject-note) eargs+=(--reject-note "$2"); shift 2 ;;
             *) echo "unknown option $1" >&2; exit 2 ;;
         esac
     done
-    eargs=()
     [[ -f "$cache/$results/$ck.json" ]] && eargs+=(--result "$(w "$cache/$results/$ck.json")")
     [[ -n "$teacher" ]] && eargs+=(--teacher "$(w "$cache/ckpt/$teacher.pt")")
     log "export $ck -> $cache/export/$ck"
     run_py "$(w ml/cls_export_burn.py)" "${common[@]}" --ckpt "$(w "$cache/ckpt/$ck.pt")" --out "$(w "$cache/export/$ck")" \
         "${eargs[@]}"
     [[ -f "$cache/export/$ck/student.onnx" ]] || { log "export failed"; exit 1; }
+    ;;
+segeval)
+    # --shards DIR: the segment shard sets live in DIR (default: the cache)
+    sets=""; fit=cl_val_fg; results=segresults; gtres=results2; cks=(); shards="$cache"; thr=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --sets) sets="$2"; shift 2 ;;
+            --shards) shards="$2"; shift 2 ;;
+            --fit-set) fit="$2"; shift 2 ;;
+            --results) results="$2"; shift 2 ;;
+            --gt-results) gtres="$2"; shift 2 ;;
+            --thresholds) thr="$2"; shift 2 ;;
+            *) cks+=("$(w "$cache/ckpt/$1.pt")"); shift ;;
+        esac
+    done
+    log "segment-crop evaluation of ${#cks[@]} checkpoints on $sets (threshold fit on $fit)"
+    gpu_py "$(w ml/eval_segments.py)" "${common[@]}" --cache "$(w "$shards")" --out-dir "$(w "$cache/$results")" --sets "$sets" --fit-set "$fit" \
+        --gt-results "$(w "$cache/$gtres")" ${thr:+--thresholds "$thr"} "${cks[@]}"
     ;;
 esac
 log "done"

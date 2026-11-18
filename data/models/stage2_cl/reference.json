@@ -1,0 +1,125 @@
+{
+ "inputs": [
+  {
+   "what": "hash pattern u8[i] = ((i * 2654435761) mod 2^32) >> 13 & 255 over flat CHW",
+   "predicted": "johnnie-walker",
+   "prob": 0.2363
+  },
+  {
+   "what": "brand crop",
+   "variant": "lilly/primary",
+   "brand": "lilly",
+   "source": "cls_test_fg/clip_0000.npz#0",
+   "predicted": "lilly",
+   "prob": 0.9973
+  },
+  {
+   "what": "brand crop",
+   "variant": "henkel/primary-mono",
+   "brand": "henkel",
+   "source": "cls_test_fg/clip_0000.npz#5",
+   "predicted": "henkel",
+   "prob": 0.6245
+  },
+  {
+   "what": "brand crop",
+   "variant": "three-stripes/primary-white",
+   "brand": "three-stripes",
+   "source": "cls_test_fg/clip_0000.npz#10",
+   "predicted": "three-stripes",
+   "prob": 0.6157
+  },
+  {
+   "what": "footage crop",
+   "source": "cls_test_fg/clip_0000.npz#17",
+   "predicted": "not branding",
+   "prob": 0.9601
+  },
+  {
+   "what": "look-alike crop",
+   "source": "cls_test_fg/clip_0000.npz#18",
+   "predicted": "not branding",
+   "prob": 0.998
+  },
+  {
+   "what": "footage crop",
+   "source": "cls_test_fg/clip_0000.npz#19",
+   "predicted": "not branding",
+   "prob": 0.9419
+  },
+  {
+   "what": "brand crop",
+   "variant": "kfc/primary",
+   "brand": "kfc",
+   "source": "cls_test_fg/clip_0001.npz#0",
+   "predicted": "kfc",
+   "prob": 0.5403
+  },
+  {
+   "what": "brand crop",
+   "variant": "jd-logistics/primary-white",
+   "brand": "jd-logistics",
+   "source": "cls_test_fg/clip_0001.npz#5",
+   "predicted": "budweiser",
+   "prob": 0.3328
+  },
+  {
+   "what": "brand crop",
+   "variant": "nescafe/primary-white",
+   "brand": "nescafe",
+   "source": "cls_test_fg/clip_0001.npz#10",
+   "predicted": "nescafe",
+   "prob": 0.9677
+  },
+  {
+   "what": "brand crop",
+   "variant": "colgate-palmolive/primary-mono",
+   "brand": "colgate-palmolive",
+   "source": "cls_test_fg/clip_0002.npz#0",
+   "predicted": "ab-inbev",
+   "prob": 0.7564
+  },
+  {
+   "what": "brand crop",
+   "variant": "abc/primary-black",
+   "brand": "abc",
+   "source": "cls_test_fg/clip_0002.npz#5",
+   "predicted": "p-and-g",
+   "prob": 0.3695
+  },
+  {
+   "what": "brand crop",
+   "variant": "fios/primary-white",
+   "brand": "fios",
+   "source": "cls_test_fg/clip_0002.npz#28",
+   "predicted": "not branding",
+   "prob": 0.5549
+  },
+  {
+   "what": "brand crop",
+   "variant": "amstel/primary-black",
+   "brand": "amstel",
+   "source": "cls_test_fg/clip_0003.npz#0",
+   "predicted": "amstel",
+   "prob": 0.9936
+  },
+  {
+   "what": "brand crop",
+   "variant": "youtube/primary",
+   "brand": "youtube",
+   "source": "cls_test_fg/clip_0004.npz#0",
+   "predicted": "youtube",
+   "prob": 0.9959
+  },
+  {
+   "what": "brand crop",
+   "variant": "pepsi/wordmark-black",
+   "brand": "pepsi",
+   "source": "cls_test_fg/clip_0004.npz#5",
+   "predicted": "pepsi",
+   "prob": 0.9911
+  }
+ ],
+ "outputs": "fp32 PyTorch CPU (mkldnn off)",
+ "tolerance": "relative L2 error of the embedding < 1e-4 expected"
+}

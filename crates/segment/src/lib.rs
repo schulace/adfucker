@@ -26,7 +26,7 @@ use brandmask_gpu::{GpuContext, GpuRgb};
 
 pub use burn_net::BurnSegNet;
 pub use net::{NetBuffer, NetInput, SegNet};
-pub use segments::{find_segments, Segment, SegmentConfig};
+pub use segments::{find_segments, merge_fragments, Segment, SegmentConfig, MERGE_MIN_GAP_PX};
 
 /// Width of the net's frame region (the frame is scaled to this width).
 pub const NET_FRAME_W: u32 = 640;
