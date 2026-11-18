@@ -410,7 +410,9 @@ enum Cmd {
         #[arg(long, default_value_t = 15)]
         reclassify_every: usize,
         /// Merge segments closer than this fraction of their height (pieces of one logo; 0 = off).
-        #[arg(long, default_value_t = 0.5)]
+        /// Off by default: on the demo clips 0.5 merged neighbouring logos and lost recall
+        /// (50.3% -> 41.7%) and correct brand matches (449 -> 371).
+        #[arg(long, default_value_t = 0.0)]
         merge_gap: f32,
         #[command(flatten)]
         cls: ClassifierArgs,
