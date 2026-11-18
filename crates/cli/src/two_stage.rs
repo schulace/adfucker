@@ -23,7 +23,9 @@ use brandmask_core::geom::{convex_hull, pt, BBox};
 use brandmask_core::raster::dilate;
 use brandmask_core::timing::{format_breakdown, StageTimer};
 use brandmask_core::frame::Frame;
-use brandmask_core::video::{frame_name, open_source, FfmpegSink, PngDirSink, SourceOptions, VideoSink};
+use brandmask_core::video::{frame_name, open_source, FfmpegSink, PngDirSink, SourceOptions, VideoSink, VideoSource};
+#[cfg(doc)]
+use brandmask_core::video::MemorySource;
 use brandmask_core::warp::{Geometry, Homography, Similarity};
 use brandmask_gpu::{GpuContext, GpuFill, GpuFrameOps, GpuMasker, GpuRgb, MaskJob, MaskPoly};
 use brandmask_policy::log::{DetectionLog, DetectionRecord};
@@ -221,10 +223,15 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
         log(&format!("{} already done, skipping", out.display()));
         return Ok(());
     }
+    let src = open_source(input, opts.fps, &opts.source)?;
+    run_two_stage_on(models, src, out, profile, opts, log)
+}
+
+/// [`run_two_stage`] on an open source (e.g. frames in memory, [`MemorySource`]).
+pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, out: &Path, profile: &Profile, opts: &TwoStageOptions, log: &mut dyn FnMut(&str)) -> Result<()> {
     fs::create_dir_all(out.join("masks"))?;
     let t_clip = Instant::now();
     let TwoStageModels { ops, segmenter, cls, masker, .. } = models;
-    let mut src = open_source(input, opts.fps, &opts.source)?;
     let info = src.info();
     let (w, h) = (info.width, info.height);
     let fps = if info.fps > 0.0 { info.fps } else { opts.fps };

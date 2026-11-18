@@ -1,7 +1,10 @@
 //! `brandmask synth`: deterministic, seeded composited video with exact ground truth.
 //!
 //! Per clip (`<out>/clip_NNNN/`):
-//! - `frames/NNNNNN.png`   composited (and optionally H.264 round-tripped) frames
+//! - `frames/NNNNNN.png`   composited (and optionally H.264 round-tripped) frames; with a
+//!                         movie background (`--movies`) instead:
+//! - `overlay/NNNNNN.png`  logos + occluders, premultiplied RGBA (alpha 0 = background);
+//!                         [`compose_clip`] streams the movie frames and finishes the frames
 //! - `gt_sil/NNNNNN.png`   raw visible silhouette of library logos (255)
 //! - `gt_rule/NNNNNN.png`  the mask the Step 3 rules should produce (feathered alpha)
 //! - `gt_inst/NNNNNN.png`  instance index (1-based) on visible silhouette pixels
@@ -11,21 +14,24 @@
 //! - `clip.json`           the clip spec; `DONE` marks a finished clip (resume skips it)
 
 pub mod background;
+pub mod movie;
 pub mod proc_logo;
 pub mod scene;
 
 use std::array;
+use std::env;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
-use image::{GrayImage, Luma, Rgb, RgbImage, RgbaImage};
+use anyhow::{anyhow, ensure, Context, Result};
+use image::{GrayImage, Luma, Rgba, RgbImage, RgbaImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +47,7 @@ use brandmask_gpu::{GpuContext, GpuMasker};
 use brandmask_mask::{region_geometry, template_hulls, HullConfig, RegionConfig, TemplateHull};
 
 use crate::background::Background;
+use crate::movie::{fetch_frames, MovieBackground};
 use crate::scene::{geometry_at, make_clip_spec, occluder_at, ClipSpec, OccluderShape, SurfaceKind};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -210,7 +217,8 @@ fn directional_blur(img: &RgbImage, v: [f64; 2]) -> RgbImage {
 }
 
 struct RenderedFrame {
-    frame: RgbImage,
+    /// Logos and occluders, premultiplied RGBA.
+    overlay: RgbaImage,
     sil: GrayImage,
     rule: GrayImage,
     inst: GrayImage,
@@ -225,11 +233,67 @@ pub fn synth_timer() -> &'static StageTimer {
     T.get_or_init(StageTimer::default)
 }
 
-fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemplate], dist: &[SynthTemplate], bg: &dyn Background, masker: &GpuMasker) -> Result<RenderedFrame> {
+/// `src` (premultiplied, alpha 0..255) over the premultiplied `dst`, rounded to u8 per layer.
+fn over_premul(layer: &WarpedLayer, dst: &mut RgbaImage) {
+    for ly in 0..layer.h {
+        for lx in 0..layer.w {
+            let s = layer.rgba[(ly * layer.w + lx) as usize];
+            if s[3] <= 0.0 {
+                continue;
+            }
+            let (x, y) = (layer.x0 + lx as i64, layer.y0 + ly as i64);
+            if x < 0 || y < 0 || x >= dst.width() as i64 || y >= dst.height() as i64 {
+                continue;
+            }
+            let a = s[3] / 255.0;
+            let d = dst.get_pixel_mut(x as u32, y as u32);
+            for c in 0..4 {
+                d[c] = (s[c] + d[c] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// The finished frame: `overlay` over `bg`, then the clip's motion blur and colour cast
+/// (H.264 artefacts are applied per clip, [`h264_frames`]).
+pub fn finish_frame(mut frame: RgbImage, overlay: &RgbaImage, spec: &ClipSpec) -> RgbImage {
+    let tm = synth_timer();
+    frame.as_mut().par_chunks_mut(3).zip(overlay.as_raw().par_chunks(4)).for_each(|(d, o)| {
+        if o[3] == 0 {
+            return;
+        }
+        let k = 1.0 - o[3] as f32 / 255.0;
+        for c in 0..3 {
+            d[c] = (o[c] as f32 + d[c] as f32 * k).round().clamp(0.0, 255.0) as u8;
+        }
+    });
+    let t_post = Instant::now();
+    if let Some(v) = spec.motion_blur {
+        frame = tm.time("synth.motion_blur", || directional_blur(&frame, v));
+    }
+    let lut: [[u8; 256]; 3] = array::from_fn(|c| array::from_fn(|v| (v as f64 * spec.colour_gain[c]).round().clamp(0.0, 255.0) as u8));
+    frame.as_mut().par_chunks_mut(3).for_each(|p| {
+        for c in 0..3 {
+            p[c] = lut[c][p[c] as usize];
+        }
+    });
+    tm.add("synth.post", t_post.elapsed().as_secs_f64() * 1000.0);
+    frame
+}
+
+/// The clip's H.264 round trip (if its spec has one); temporary files under `tmp`.
+fn h264_frames(frames: Vec<RgbImage>, spec: &ClipSpec, fps: f64, tmp: &Path) -> Result<Vec<RgbImage>> {
+    match spec.h264_crf {
+        Some(crf) => synth_timer().time("synth.h264_roundtrip", || h264_roundtrip_preset(&frames, fps, crf, "veryfast", tmp)),
+        None => Ok(frames),
+    }
+}
+
+fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemplate], dist: &[SynthTemplate], masker: &GpuMasker) -> Result<RenderedFrame> {
     let (w, h) = (cfg.width, cfg.height);
     let t = if cfg.frames > 1 { idx as f64 / (cfg.frames - 1) as f64 } else { 0.0 };
     let tm = synth_timer();
-    let mut frame = tm.time("synth.background", || bg.frame(idx, w, h))?;
+    let mut overlay = RgbaImage::new(w, h);
     let t_logos = Instant::now();
     struct Placed<'a> {
         k: usize,
@@ -245,7 +309,7 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
         let mut layer = render_warped(&tpl.pyramid, &geom, w, h, 3.0);
         if let Some(l) = layer.as_mut() {
             light(l, inst.gain, inst.bias);
-            l.composite_over(&mut frame, None);
+            over_premul(l, &mut overlay);
         }
         placed.push(Placed { k, tpl, geom, layer, in_library: inst.in_library });
     }
@@ -262,7 +326,7 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
                 if v[0] > 0 {
                     // Mild shading so occluders are not perfectly flat.
                     let s = 0.85 + 0.15 * ((x as f64 * 0.05).sin() * (y as f64 * 0.05).cos()) as f32;
-                    frame.put_pixel(x, y, Rgb([(o.colour[0] as f32 * s) as u8, (o.colour[1] as f32 * s) as u8, (o.colour[2] as f32 * s) as u8]));
+                    overlay.put_pixel(x, y, Rgba([(o.colour[0] as f32 * s) as u8, (o.colour[1] as f32 * s) as u8, (o.colour[2] as f32 * s) as u8, 255]));
                     occ_all.put_pixel(x, y, Luma([255]));
                 }
             }
@@ -346,58 +410,93 @@ fn render_frame(cfg: &SynthConfig, spec: &ClipSpec, idx: usize, lib: &[SynthTemp
         });
     }
     tm.add("synth.gt_masks", t_gt.elapsed().as_secs_f64() * 1000.0);
-    let t_post = Instant::now();
-    if let Some(v) = spec.motion_blur {
-        frame = tm.time("synth.motion_blur", || directional_blur(&frame, v));
-    }
-    let lut: [[u8; 256]; 3] = array::from_fn(|c| array::from_fn(|v| (v as f64 * spec.colour_gain[c]).round().clamp(0.0, 255.0) as u8));
-    frame.as_mut().par_chunks_mut(3).for_each(|p| {
-        for c in 0..3 {
-            p[c] = lut[c][p[c] as usize];
-        }
-    });
-    tm.add("synth.post", t_post.elapsed().as_secs_f64() * 1000.0);
     let rule = tm.time("synth.rule_gpu", || masker.masks_only(w, h, &rule_jobs))?;
-    Ok(RenderedFrame { frame, sil, rule, inst: inst_img, dist: dist_img, labels })
+    Ok(RenderedFrame { overlay, sil, rule, inst: inst_img, dist: dist_img, labels })
 }
 
 pub fn clip_dir(out: &Path, clip: usize) -> PathBuf {
     out.join(format!("clip_{clip:04}"))
 }
 
+/// Where a clip's background comes from.
+pub enum ClipBackground {
+    /// Rendered now: the finished frames are written (`frames/`).
+    Frames(Box<dyn Background>),
+    /// Streamed when the clip is used: only the overlay is written (`overlay/`); see
+    /// [`compose_clip`].
+    Movie(MovieBackground),
+}
+
+impl ClipBackground {
+    fn name(&self) -> String {
+        match self {
+            ClipBackground::Frames(b) => b.name(),
+            ClipBackground::Movie(m) => format!("movie:{}@{:.3}", m.name, m.start_s),
+        }
+    }
+}
+
+/// clip.json as read back by [`compose_clip`].
+#[derive(Deserialize)]
+struct ClipJson {
+    config: SynthConfig,
+    spec: ClipSpec,
+    #[serde(default)]
+    movie: Option<MovieBackground>,
+}
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    env::temp_dir().join(format!("bm-{tag}-{}-{:?}", process::id(), thread::current().id()))
+}
+
 /// Generate one clip. Frames render in parallel; outputs are written atomically enough
 /// for resume: `DONE` is written last.
 /// `masker` renders the rule ground truth (the Step 3 regions) on the GPU.
-pub fn synth_clip(cfg: &SynthConfig, clip: usize, lib: &[SynthTemplate], dist: &[SynthTemplate], bg: &dyn Background, out: &Path, masker: &GpuMasker) -> Result<ClipSpec> {
+pub fn synth_clip(cfg: &SynthConfig, clip: usize, lib: &[SynthTemplate], dist: &[SynthTemplate], bg: &ClipBackground, out: &Path, masker: &GpuMasker) -> Result<ClipSpec> {
     let dir = clip_dir(out, clip);
-    for sub in ["frames", "gt_sil", "gt_rule", "gt_inst", "gt_dist"] {
+    let image_dir = match bg {
+        ClipBackground::Frames(_) => "frames",
+        ClipBackground::Movie(_) => "overlay",
+    };
+    for sub in [image_dir, "gt_sil", "gt_rule", "gt_inst", "gt_dist"] {
         fs::create_dir_all(dir.join(sub))?;
     }
     let spec = make_clip_spec(cfg, clip, lib.len(), dist.len(), ffmpeg_available());
-    fs::write(dir.join("clip.json"), serde_json::to_vec_pretty(&serde_json::json!({ "config": cfg, "spec": &spec, "background": bg.name() }))?)?;
+    let movie = match bg {
+        ClipBackground::Movie(m) => Some(m),
+        ClipBackground::Frames(_) => None,
+    };
+    fs::write(dir.join("clip.json"), serde_json::to_vec_pretty(&serde_json::json!({ "config": cfg, "spec": &spec, "background": bg.name(), "movie": movie }))?)?;
     // Render every frame in memory (in parallel); compression artefacts are applied to the
     // frames in memory (raw frames piped through ffmpeg), so each PNG is written once.
     let t_frames = Instant::now();
     let rendered: Vec<RenderedFrame> = (0..cfg.frames)
         .into_par_iter()
-        .map(|i| synth_timer().time("synth.render", || render_frame(cfg, &spec, i, lib, dist, bg, masker)))
+        .map(|i| synth_timer().time("synth.render", || render_frame(cfg, &spec, i, lib, dist, masker)))
         .collect::<Result<_>>()?;
     synth_timer().add("synth.frames_wall", t_frames.elapsed().as_secs_f64() * 1000.0);
-    let rendered = match spec.h264_crf {
-        Some(crf) => {
-            let frames: Vec<RgbImage> = rendered.iter().map(|r| r.frame.clone()).collect();
-            let frames = synth_timer().time("synth.h264_roundtrip", || h264_roundtrip_preset(&frames, cfg.fps, crf, "veryfast", &dir))?;
-            rendered.into_iter().zip(frames).map(|(r, frame)| RenderedFrame { frame, ..r }).collect()
+    let images: Vec<RgbaOrRgb> = match bg {
+        ClipBackground::Frames(b) => {
+            let frames: Vec<RgbImage> = rendered
+                .par_iter()
+                .enumerate()
+                .map(|(i, r)| -> Result<RgbImage> { Ok(finish_frame(synth_timer().time("synth.background", || b.frame(i, cfg.width, cfg.height))?, &r.overlay, &spec)) })
+                .collect::<Result<_>>()?;
+            h264_frames(frames, &spec, cfg.fps, &dir)?.into_iter().map(RgbaOrRgb::Rgb).collect()
         }
-        None => rendered,
+        ClipBackground::Movie(_) => rendered.iter().map(|r| RgbaOrRgb::Rgba(r.overlay.clone())).collect(),
     };
     let labels: Vec<FrameLabels> = rendered
         .into_par_iter()
+        .zip(images)
         .enumerate()
-        .map(|(i, r)| -> Result<FrameLabels> {
+        .map(|(i, (r, img))| -> Result<FrameLabels> {
             let tm = synth_timer();
             let name = frame_name(i);
-            tm.time("synth.png_frame", || r.frame.save(dir.join("frames").join(&name)))?;
+            tm.time("synth.png_frame", || match &img {
+                RgbaOrRgb::Rgb(f) => f.save(dir.join(image_dir).join(&name)),
+                RgbaOrRgb::Rgba(o) => o.save(dir.join(image_dir).join(&name)),
+            })?;
             tm.time("synth.png_masks", || -> Result<()> {
                 r.sil.save(dir.join("gt_sil").join(&name))?;
                 r.rule.save(dir.join("gt_rule").join(&name))?;
@@ -418,12 +517,54 @@ pub fn synth_clip(cfg: &SynthConfig, clip: usize, lib: &[SynthTemplate], dist: &
     Ok(spec)
 }
 
+enum RgbaOrRgb {
+    Rgb(RgbImage),
+    Rgba(RgbaImage),
+}
+
+/// True when the clip's frames exist on disk or can be composed (an overlay clip).
+pub fn clip_has_images(clip_dir: &Path) -> bool {
+    clip_dir.join("frames").is_dir() || clip_dir.join("overlay").is_dir()
+}
+
+/// The finished frames of an overlay clip (`synth --movies`): the movie frames are streamed
+/// (ffmpeg, seek to the recorded start), the overlay goes on top, then the clip's motion blur,
+/// colour cast and H.264 round trip, all in memory.
+pub fn compose_clip(clip_dir: &Path) -> Result<Vec<RgbImage>> {
+    let cj: ClipJson = serde_json::from_slice(&fs::read(clip_dir.join("clip.json"))?).with_context(|| format!("reading {}/clip.json", clip_dir.display()))?;
+    let movie = cj.movie.as_ref().ok_or_else(|| anyhow!("{} has no movie background", clip_dir.display()))?;
+    let (w, h, n) = (cj.config.width, cj.config.height, cj.config.frames);
+    let overlays: Vec<RgbaImage> = (0..n)
+        .into_par_iter()
+        .map(|i| Ok(image::open(clip_dir.join("overlay").join(frame_name(i))).with_context(|| format!("reading {}/overlay/{}", clip_dir.display(), frame_name(i)))?.to_rgba8()))
+        .collect::<Result<_>>()?;
+    let bgs = synth_timer().time("synth.movie_fetch", || fetch_frames(movie, n, w, h)).with_context(|| format!("background of {}", clip_dir.display()))?;
+    let frames: Vec<RgbImage> = bgs.into_par_iter().zip(&overlays).map(|(b, o)| finish_frame(b, o, &cj.spec)).collect();
+    let tmp = tmp_dir("compose");
+    let out = h264_frames(frames, &cj.spec, cj.config.fps, &tmp);
+    let _ = fs::remove_dir_all(&tmp);
+    out
+}
+
+/// A clip's finished frames: read from `frames/`, or composed from `overlay/` + its movie.
+pub fn clip_frames(clip_dir: &Path, n: usize) -> Result<Vec<RgbImage>> {
+    if clip_dir.join("frames").is_dir() {
+        return (0..n)
+            .into_par_iter()
+            .map(|i| Ok(image::open(clip_dir.join("frames").join(frame_name(i))).with_context(|| format!("reading {}/frames/{}", clip_dir.display(), frame_name(i)))?.to_rgb8()))
+            .collect();
+    }
+    let f = compose_clip(clip_dir)?;
+    ensure!(f.len() == n, "{}: composed {} frames, labels have {n}", clip_dir.display(), f.len());
+    Ok(f)
+}
+
 /// Run all clips, skipping finished ones. `progress` gets one line per clip.
 /// Clips synthesised at the same time (each also renders its frames in parallel). Bounded so
 /// memory stays small: the template library is shared, each clip in flight adds ~100 MB.
 const CLIPS_IN_FLIGHT: usize = 4;
 
-pub fn run_synth(cfg: &SynthConfig, lib: &[SynthTemplate], dist: &[SynthTemplate], bg_for_clip: &(dyn Fn(usize) -> Result<Box<dyn Background>> + Sync), out: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
+pub fn run_synth(cfg: &SynthConfig, lib: &[SynthTemplate], dist: &[SynthTemplate], bg_for_clip: &(dyn Fn(usize) -> Result<ClipBackground> + Sync), out: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
     fs::create_dir_all(out)?;
     fs::write(out.join("synth_config.json"), serde_json::to_vec_pretty(cfg)?)?;
     let masker = GpuMasker::new(Arc::new(GpuContext::new()?), RegionConfig::default().feather_px as f32);
@@ -443,7 +584,7 @@ pub fn run_synth(cfg: &SynthConfig, lib: &[SynthTemplate], dist: &[SynthTemplate
             s.spawn(move || {
                 while !failed.load(Ordering::Relaxed) {
                     let Some(&clip) = pending.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                    let r = synth_timer().time("synth.bg_open", || bg_for_clip(clip)).and_then(|bg| synth_timer().time("synth.clip", || synth_clip(cfg, clip, lib, dist, bg.as_ref(), out, masker))).map(|spec| {
+                    let r = synth_timer().time("synth.bg_open", || bg_for_clip(clip)).and_then(|bg| synth_timer().time("synth.clip", || synth_clip(cfg, clip, lib, dist, &bg, out, masker))).map(|spec| {
                         format!(
                             "clip {clip:04} done: {} logos, {} distractors, blur={}, h264={:?}",
                             spec.instances.iter().filter(|i| i.in_library).count(),
@@ -513,7 +654,7 @@ mod tests {
         let lib = templates(2, 10);
         let dist = templates(1, 99);
         let base = env::temp_dir().join(format!("bm-synth-{}", process::id()));
-        let bg = ProceduralBackground::new(5, 320, 180);
+        let bg = ClipBackground::Frames(Box::new(ProceduralBackground::new(5, 320, 180)));
         let masker = GpuMasker::new(Arc::new(GpuContext::new().unwrap()), RegionConfig::default().feather_px as f32);
         synth_clip(&cfg, 0, &lib, &dist, &bg, &base.join("a"), &masker).unwrap();
         synth_clip(&cfg, 0, &lib, &dist, &bg, &base.join("b"), &masker).unwrap();
