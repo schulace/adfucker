@@ -32,10 +32,32 @@ With the per-frame classification budget (16 crops, new tracks first), two repea
 | budget, run c | 24.5 ms | 22.8 | 36.1 | 42.8 | 94.4 |
 
 Per frame: segment 7.2, classify 6.9, mask.gpu 6.4, write 1.3. The p99 halved (93 -> 43 ms).
-Warm-up is still ~155 s on Windows even on the second run: CubeCL's persistent autotune
-cache stays empty (target/environment/default.db is 0 bytes). WSL GL warms up in ~30 s,
-which points at DX12 shader compilation with FXC (wgpu's fallback when no dxcompiler.dll is
-found) rather than autotune; testing DXC next.
+
+**Then: Burn fusion + im2col (stage2-burn merged), DXC, no DX12 subgroups, quiet machine:**
+
+| run2 | mean | median | p90 | p99 | max | warm-up |
+|---|---|---|---|---|---|---|
+| FXC (before) | 24.1 ms | 22.4 | 35.4 | 42.8 | 93.8 | 155 s |
+| **DXC, no subgroups** | **18.7 ms** | **18.0** | 25.5 | 31.2 | 76.9 | **23 s** |
+
+Per frame: segment 6.2, mask.gpu 5.5, classify 3.0, write 4.7, decode 0.7.
+Same 3233 crops classified as the FXC runs (identical decisions).
+
+What was found on the way:
+- The ~155 s warm-up was DX12 shader compilation with FXC (wgpu's fallback when no
+  dxcompiler.dll is found), not autotune. Windows scripts now put the SDK's DXC (1.9.2602) next
+  to the binaries and select it. CubeCL's persistent autotune cache still writes nothing
+  (target/environment/default.db stays 0 bytes); not investigated further.
+- With DXC (shader model 6) wgpu exposes subgroups and CubeCL switches to subgroup kernels,
+  which gave **wrong results** on DX12: stage-2 reference tests failed and the segmenter output
+  changed (12.4 vs 8.4 segments/frame). GpuContext now leaves out the subgroup features on DX12
+  (BRANDMASK_SUBGROUPS=1 overrides); all segment/classify reference tests pass with DXC then
+  (scripts/test_windows_burn.sh).
+- run2 created a GPU context and the networks per input: memory grew per clip (OOM-killed at
+  9.2 GB on eval2_fg) and warm-up grew 6 -> 48 s. Models now load once per process.
+- A benchmark during synthesis measured 35.7 ms (decode 10 ms, write 80 ms: disk contention).
+  Benchmarks now pause the other tmux windows' WSL jobs while they hold the GPU
+  (scripts/_bench_quiet.sh; the watchdog resumes anything left paused).
 
 **Decision: no keyframes.** The segmenter runs every frame (8 ms); classification is already
 per track and is now budgeted per frame, which targets the tail (p90/p99 come from bursts of
