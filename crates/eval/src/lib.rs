@@ -12,6 +12,7 @@
 //! - ms/frame from timing.json.
 
 pub mod preview;
+pub mod seg;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;

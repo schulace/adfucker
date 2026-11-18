@@ -33,9 +33,9 @@ in_tmux_window() {
     # callers that wait on it).
     touch "$running"
     cmd="BM_IN_TMUX=1 $(printf '%q ' "$0" "$@"); rm -f $(printf '%q' "$running"); echo; echo '[finished — press enter to close]'; read -r _"
-    # optional CPU pinning / thread caps (scripts/_cpus.sh) carry over into the window
+    # optional CPU pinning / thread caps (scripts/_cpus.sh) and the window prefix carry over into the window
     local v
-    for v in BM_CPUS BM_THREADS; do
+    for v in BM_CPUS BM_THREADS BM_WIN_PREFIX; do
         [[ -z "${!v:-}" ]] || cmd="$v=$(printf '%q' "${!v}") $cmd"
     done
     tmux new-window -d -t brandmask -n "$name" -c "$root" "bash -lc $(printf '%q' "$cmd")"

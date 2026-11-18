@@ -1,10 +1,16 @@
 //! `brandmask` command-line tool.
 
 mod calibrate;
+mod classify;
 mod cue_maps;
+mod npz;
 mod prune;
 mod run;
+mod seg_pack;
+mod seg_crops;
+mod segment;
 mod trace_frame;
+mod two_stage;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +21,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use image::{Rgb, RgbImage};
 
+use brandmask_classify::levels::{DEFAULT_BRANDS_CSV, DEFAULT_GROUPS_FILE};
+use brandmask_classify::{Level, DEFAULT_MODEL_DIR};
 use brandmask_core::geom::{pt, Pt};
 use brandmask_core::ids::VariantId;
 use brandmask_core::frame::{YuvMatrix, YuvRange};
@@ -24,6 +32,7 @@ use brandmask_core::warp::Warp;
 use brandmask_detect::calibration::ScoreCalibration;
 use brandmask_detect::proposal::{Heatmap, ProposalModel, NATIVE_W};
 use brandmask_detect::{default_extractor_name, library_extractor_by_name, DetectorConfig};
+use brandmask_eval::seg::{evaluate_footage, evaluate_segmentation};
 use brandmask_eval::{evaluate, EvalConfig};
 use brandmask_gpu::{GpuContext, GpuFrameOps, GpuMasker};
 use brandmask_library::build::write_manifest;
@@ -33,10 +42,12 @@ use brandmask_library::raster_ref::RasterOptions;
 use brandmask_library::{build_library, BuildOptions, Library};
 use brandmask_mask::{region_geometry, template_hulls, HullConfig, RegionConfig};
 use brandmask_policy::Profile;
+use brandmask_segment::SegmentConfig;
 use brandmask_synth::background::{Background, FrameDirBackground, ProceduralBackground};
 use brandmask_synth::proc_logo::{alpha_mask, procedural_logo, write_procedural_sources};
 use brandmask_synth::{run_synth, SynthConfig, SynthTemplate};
 
+use crate::classify::ClassifyOptions;
 use crate::run::{make_detector, resolve_inputs, RunOptions, Runner};
 
 #[derive(Parser)]
@@ -109,6 +120,9 @@ enum Cmd {
         /// Number of procedural distractor logos (not in the library).
         #[arg(long, default_value_t = 8)]
         distractors: usize,
+        /// Most distractor logos placed per clip.
+        #[arg(long, default_value_t = 2)]
+        distractors_max: usize,
         /// Skip generated colour variants (mono/inverted/...) as foreground logos.
         #[arg(long)]
         primary_only: bool,
@@ -295,6 +309,104 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Stage-1 segmenter ("this is branding" pixels) over frame dirs: masks, maps, segments.
+    Segment {
+        /// Synth root (clip_*/frames), dir of clip dirs of PNG frames, or one PNG frame dir.
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Probability threshold for the mask.
+        #[arg(long, default_value_t = 0.5)]
+        threshold: f32,
+        /// Mask pixels within this many net pixels (1/4 of 2560x1440 scale) join one segment.
+        #[arg(long, default_value_t = 1)]
+        merge_px: u32,
+        /// Smallest segment (full-frame px).
+        #[arg(long, default_value_t = 64.0)]
+        min_area: f64,
+        /// Also write the net-resolution probability map and mask.
+        #[arg(long)]
+        maps: bool,
+        /// Skip the full-resolution (upsampled) masks.
+        #[arg(long)]
+        no_full: bool,
+        /// Every n-th frame only.
+        #[arg(long, default_value_t = 1)]
+        every: usize,
+        /// First n clips only (0 = all).
+        #[arg(long, default_value_t = 0)]
+        max_clips: usize,
+    },
+    /// Training packs for the stage-1 segmenter (ml/train_segmenter.py): 640x360 PNGs of frames
+    /// and branding coverage, concatenated per set.
+    SegPack {
+        #[arg(long)]
+        out: PathBuf,
+        /// NAME=SYNTHDIR entries (sets with gt_dist).
+        #[arg(long, num_args = 1..)]
+        sets: Vec<String>,
+        /// Also pack the instance map (validation sets).
+        #[arg(long)]
+        inst: bool,
+        #[arg(long, default_value_t = 0)]
+        max_clips: usize,
+        /// Delete the packed clips' image dirs (frames, gt_*) once the pack is verified
+        /// (training sets only).
+        #[arg(long)]
+        prune: bool,
+    },
+    /// Stage-2 crops of the stage-1 segmenter's actual output (segmenter + fragment merge as in
+    /// run2): one shard of 128 px crops per clip, labelled from ground truth (ml/cls_pack.py format).
+    SegCrops {
+        /// Shard root: <out>/<NAME>/clip_NNNN.npz.
+        #[arg(long)]
+        out: PathBuf,
+        /// NAME=SYNTHDIR[:test] synth sets (`:test` sets are never pruned).
+        #[arg(long, num_args = 1..)]
+        sets: Vec<String>,
+        /// NAME=DIR logo-free footage: DIR holds clip dirs of PNG frames (all segments are not branding).
+        #[arg(long, num_args = 1..)]
+        footage: Vec<String>,
+        /// Library whose library.json gives the variant indices.
+        #[arg(long, default_value = "data/library_bench")]
+        library: PathBuf,
+        /// Background clips used in training (for the shards' `bg` flag).
+        #[arg(long, default_value = "data/footage/frames_train")]
+        frames_train: PathBuf,
+        /// Stage-1 probability threshold (as run2).
+        #[arg(long, default_value_t = 0.5)]
+        seg_threshold: f32,
+        /// Fragment merge gap, fraction of the height (keep equal to run2's --merge-gap; 0 = off).
+        #[arg(long, default_value_t = 0.0)]
+        merge_gap: f32,
+        /// Footage: every n-th frame.
+        #[arg(long, default_value_t = 1)]
+        footage_every: usize,
+        /// First n clips per set (0 = all).
+        #[arg(long, default_value_t = 0)]
+        max_clips: usize,
+        /// Delete training clips' image dirs once their shard is written and verified.
+        #[arg(long)]
+        prune: bool,
+    },
+    /// Class-agnostic mask metrics (pixel P/R/IoU vs gt_sil, instance coverage recall), or
+    /// false-positive segments on logo-free footage (--footage); writes seg_metrics.md/json.
+    SegEval {
+        /// Synth root with ground truth (not needed with --footage).
+        #[arg(long)]
+        gt: Option<PathBuf>,
+        /// Prediction root: <clip>/masks/NNNNNN.png (+ segments.jsonl).
+        #[arg(long)]
+        pred: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        footage: bool,
+        /// Title of the markdown section.
+        #[arg(long, default_value = "seg-eval")]
+        title: String,
+    },
     /// Evaluate a run against synth ground truth; writes metrics.md/json and previews.
     Eval {
         #[arg(long, default_value = "data/synth")]
@@ -306,6 +418,109 @@ enum Cmd {
         #[arg(long, default_value_t = 4)]
         previews: usize,
     },
+    /// The two-stage pipeline: stage-1 segmenter every frame, stage-2 classifier on new and
+    /// stale tracks, policy, GPU masks and fills (no keyframes, no template library).
+    Run2 {
+        /// A synth root (clip_* dirs), a PNG frame dir, a video file, or - with --raw.
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Policy profile (TOML); default masks everything branded.
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        #[arg(long, default_value_t = 30.0)]
+        fps: f64,
+        /// Write only masks (no filled frames).
+        #[arg(long)]
+        masks_only: bool,
+        /// Write masked.mp4 instead of PNG frames.
+        #[arg(long)]
+        video: bool,
+        #[arg(long)]
+        force: bool,
+        /// Stage-1 probability threshold.
+        #[arg(long, default_value_t = 0.5)]
+        seg_threshold: f32,
+        /// Re-classify a track after this many frames.
+        #[arg(long, default_value_t = 15)]
+        reclassify_every: usize,
+        /// Merge segments closer than this fraction of their height (pieces of one logo; 0 = off).
+        /// Off by default: on the demo clips 0.5 merged neighbouring logos and lost recall
+        /// (50.3% -> 41.7%) and correct brand matches (449 -> 371).
+        #[arg(long, default_value_t = 0.0)]
+        merge_gap: f32,
+        /// Most crops classified per frame (new tracks first; the rest wait).
+        #[arg(long, default_value_t = 16)]
+        max_classify: usize,
+        #[command(flatten)]
+        cls: ClassifierArgs,
+    },
+    /// Stage-2 classifier on boxes of one image: decision at the chosen level, top brands and
+    /// groups (debugging).
+    ClassifyCrops {
+        #[arg(long)]
+        image: PathBuf,
+        /// Box in frame px, x0,y0,x1,y1 (repeatable).
+        #[arg(long = "box")]
+        boxes: Vec<String>,
+        /// Also classify the instance boxes of a synth frame (its clip's labels.jsonl).
+        #[arg(long)]
+        labels: bool,
+        /// Write the 48 px model-input crops here as PNGs (local debugging only).
+        #[arg(long)]
+        crops_out: Option<PathBuf>,
+        #[command(flatten)]
+        cls: ClassifierArgs,
+    },
+    /// Stage-2 accuracy parity with the Python evaluation on the test-crop fixture
+    /// (scripts/cls_parity_fixture.sh): brand top-1 per level from the Python model inputs and
+    /// from our GPU crops of the synth frames.
+    ClassifyEval {
+        /// Fixture directory (parity.json + parity.safetensors).
+        #[arg(long)]
+        fixture: PathBuf,
+        /// Synth clips of the fixture's set (default data/synth/<set>).
+        #[arg(long)]
+        synth: Option<PathBuf>,
+        /// First N crops (0 = all).
+        #[arg(long, default_value_t = 0)]
+        n: usize,
+        /// Levels to score, comma-separated.
+        #[arg(long, value_delimiter = ',', default_value = "variant,design,brand,company,custom")]
+        levels: Vec<Level>,
+        #[command(flatten)]
+        cls: ClassifierArgs,
+    },
+}
+
+/// Stage-2 classifier model and classification level.
+#[derive(clap::Args)]
+struct ClassifierArgs {
+    /// Student + head export (student_arch.json, student.safetensors, head.json, head.safetensors).
+    #[arg(long, default_value = DEFAULT_MODEL_DIR)]
+    model: PathBuf,
+    /// Classification level: variant, design, brand, company (data/brands.csv) or custom (--groups).
+    #[arg(long, default_value = "brand")]
+    level: Level,
+    #[arg(long, default_value = DEFAULT_BRANDS_CSV)]
+    brands_csv: PathBuf,
+    /// Custom brand groups (TOML) for --level custom.
+    #[arg(long, default_value = DEFAULT_GROUPS_FILE)]
+    groups: PathBuf,
+    /// Reject threshold on the decided group's probability (default: the head's calibrated one).
+    #[arg(long)]
+    threshold: Option<f32>,
+    /// A crop that is not an accepted group counts as unknown branding (masked by default) when
+    /// 1 - P(not branding) is at least this (default: the head's `branding_mass`; > 1 = off).
+    #[arg(long)]
+    branding_mass: Option<f32>,
+}
+
+impl ClassifierArgs {
+    fn options(self) -> ClassifyOptions {
+        ClassifyOptions { model: self.model, level: self.level, brands_csv: self.brands_csv, groups: self.groups, threshold: self.threshold, branding_mass: self.branding_mass }
+    }
 }
 
 fn stamp(msg: &str) {
@@ -340,7 +555,7 @@ fn background_dirs(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize, width: u32, height: u32, backgrounds: Option<PathBuf>, distractors: usize, primary_only: bool, p_flat: f64, min_px: f64) -> Result<()> {
+fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize, width: u32, height: u32, backgrounds: Option<PathBuf>, distractors: usize, distractors_max: usize, primary_only: bool, p_flat: f64, min_px: f64) -> Result<()> {
     let lib = Library::load(library)?;
     let templates: Vec<SynthTemplate> = lib
         .entries
@@ -358,7 +573,7 @@ fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize,
             SynthTemplate::new(VariantId::new(format!("distractor-{i}"), "x"), img, sil, None)
         })
         .collect();
-    let cfg = SynthConfig { seed, clips, frames, width, height, p_flat, min_px, ..Default::default() };
+    let cfg = SynthConfig { seed, clips, frames, width, height, distractors_max, p_flat, min_px, ..Default::default() };
     let bg_dirs = backgrounds.as_deref().map(background_dirs).transpose()?;
     let bg_for = |clip: usize| -> Result<Box<dyn Background>> {
         match &bg_dirs {
@@ -611,7 +826,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::BuildLibrary { src, out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot } => cmd_build_library(&src, &out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot),
-        Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px),
+        Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px),
         Cmd::Run { library, input, raw, yuv_matrix, yuv_range, ffmpeg_rgb, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, serial, set, fps, no_occlusion, masks_only, video, force } => {
             let source = SourceOptions { raw, matrix: yuv_matrix, range: yuv_range, ffmpeg_rgb };
             cmd_run(&library, &input, source, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, serial, &set, fps, no_occlusion, masks_only, video, force)
@@ -636,11 +851,78 @@ fn main() -> Result<()> {
         }
         Cmd::CueMaps { roots, factor, force } => cue_maps::cmd_cue_maps(&roots, factor, force, &mut |m| stamp(m)),
         Cmd::ProposalEval { model, gt, budgets, every, previews } => cmd_proposal_eval(&model, &gt, &budgets, every, previews.as_deref()),
+        Cmd::Segment { input, out, threshold, merge_px, min_area, maps, no_full, every, max_clips } => {
+            let cfg = SegmentConfig { threshold, merge_px, min_area_px: min_area };
+            segment::cmd_segment(&input, &out, cfg, maps, !no_full, every, max_clips, &mut |m| stamp(m))
+        }
+        Cmd::SegPack { out, sets, inst, max_clips, prune } => seg_pack::cmd_seg_pack(&out, &sets, inst, max_clips, prune, &mut |m| stamp(m)),
+        Cmd::SegCrops { out, sets, footage, library, frames_train, seg_threshold, merge_gap, footage_every, max_clips, prune } => {
+            let opts = seg_crops::SegCropOptions {
+                segment: SegmentConfig { threshold: seg_threshold, ..Default::default() },
+                merge_gap_frac: merge_gap,
+                library,
+                frames_train,
+                footage_every,
+                max_clips,
+                prune,
+            };
+            seg_crops::cmd_seg_crops(&out, &sets, &footage, &opts, &mut |m| stamp(m))
+        }
+        Cmd::SegEval { gt, pred, out, footage, title } => {
+            fs::create_dir_all(&out)?;
+            let md = if footage {
+                let rep = evaluate_footage(&pred)?;
+                fs::write(out.join("seg_metrics.json"), serde_json::to_vec_pretty(&rep)?)?;
+                rep.markdown(&title)
+            } else {
+                let gt = gt.context("--gt is required without --footage")?;
+                let rep = evaluate_segmentation(&gt, &pred)?;
+                fs::write(out.join("seg_metrics.json"), serde_json::to_vec_pretty(&rep)?)?;
+                rep.markdown(&title)
+            };
+            fs::write(out.join("seg_metrics.md"), &md)?;
+            println!("{md}");
+            Ok(())
+        }
         Cmd::Eval { gt, pred, out, previews } => {
             let rep = evaluate(&gt, &pred, &out, &EvalConfig { previews, ..Default::default() })?;
             println!("{}", rep.markdown());
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, reclassify_every, merge_gap, max_classify, cls } => {
+            let profile = match profile {
+                Some(p) => Profile::load(&p)?,
+                None => Profile::default(),
+            };
+            let opts = two_stage::TwoStageOptions {
+                fps,
+                source: SourceOptions::default(),
+                write_frames: !masks_only,
+                video_out: video,
+                force,
+                segment: brandmask_segment::SegmentConfig { threshold: seg_threshold, ..Default::default() },
+                classify: cls.options(),
+                reclassify_every,
+                match_iou: 0.3,
+                max_missing: 5,
+                margin_frac: 0.04,
+                merge_gap_frac: merge_gap,
+                max_classify_per_frame: max_classify,
+            };
+            let inputs = resolve_inputs(&input, &out)?;
+            let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();
+            if pending.is_empty() {
+                stamp("run2: every input already done");
+                return Ok(());
+            }
+            let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
+            for (inp, o) in pending {
+                two_stage::run_two_stage(&models, inp, o, &profile, &opts, &mut |m| stamp(m))?;
+            }
+            Ok(())
+        }
+        Cmd::ClassifyCrops { image, boxes, labels, crops_out, cls } => classify::cmd_classify_crops(&image, &boxes, labels, &cls.options(), crops_out.as_deref()),
+        Cmd::ClassifyEval { fixture, synth, n, levels, cls } => classify::cmd_classify_eval(&fixture, synth.as_deref(), n, &levels, &cls.options(), &mut |m| stamp(m)),
     }
 }

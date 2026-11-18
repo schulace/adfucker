@@ -1,7 +1,11 @@
 //! Device setup and small buffer helpers shared by every kernel.
 //!
-//! The device is created with the WebGPU baseline limits (`Limits::defaults()`) and no
-//! optional features, so every kernel here also runs under a browser's WebGPU.
+//! One wgpu device serves our kernels and Burn (the stage-2 classifier, brandmask-classify).
+//! The device is created with the adapter's limits and features: Burn's runtime reads the
+//! *adapter's* features and limits (SHADER_FLOAT32_ATOMIC for reductions, workgroup sizes up
+//! to the adapter's maximum) and relies on the device having them. Our own kernels are
+//! written against [`GpuContext::limits`], the WebGPU baseline (`Limits::defaults()`), and
+//! use no optional features, so every kernel here also runs under a browser's WebGPU.
 
 use std::env;
 use std::sync::mpsc;
@@ -11,10 +15,34 @@ use bytemuck::Pod;
 use wgpu::util::DeviceExt;
 
 pub struct GpuContext {
+    /// Kept (with `adapter`) so another runtime (Burn) can be set up on this same device.
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
+    /// The limits our kernels are written against: the WebGPU baseline. The device itself
+    /// has the adapter's limits (`device.limits()`).
     pub limits: wgpu::Limits,
+}
+
+/// Features requested on the shared device: everything the adapter offers except
+/// MAPPABLE_PRIMARY_BUFFERS (slow on discrete GPUs), as Burn's own device setup does.
+/// On DX12 the subgroup features are left out too, so Burn/CubeCL pick kernels without subgroup
+/// (plane) operations: with DXC (shader model 6, which exposes subgroups) those kernels gave
+/// wrong stage-2 embeddings on an RTX 3080 Ti while the subgroup-free ones match PyTorch.
+/// BRANDMASK_SUBGROUPS=1 keeps them on DX12; BRANDMASK_SUBGROUPS=0 drops them on every backend.
+fn device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    let mut drop = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | wgpu::Features::all_experimental_mask();
+    let subgroups = match env::var("BRANDMASK_SUBGROUPS").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => adapter.get_info().backend != wgpu::Backend::Dx12,
+    };
+    if !subgroups {
+        drop |= wgpu::Features::SUBGROUP | wgpu::Features::SUBGROUP_BARRIER | wgpu::Features::SUBGROUP_VERTEX;
+    }
+    adapter.features().difference(drop)
 }
 
 impl GpuContext {
@@ -50,7 +78,7 @@ impl GpuContext {
         let info = adapter.get_info();
         let limits = wgpu::Limits::defaults();
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor { label: Some("brandmask"), required_features: wgpu::Features::empty(), required_limits: limits.clone(), ..Default::default() })
+            .request_device(&wgpu::DeviceDescriptor { label: Some("brandmask"), required_features: device_features(&adapter), required_limits: adapter.limits(), ..Default::default() })
             .await
             .with_context(|| format!("creating a device on {} ({:?})", info.name, info.backend))?;
         let name = info.name.clone();
@@ -62,7 +90,7 @@ impl GpuContext {
         if info.device_type == wgpu::DeviceType::Cpu {
             eprintln!("warning: GPU adapter '{}' is a software rasteriser; expect far-from-real-time speed", info.name);
         }
-        Ok(GpuContext { device, queue, info, limits })
+        Ok(GpuContext { instance, adapter, device, queue, info, limits })
     }
 
     pub fn describe(&self) -> String {
@@ -155,6 +183,9 @@ mod tests {
         let ctx = GpuContext::new().expect("GPU adapter");
         eprintln!("adapter: {}", ctx.describe());
         assert_eq!(ctx.limits.max_storage_buffer_binding_size, 128 << 20);
+        // The device carries the adapter's features (Burn needs them) and at least the baseline limits.
+        assert_eq!(ctx.device.features(), device_features(&ctx.adapter));
+        assert!(ctx.device.limits().max_storage_buffer_binding_size >= ctx.limits.max_storage_buffer_binding_size);
         let buf = ctx.storage_init("t", &[1u32, 2, 3, 4]);
         assert_eq!(ctx.read_back::<u32>(&buf, 4).unwrap(), vec![1, 2, 3, 4]);
     }

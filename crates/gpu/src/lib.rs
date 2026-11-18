@@ -1,4 +1,4 @@
-//! GPU compute for brandmask (wgpu + WGSL, WebGPU baseline limits, no optional features).
+//! GPU compute for brandmask (wgpu + WGSL; our kernels use WebGPU baseline limits and no optional features).
 //!
 //! - [`frame`]: GPU-resident frames: gray, area downscale, crop, CLAHE, proposal input.
 //! - [`mask`]: per-object mask regions, compositing and fills on the GPU frame.

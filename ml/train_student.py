@@ -1,6 +1,8 @@
 """Distils the stage-2 DINOv2 classifier (teacher) into a small CNN with 48x48 input (student).
 
-Data: a pack (ml/cls_pack.py). All crops are area-downscaled once to --store px (default 80) and
+Data: one or more packs (ml/cls_pack.py; several --pack values are concatenated, so a new set of
+crops need not be packed together with, i.e. copied next to, an existing pack). All crops are
+area-downscaled once to --store px (default 80) and
 kept in GPU memory as uint8; augmentation and resizing run on the GPU. Per step, every crop is
 rotated / colour-jittered once at --store px; from that same view
   * the teacher sees the crop resized to its input (112), without further degradation;
@@ -12,6 +14,19 @@ spend weights ^ alpha; as in train_classifier.py)
      + --emb * (1 - cos(student embedding, teacher embedding)).
 The student's prototypes start from the teacher's (--init-protos teacher) or at random. With
 --kd 0 --emb 0 --init-protos random the teacher is not used at all (control).
+
+Stage-1 segment crops (pack rows with source = 1, from brandmask seg-crops; closed-loop training):
+  * --seg-weight / --seg-neg-weight multiply the hard-loss weight of positive / non-positive
+    segment crops (stage-1 false positives are the hard negatives);
+  * --seg-ambig X drops not-branding segment crops that overlap a logo or distractor by >= X
+    (max of seg_cov, seg_frac: partly on a logo, neither branding nor clean background);
+  * --seg-min-frac X drops positive segment crops of which less than X lies on the logo (a large
+    stage-1 region that happens to contain a small logo: labelled with the brand by the coverage
+    rule, but the logo is a few pixels of the 48 px crop);
+  * --kd-seg-neg scales the distillation terms (KL and embedding) on non-positive segment crops:
+    the teacher never saw stage-1 false positives, so by default (0) only the hard labels teach them;
+  * --seg-val-set adds brand top-1 of positive segments and the share of not-branding segments
+    taken for branding to the per-epoch validation.
 
 Checkpoints are compatible with eval_classifier.py (load_checkpoint). Resumable after every epoch.
 
@@ -29,21 +44,34 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from cls_common import (KIND_POS, MODELS, Classifier, GpuUtil, Hierarchy, Labels, augment_128, augment_small,
-                        embed_all, hier_loss, load_checkpoint, load_pack, load_shards, log, normalise, to_float)
+from cls_common import (KIND_POS, MODELS, SOURCE_SEGMENT, Classifier, GpuUtil, Hierarchy, Labels, augment_128,
+                        augment_small, embed_all, hier_loss, load_checkpoint, load_pack, load_shards, log, normalise,
+                        to_float)
 
 
-def build_store(crops_np, store, dev, chunk=4096):
-    """uint8 [N,store,store,3] on the GPU, area-downscaled from the 128 px pack."""
-    n = len(crops_np)
+def build_store(crops_list, store, dev, chunk=4096):
+    """uint8 [N,store,store,3] on the GPU, area-downscaled from the 128 px packs (concatenated)."""
+    n = sum(len(c) for c in crops_list)
     out = torch.empty((n, store, store, 3), dtype=torch.uint8, device=dev)
-    for i in range(0, n, chunk):
-        x = torch.from_numpy(np.ascontiguousarray(crops_np[i:i + chunk])).to(dev)
-        x = F.interpolate(to_float(x), size=(store, store), mode="area")
-        out[i:i + chunk] = (x * 255).round_().clamp_(0, 255).to(torch.uint8).permute(0, 2, 3, 1)
-        if (i // chunk) % 20 == 0:
-            log(f"  store {min(n, i + chunk)}/{n}")
+    o = 0
+    for crops_np in crops_list:
+        for i in range(0, len(crops_np), chunk):
+            x = torch.from_numpy(np.ascontiguousarray(crops_np[i:i + chunk])).to(dev)
+            x = F.interpolate(to_float(x), size=(store, store), mode="area")
+            out[o:o + len(x)] = (x * 255).round_().clamp_(0, 255).to(torch.uint8).permute(0, 2, 3, 1)
+            o += len(x)
+            if (o // chunk) % 20 == 0:
+                log(f"  store {o}/{n}")
+    assert o == n
     return out
+
+
+def load_packs(paths):
+    """Crops (list of memmaps) and the concatenated meta of several packs."""
+    crops, metas = zip(*(load_pack(p) for p in paths))
+    meta = {k: np.concatenate([m[k] for m in metas]) for k in metas[0] if k != "names"}
+    meta["names"] = {"sets": sum((m["names"]["sets"] for m in metas), []), "refs": sum((m["names"]["refs"] for m in metas), [])}
+    return list(crops), meta
 
 
 def student_view(x, n_in, g, sizes, probs):
@@ -64,7 +92,7 @@ def student_view(x, n_in, g, sizes, probs):
 
 
 @torch.no_grad()
-def validate(model, hier, val, n_in, sizes=(48, 32, 24)):
+def validate(model, hier, val, n_in, sizes=(48, 32, 24), seg_val=None, nb=0):
     model.eval()
     res = {}
     clean = val["jit_t"] == 0
@@ -76,6 +104,14 @@ def validate(model, hier, val, n_in, sizes=(48, 32, 24)):
         pos = val["kind_t"][clean] == KIND_POS
         res[f"brand@{r}"] = (pred[pos] == tb[pos]).float().mean().item()
         res[f"reject@{r}"] = (pred[~pos] == tb[~pos]).float().mean().item()
+    if seg_val is not None:
+        e = embed_all(model, seg_val["crops"], 48, n_in)
+        _, _, lb = hier.levels(model.proto_logits(e))
+        pred = lb.argmax(1)
+        pos = seg_val["kind_t"] == KIND_POS
+        neg = seg_val["kind_t"] == 2
+        res["seg_brand@48"] = (pred[pos] == seg_val["tb"][pos]).float().mean().item()
+        res["seg_neg_as_brand@48"] = (pred[neg] < nb).float().mean().item()
     model.train()
     return res
 
@@ -85,7 +121,7 @@ def main():
     ap.add_argument("--cache", required=True)
     ap.add_argument("--library", required=True)
     ap.add_argument("--spend", required=True)
-    ap.add_argument("--pack", required=True)
+    ap.add_argument("--pack", required=True, nargs="+")
     ap.add_argument("--teacher", default="")
     ap.add_argument("--arch", default="s_plain", choices=[k for k in MODELS if k.startswith("s_")])
     ap.add_argument("--out", required=True)
@@ -102,6 +138,16 @@ def main():
     ap.add_argument("--sizes", default="48:0.5,32:0.1667,24:0.1667,16:0.1666",
                     help="student working sizes and probabilities (below 48: upsampled back to 48)")
     ap.add_argument("--val-set", default="cls_val_fg")
+    ap.add_argument("--seg-val-set", default="", help="segment-crop shard set in the cache for validation")
+    ap.add_argument("--seg-weight", type=float, default=1.0, help="hard-loss weight multiplier, positive segment crops")
+    ap.add_argument("--seg-neg-weight", type=float, default=-1.0,
+                    help="hard-loss weight multiplier, non-positive segment crops (default: --seg-weight)")
+    ap.add_argument("--seg-ambig", type=float, default=0.0,
+                    help="drop not-branding segment crops overlapping a logo / distractor by >= this (0: keep all)")
+    ap.add_argument("--seg-min-frac", type=float, default=0.0,
+                    help="drop positive segment crops with less than this fraction of the segment on the logo")
+    ap.add_argument("--kd-seg-neg", type=float, default=0.0,
+                    help="distillation (KL + embedding) weight on non-positive segment crops")
     ap.add_argument("--max-steps", type=int, default=0, help="stop after this many steps (smoke tests)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
@@ -114,25 +160,51 @@ def main():
     if use_teacher and not a.teacher:
         raise SystemExit("--teacher required unless --kd 0 --emb 0 --init-protos random")
 
-    crops_np, tr = load_pack(a.pack)
+    crops_list, tr = load_packs(a.pack)
     tv, td, tb = labels.targets(tr["kind"], tr["variant"])
     w = labels.sample_weights(tr["kind"], tr["variant"], a.alpha)
     n = len(tv)
     counts = np.bincount(tr["kind"], minlength=4)
+    seg = tr["source"] == SOURCE_SEGMENT
+    seg_pos, seg_neg = seg & (tr["kind"] == KIND_POS), seg & (tr["kind"] != KIND_POS)
+    neg_w = a.seg_weight if a.seg_neg_weight < 0 else a.seg_neg_weight
+    w[seg_pos] *= a.seg_weight
+    w[seg_neg] *= neg_w
+    keep = np.ones(n, bool)
+    if a.seg_ambig > 0:
+        keep &= ~(seg & (tr["kind"] == 2) & (np.maximum(tr["seg_cov"], tr["seg_frac"]) >= a.seg_ambig))
+    n_amb = int((~keep).sum())
+    if a.seg_min_frac > 0:
+        keep &= ~(seg_pos & (tr["seg_frac"] < a.seg_min_frac))
+    kd_w = np.where(seg_neg, a.kd_seg_neg, 1.0).astype(np.float32)
+    train_idx = torch.from_numpy(np.nonzero(keep)[0]).to(dev)
+    log(f"segment crops: {int(seg_pos.sum())} positive (weight x{a.seg_weight}), {int(seg_neg.sum())} non-positive "
+        f"(weight x{neg_w}, distillation x{a.kd_seg_neg}); dropped {n_amb} ambiguous not-branding segments "
+        f"(overlap >= {a.seg_ambig}) and {int((~keep).sum()) - n_amb} positives with seg_frac < {a.seg_min_frac}; "
+        f"training on {len(train_idx)} of {n} crops")
     pos = tr["kind"] == KIND_POS
     seen_v = np.unique(tr["variant"][(tr["src"] == 0) & pos])
     n_extra = int((tr["src"] == 1).sum())
     log(f"pack {a.pack}: {n} crops (pos {counts[0]}, unknown {counts[1]}, footage {counts[2]}, look-alike {counts[3]}; "
         f"{n_extra} rendered views); variants seen in synth clips {len(seen_v)}/{labels.nv}")
     t0 = time.time()
-    store = build_store(crops_np, a.store, dev)
+    store = build_store(crops_list, a.store, dev)
     log(f"GPU store {store.numel() / 1e9:.2f} GB at {a.store} px ({time.time() - t0:.0f}s)")
     tv_t, td_t, tb_t = (torch.from_numpy(t).to(dev) for t in (tv, td, tb))
     w_t = torch.from_numpy(w).float().to(dev)
+    kd_w_t = torch.from_numpy(kd_w).to(dev)
+    use_kd_w = bool((kd_w != 1.0).any())
     va = load_shards([Path(a.cache) / a.val_set])
     _, _, vtb = labels.targets(va["kind"], va["variant"])
     val = {"crops": torch.from_numpy(va["crops"]).to(dev), "tb": torch.from_numpy(vtb).to(dev),
            "kind_t": torch.from_numpy(va["kind"]).to(dev), "jit_t": torch.from_numpy(va["jit"]).to(dev)}
+    seg_val = None
+    if a.seg_val_set:
+        sv = load_shards([Path(a.cache) / a.seg_val_set])
+        _, _, stb = labels.targets(sv["kind"], sv["variant"])
+        seg_val = {"crops": torch.from_numpy(sv["crops"]).to(dev), "tb": torch.from_numpy(stb).to(dev),
+                   "kind_t": torch.from_numpy(sv["kind"]).to(dev)}
+        log(f"segment validation set {a.seg_val_set}: {len(stb)} crops (kinds {np.bincount(sv['kind'], minlength=3).tolist()})")
 
     teacher, t_in = None, 0
     if use_teacher:
@@ -150,7 +222,8 @@ def main():
     if not (a.kd > 0 or a.emb > 0):
         teacher = None  # only the prototypes were taken from it
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
-    steps_per_epoch = math.ceil(n / a.batch)
+    n_train = len(train_idx)
+    steps_per_epoch = math.ceil(n_train / a.batch)
     total = steps_per_epoch * a.epochs
     warm = steps_per_epoch
     n_params = sum(p.numel() for p in model.net.parameters())
@@ -174,10 +247,10 @@ def main():
     T = a.T
     for ep in range(ep0, a.epochs):
         t0 = time.time()
-        perm = torch.randperm(n, device=dev, generator=g)
+        perm = train_idx[torch.randperm(n_train, device=dev, generator=g)]
         sums = torch.zeros(4, device=dev)
         cnt = 0
-        for i in range(0, n, a.batch):
+        for i in range(0, n_train, a.batch):
             idx = perm[i:i + a.batch]
             f = min(1.0, (step + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, step / total)))
             for pg in opt.param_groups:
@@ -197,12 +270,18 @@ def main():
             loss = hard
             kd = emb = torch.zeros((), device=dev)
             if teacher is not None:
+                kw = kd_w_t[idx] if use_kd_w else None
                 if a.kd > 0:
-                    kd = F.kl_div(F.log_softmax(ls / T, 1), F.log_softmax(lt / T, 1), log_target=True,
-                                  reduction="batchmean") * T * T
+                    if kw is None:
+                        kd = F.kl_div(F.log_softmax(ls / T, 1), F.log_softmax(lt / T, 1), log_target=True,
+                                      reduction="batchmean") * T * T
+                    else:
+                        kd = (F.kl_div(F.log_softmax(ls / T, 1), F.log_softmax(lt / T, 1), log_target=True,
+                                       reduction="none").sum(1) * kw).mean() * T * T
                     loss = loss + a.kd * kd
                 if a.emb > 0:
-                    emb = (1 - (es * et).sum(1)).mean()
+                    ce = 1 - (es * et).sum(1)
+                    emb = ce.mean() if kw is None else (ce * kw).mean()
                     loss = loss + a.emb * emb
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -215,7 +294,7 @@ def main():
         torch.cuda.synchronize()
         util, ns = gpu.take()
         el = time.time() - t0
-        v = validate(model, hier, val, n_in)
+        v = validate(model, hier, val, n_in, seg_val=seg_val, nb=labels.nb)
         gpu.take()  # drop validation samples
         L = (sums / cnt).tolist()
         hist.append({"epoch": ep + 1, "loss": L[0], "hard": L[1], "kd": L[2], "emb": L[3], "gpu_util": util,
@@ -234,7 +313,10 @@ def main():
                 "train_counts": counts.tolist(), "seen_variants": seen_v.tolist(), "n_extra_refs": n_extra,
                 "train_sets": tr["names"]["sets"] + tr["names"]["refs"],
                 "distill": {"teacher": a.teacher if teacher is not None else "", "kd": a.kd, "emb": a.emb, "T": a.T,
-                            "init_protos": a.init_protos, "store": a.store, "sizes": a.sizes, "lr": a.lr}}, out)
+                            "init_protos": a.init_protos, "store": a.store, "sizes": a.sizes, "lr": a.lr},
+                "segments": {"weight": a.seg_weight, "neg_weight": neg_w, "ambig": a.seg_ambig, "kd_neg": a.kd_seg_neg,
+                             "min_frac": a.seg_min_frac, "n_pos": int(seg_pos.sum()), "n_neg": int(seg_neg.sum()),
+                             "n_dropped": int((~keep).sum())}}, out)
     json.dump(hist, open(out.with_suffix(".history.json"), "w"), indent=1)
     utils = [h["gpu_util"] for h in hist if not math.isnan(h["gpu_util"])]
     resume.unlink(missing_ok=True)
