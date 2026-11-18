@@ -8,7 +8,8 @@
 //! timing.json), so `brandmask eval` and scripts/demo_compare.sh work on it unchanged.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::mem;
 use std::path::Path;
 use std::sync::Arc;
@@ -289,6 +290,8 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
         Some(Box::new(PngDirSink::create(&out.join("frames"))?))
     };
     let mut dlog = DetectionLog::create(&out.join("detections.jsonl"))?;
+    // Every segment with its track's verdict (masked or not), for analysis.
+    let mut slog = BufWriter::new(File::create(out.join("segments.jsonl"))?);
     let timer = StageTimer::default();
     let mut tracks: Vec<Track> = Vec::new();
     let mut next_id = 1u64;
@@ -394,6 +397,12 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
                 indented: false,
                 source: if t.classified_at == idx { "classify".into() } else { "track".into() },
             })?;
+            serde_json::to_writer(&mut slog, &serde_json::json!({
+                "frame": idx, "track": t.id, "bbox": s.bbox, "area_px": s.area_px, "mean_prob": s.mean_prob,
+                "label": verdict.as_ref().map(|v| v.0.name.clone()), "prob": verdict.as_ref().map(|v| v.1),
+                "accepted": verdict.as_ref().map(|v| v.0.accepted), "masked": masked,
+            }))?;
+            slog.write_all(b"\n")?;
             jobs.extend(job);
         }
         tracks.retain(|t| idx - t.last_seen <= opts.max_missing);
@@ -412,6 +421,7 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
         timer.time("write", || s.finish())?;
     }
     dlog.flush()?;
+    slog.flush()?;
     let total = t_clip.elapsed().as_secs_f64() * 1000.0;
     let stages = timer.snapshot();
     let n = idx.max(1) as f64;
