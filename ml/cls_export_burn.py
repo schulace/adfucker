@@ -32,7 +32,7 @@ executed in order on named tensors ("x" = normalised input):
   {"op": "l2_normalize", "in", "out", "eps": 1e-12}   e / max(|e|, eps)
 
 Usage: python cls_export_burn.py --ckpt S.pt --library L --spend TSV --cache C --out DIR
-           [--result R.json] [--teacher T.pt] [--ref-set cls_test_fg]
+           [--result R.json] [--teacher T.pt] [--ref-set cls_test_fg] [--reject-threshold T --reject-note TEXT]
 """
 import argparse
 import json
@@ -207,6 +207,9 @@ def main():
     ap.add_argument("--result", default="", help="eval_classifier.py JSON of this checkpoint (metrics + threshold)")
     ap.add_argument("--teacher", default="")
     ap.add_argument("--ref-set", default="cls_test_fg")
+    ap.add_argument("--reject-threshold", type=float, default=None,
+                    help="reject threshold for head.json instead of the --result one (e.g. fit on segment crops)")
+    ap.add_argument("--reject-note", default="", help="head.json reject_threshold_note for --reject-threshold")
     a = ap.parse_args()
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.mkldnn.enabled = False  # plain fp32 CPU kernels for the reference outputs
@@ -249,6 +252,11 @@ def main():
         head["metrics"] = {"test_set": f"cls_test_fg, clean boxes, {n_in} px, learned prototypes",
                            "brand_top1": g["all/clean"]["brand1"], "brand_top1_ge80": g["all/clean"]["brand1_ge80"],
                            "reject_keep97_all": g["reject"]["all"]["keep97"]}
+    if a.reject_threshold is not None:
+        if "reject_threshold" in head:
+            head["reject_threshold_gt_crops"] = head["reject_threshold"]
+        head["reject_threshold"] = a.reject_threshold
+        head["reject_threshold_note"] = a.reject_note or "set with --reject-threshold"
     (out / "head.json").write_text(json.dumps(head, indent=1))
 
     # (c) reference inputs / outputs

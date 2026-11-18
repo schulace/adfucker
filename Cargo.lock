@@ -655,6 +655,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

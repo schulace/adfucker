@@ -124,7 +124,7 @@ fn verify_pack(dir: &Path, index: &Index) -> Result<()> {
 }
 
 /// Deletes a packed clip's image directories; returns the bytes freed.
-fn prune_clip(clip: &Path) -> Result<u64> {
+pub(crate) fn prune_clip(clip: &Path) -> Result<u64> {
     let mut freed = 0;
     for sub in IMAGE_DIRS {
         let d = clip.join(sub);

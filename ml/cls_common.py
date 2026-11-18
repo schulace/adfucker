@@ -85,7 +85,27 @@ class Labels:
 
 # ---------------------------------------------------------------- shards
 
-FIELDS = ["kind", "jit", "variant", "surface", "vis", "occ", "side", "frame", "inst", "font_split", "bg"]
+FIELDS = ["kind", "jit", "variant", "surface", "vis", "occ", "side", "frame", "inst", "font_split", "bg",
+          "source", "seg_cov", "seg_frac", "seg_prob"]
+# Fields added with the stage-1 segment crops (brandmask seg-crops): shards and packs written before
+# them get these values. source: 0 = crop of a ground-truth box (ml/cls_data.py) or a rendered view,
+# 1 = crop of a stage-1 segment (jit 3); seg_cov / seg_frac: fraction of the labelled instance inside
+# the segment / of the segment on it (for not-branding segments the largest over all instances and
+# distractors); seg_prob: the segment's mean stage-1 probability. -1 = not a segment.
+FIELD_DEFAULTS = {"source": 0, "seg_cov": -1.0, "seg_frac": -1.0, "seg_prob": -1.0}
+FIELD_DTYPES = {"kind": np.int8, "jit": np.int8, "variant": np.int16, "surface": np.int8, "vis": np.float32,
+                "occ": np.float32, "side": np.float32, "frame": np.int16, "inst": np.int16, "font_split": np.int8,
+                "bg": np.int8, "source": np.int8, "seg_cov": np.float32, "seg_frac": np.float32, "seg_prob": np.float32}
+SOURCE_SEGMENT = 1
+JIT_SEGMENT = 3
+
+
+def field(z, k, n):
+    """Column k of an npz / dict with n rows, or its default if the file predates the field."""
+    files = z.files if hasattr(z, "files") else z.keys()
+    if k in files:
+        return z[k]
+    return np.full(n, FIELD_DEFAULTS[k], FIELD_DTYPES[k])
 
 
 def load_shards(dirs, with_crops=True):
@@ -98,7 +118,7 @@ def load_shards(dirs, with_crops=True):
             z = np.load(f)
             n = len(z["kind"])
             for k in FIELDS:
-                parts[k].append(z[k])
+                parts[k].append(field(z, k, n))
             if with_crops:
                 parts["crops"].append(z["crops"])
             parts["set"].append(np.full(n, si, np.int8))
@@ -494,6 +514,8 @@ def load_pack(d):
     crops = np.load(d / "crops.npy", mmap_mode="r")
     z = np.load(d / "meta.npz")
     meta = {k: z[k] for k in z.files if k != "names"}
+    for k in FIELD_DEFAULTS:
+        meta[k] = field(meta, k, len(crops))
     meta["names"] = json.loads(str(z["names"]))
     return crops, meta
 

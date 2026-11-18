@@ -5,6 +5,11 @@
 //! the mask dilated by `merge_px`, though a segment keeps only its undilated pixels), so a
 //! logo broken into letters or split by a thin occluder stays one segment. Segments smaller
 //! than `min_area_px` frame pixels are dropped.
+//!
+//! [`merge_fragments`] then joins segments that are pieces of one logo (shared by
+//! `brandmask run2` and `brandmask seg-crops`, so stage 2 trains on the boxes it gets).
+
+use std::collections::HashMap;
 
 use image::{GrayImage, Luma};
 use serde::{Deserialize, Serialize};
@@ -194,6 +199,82 @@ pub fn find_segments(mask: &GrayImage, prob: &GrayImage, scale: [f64; 2], cfg: &
     (segs, kept)
 }
 
+/// Smallest gap (frame px) at which [`merge_fragments`] still joins two segments.
+pub const MERGE_MIN_GAP_PX: f32 = 6.0;
+
+/// Gap between two boxes (0 when they overlap), in frame px.
+fn box_gap(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let dx = (a[0] - b[2]).max(b[0] - a[2]).max(0.0);
+    let dy = (a[1] - b[3]).max(b[1] - a[3]).max(0.0);
+    dx.max(dy)
+}
+
+/// Merges segments that are pieces of one logo (letters of a wordmark, parts of a symbol):
+/// boxes closer than `gap_frac` of the larger box height (at least `min_gap_px`) join, as do
+/// their masks. One stage-1 logo often comes out as several segments; classifying the pieces
+/// separately is both slower and much less accurate than classifying the whole logo.
+pub fn merge_fragments(segs: Vec<Segment>, gap_frac: f32, min_gap_px: f32) -> Vec<Segment> {
+    let n = segs.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            let (a, b) = (&segs[i].bbox, &segs[j].bbox);
+            let h = (a[3] - a[1]).max(b[3] - b[1]);
+            if box_gap(a, b) <= (gap_frac * h).max(min_gap_px) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                parent[ri.max(rj)] = ri.min(rj);
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        let r = root(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+    let mut keys: Vec<usize> = groups.keys().copied().collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .map(|k| {
+            let members = &groups[&k];
+            if members.len() == 1 {
+                return segs[members[0]].clone();
+            }
+            let cells = members.iter().fold([u32::MAX, u32::MAX, 0, 0], |c, &i| {
+                let s = segs[i].cells;
+                [c[0].min(s[0]), c[1].min(s[1]), c[2].max(s[2]), c[3].max(s[3])]
+            });
+            let bbox = members.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |c, &i| {
+                let s = segs[i].bbox;
+                [c[0].min(s[0]), c[1].min(s[1]), c[2].max(s[2]), c[3].max(s[3])]
+            });
+            let cw = (cells[2] - cells[0]) as usize;
+            let mut mask = vec![0u8; cw * (cells[3] - cells[1]) as usize];
+            for &i in members {
+                let s = &segs[i];
+                let sw = (s.cells[2] - s.cells[0]) as usize;
+                for (k, &v) in s.mask.iter().enumerate() {
+                    if v > 0 {
+                        let (x, y) = (s.cells[0] as usize + k % sw - cells[0] as usize, s.cells[1] as usize + k / sw - cells[1] as usize);
+                        mask[y * cw + x] = 255;
+                    }
+                }
+            }
+            let area_cells: u32 = members.iter().map(|&i| segs[i].area_cells).sum();
+            let area_px: f64 = members.iter().map(|&i| segs[i].area_px).sum();
+            let mean_prob = members.iter().map(|&i| segs[i].mean_prob * segs[i].area_cells as f32).sum::<f32>() / area_cells.max(1) as f32;
+            let max_prob = members.iter().map(|&i| segs[i].max_prob).fold(0.0, f32::max);
+            Segment { bbox, cells, area_cells, area_px, mean_prob, max_prob, mask }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +303,21 @@ mod tests {
         // without merging the two left blocks are separate
         let (segs, _) = find_segments(&m, &p, [4.0, 4.0], &SegmentConfig { merge_px: 0, ..cfg });
         assert_eq!(segs.len(), 3);
+    }
+
+    #[test]
+    fn fragments_close_to_each_other_merge() {
+        // three letters 2 cells apart (8 frame px at scale 4, under half their 40 px height), one far block
+        let m = rects(64, 32, &[[2, 2, 6, 12], [8, 2, 12, 12], [14, 2, 18, 12], [40, 2, 50, 12]]);
+        let p = GrayImage::from_pixel(64, 32, Luma([200]));
+        let cfg = SegmentConfig { threshold: 0.5, merge_px: 0, min_area_px: 1.0 };
+        let (segs, _) = find_segments(&m, &p, [4.0, 4.0], &cfg);
+        assert_eq!(segs.len(), 4);
+        let merged = merge_fragments(segs, 0.5, MERGE_MIN_GAP_PX);
+        assert_eq!(merged.len(), 2, "{merged:?}");
+        assert_eq!(merged[0].cells, [2, 2, 18, 12]);
+        assert_eq!(merged[0].area_cells, 120);
+        assert_eq!(merged[0].mask.iter().filter(|v| **v == 255).count(), 120);
+        assert_eq!(merged[1].cells, [40, 2, 50, 12]);
     }
 }

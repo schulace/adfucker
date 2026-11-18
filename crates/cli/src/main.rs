@@ -3,9 +3,11 @@
 mod calibrate;
 mod classify;
 mod cue_maps;
+mod npz;
 mod prune;
 mod run;
 mod seg_pack;
+mod seg_crops;
 mod segment;
 mod trace_frame;
 mod two_stage;
@@ -351,6 +353,40 @@ enum Cmd {
         max_clips: usize,
         /// Delete the packed clips' image dirs (frames, gt_*) once the pack is verified
         /// (training sets only).
+        #[arg(long)]
+        prune: bool,
+    },
+    /// Stage-2 crops of the stage-1 segmenter's actual output (segmenter + fragment merge as in
+    /// run2): one shard of 128 px crops per clip, labelled from ground truth (ml/cls_pack.py format).
+    SegCrops {
+        /// Shard root: <out>/<NAME>/clip_NNNN.npz.
+        #[arg(long)]
+        out: PathBuf,
+        /// NAME=SYNTHDIR[:test] synth sets (`:test` sets are never pruned).
+        #[arg(long, num_args = 1..)]
+        sets: Vec<String>,
+        /// NAME=DIR logo-free footage: DIR holds clip dirs of PNG frames (all segments are not branding).
+        #[arg(long, num_args = 1..)]
+        footage: Vec<String>,
+        /// Library whose library.json gives the variant indices.
+        #[arg(long, default_value = "data/library_bench")]
+        library: PathBuf,
+        /// Background clips used in training (for the shards' `bg` flag).
+        #[arg(long, default_value = "data/footage/frames_train")]
+        frames_train: PathBuf,
+        /// Stage-1 probability threshold (as run2).
+        #[arg(long, default_value_t = 0.5)]
+        seg_threshold: f32,
+        /// Fragment merge gap, fraction of the height (as run2; 0 = off).
+        #[arg(long, default_value_t = 0.5)]
+        merge_gap: f32,
+        /// Footage: every n-th frame.
+        #[arg(long, default_value_t = 1)]
+        footage_every: usize,
+        /// First n clips per set (0 = all).
+        #[arg(long, default_value_t = 0)]
+        max_clips: usize,
+        /// Delete training clips' image dirs once their shard is written and verified.
         #[arg(long)]
         prune: bool,
     },
@@ -811,6 +847,18 @@ fn main() -> Result<()> {
             segment::cmd_segment(&input, &out, cfg, maps, !no_full, every, max_clips, &mut |m| stamp(m))
         }
         Cmd::SegPack { out, sets, inst, max_clips, prune } => seg_pack::cmd_seg_pack(&out, &sets, inst, max_clips, prune, &mut |m| stamp(m)),
+        Cmd::SegCrops { out, sets, footage, library, frames_train, seg_threshold, merge_gap, footage_every, max_clips, prune } => {
+            let opts = seg_crops::SegCropOptions {
+                segment: SegmentConfig { threshold: seg_threshold, ..Default::default() },
+                merge_gap_frac: merge_gap,
+                library,
+                frames_train,
+                footage_every,
+                max_clips,
+                prune,
+            };
+            seg_crops::cmd_seg_crops(&out, &sets, &footage, &opts, &mut |m| stamp(m))
+        }
         Cmd::SegEval { gt, pred, out, footage, title } => {
             fs::create_dir_all(&out)?;
             let md = if footage {

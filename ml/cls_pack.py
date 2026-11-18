@@ -6,8 +6,10 @@ template views (ml/cls_refs.py output, an npz or a directory with crops.npy + va
 clean positives, set index = len(sets) + i, clip = -1).
 Output directory:
   crops.npy  uint8 [N,128,128,3]   (np.load(..., mmap_mode="r"))
-  meta.npz   the shard fields (cls_common.FIELDS) + set (int8) + clip (int16) + src (int8:
-             0 synth crop, 1 rendered view) + names of the sets / refs files (json string)
+  meta.npz   the shard fields (cls_common.FIELDS; fields a shard or base pack predates get
+             cls_common.FIELD_DEFAULTS) + set (int8) + clip (int16) + src (int8: 0 synth crop,
+             1 rendered view) + names of the sets / refs files (json string). Stage-1 segment crops
+             (brandmask seg-crops) are synth crops with source = 1.
 crops.npy is written sequentially with plain file writes (ml/npy_writer.py, fsync every 256 MB),
 never through a writable memory map: flushing a 6 GB memmap crashed Windows. Peak RAM: one shard
 or one 8192-row slice of rendered views (plus the views of an .npz refs file, ~1.5 GB for 40 views).
@@ -30,12 +32,8 @@ from pathlib import Path
 
 import numpy as np
 
-from cls_common import FIELDS, KIND_POS, log
+from cls_common import FIELD_DTYPES as DTYPES, FIELD_DEFAULTS, FIELDS, KIND_POS, field, log
 from npy_writer import NpyWriter
-
-DTYPES = {"kind": np.int8, "jit": np.int8, "variant": np.int16, "surface": np.int8, "vis": np.float32,
-          "occ": np.float32, "side": np.float32, "frame": np.int16, "inst": np.int16, "font_split": np.int8,
-          "bg": np.int8}
 
 
 def load_refs(r):
@@ -99,7 +97,7 @@ def main():
         for i in range(0, n_base, 8192):
             crops.write(base_crops[i:i + 8192])
         for key in list(DTYPES) + ["clip", "src"]:
-            meta[key][:n_base] = base_meta[key]
+            meta[key][:n_base] = field(base_meta, key, n_base) if key in FIELD_DEFAULTS else base_meta[key]
         # Base rendered views were indexed after the base sets; they now follow all sets.
         bset = base_meta["set"].astype(np.int16)
         meta["set"][:n_base] = np.where(bset >= nb_sets, bset + len(a.sets), bset).astype(np.int8)
@@ -112,7 +110,7 @@ def main():
             assert len(c) == m, (f, len(c), m)
             crops.write(c)
             for key in FIELDS:
-                meta[key][o:o + m] = z[key]
+                meta[key][o:o + m] = field(z, key, m)
         meta["set"][o:o + m] = si
         meta["clip"][o:o + m] = int(f.stem.split("_")[1])
         o += m
@@ -130,6 +128,8 @@ def main():
         meta["font_split"][o:o + m] = -1
         meta["bg"][o:o + m] = -1
         meta["vis"][o:o + m] = 100.0
+        for key, v in FIELD_DEFAULTS.items():
+            meta[key][o:o + m] = v
         meta["set"][o:o + m] = len(all_sets) + n_ref_base + ri
         meta["clip"][o:o + m] = -1
         meta["src"][o:o + m] = 1
