@@ -21,9 +21,15 @@ Per clip shard <cache>/<set>/<clip>.npz:
                 training, 2 procedural, -1 unknown
   font_split int8 for look-alikes: 0 train fonts, 1 held-out fonts (-1 otherwise)
 
+Raw frames: with --prune-frames, once a TRAINING clip's shard is written and verified, the clip's
+image directories (frames/, gt_sil/, gt_rule/, gt_inst/, gt_dist/) are deleted; clip.json,
+labels.jsonl and DONE stay (so synthesis does not regenerate the clip) plus a PRUNED marker. Test
+sets always keep their frames. To get a pruned clip's frames back, delete its directory and re-run
+synthesis with the same seed (clips are deterministic).
+
 Usage (Windows paths):
   python cls_data.py --library L --frames-train D --linux-fonts D --cache C
-      --set NAME=DIR:EXPECTED[:test] ... [--workers 8]
+      --set NAME=DIR:EXPECTED[:test] ... [--workers 8] [--prune-frames]
 """
 import argparse
 import hashlib
@@ -32,6 +38,7 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
 import time
 from multiprocessing import Pool
@@ -450,6 +457,29 @@ def process_clip(job):
     return set_name, clip_dir.name, len(rows)
 
 
+IMAGE_DIRS = ("frames", "gt_sil", "gt_rule", "gt_inst", "gt_dist")
+
+
+def prune_clip(clip_dir, shard, nrows=None):
+    """Deletes a training clip's image directories after checking its shard (the crops array
+    loads and its row count matches `nrows`, or the shard's own fields when `nrows` is None).
+    Returns the bytes freed (0 if nothing was deleted)."""
+    with np.load(shard) as z:  # closed before deleting anything (Windows file locks)
+        n_kind, n_crops = len(z["kind"]), z["crops"].shape[0]
+    nrows = n_kind if nrows is None else nrows
+    if n_kind != nrows or n_crops != nrows:
+        print(f"  not pruning {clip_dir}: shard has {n_kind} rows, expected {nrows}", flush=True)
+        return 0
+    freed = 0
+    for sub in IMAGE_DIRS:
+        d = Path(clip_dir) / sub
+        if d.is_dir():
+            freed += sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+            shutil.rmtree(d)
+    (Path(clip_dir) / "PRUNED").write_text("image directories deleted after crop extraction\n")
+    return freed
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--library", required=True)
@@ -459,6 +489,7 @@ def main():
     ap.add_argument("--set", action="append", required=True, help="NAME=DIR:EXPECTED[:test]")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--poll", type=float, default=10.0)
+    ap.add_argument("--prune-frames", action="store_true", help="delete training clips' image dirs once their shard is verified")
     a = ap.parse_args()
 
     variants = json.load(open(Path(a.library) / "library.json"))["variants"]
@@ -485,6 +516,17 @@ def main():
 
     t0 = time.time()
     done_count = {}
+    pruned_bytes = 0
+    if a.prune_frames:
+        # Clips extracted before pruning existed: shard present, frames still on disk.
+        for name, d, n, test, out in sets:
+            if test:
+                continue
+            for i in range(n):
+                cd, shard = d / f"clip_{i:04d}", out / f"clip_{i:04d}.npz"
+                if shard.exists() and (cd / "frames").is_dir():
+                    pruned_bytes += prune_clip(cd, shard)
+        print(f"pruned {pruned_bytes / 1e9:.2f} GB of already-extracted training clips", flush=True)
     with Pool(a.workers, initializer=init_worker, initargs=(variants, fonts_train, fonts_test, banned, frames_train)) as pool:
         pending = {}
         while True:
@@ -504,11 +546,20 @@ def main():
             for key in [k for k, r in pending.items() if r.ready()]:
                 r = pending.pop(key)
                 sname, clip, nrows = r.get()  # re-raises worker errors
-                print(f"[{time.time() - t0:7.1f}s] {sname}/{clip}: {nrows} crops", flush=True)
+                note = ""
+                test = next(t for nm, _, _, t, _ in sets if nm == sname)
+                if a.prune_frames and not test:
+                    d = next(dd for nm, dd, _, _, _ in sets if nm == sname)
+                    freed = prune_clip(d / clip, Path(a.cache) / sname / f"{clip}.npz", nrows)
+                    pruned_bytes += freed
+                    note = f", frames pruned ({freed / 1e6:.0f} MB)" if freed else ""
+                print(f"[{time.time() - t0:7.1f}s] {sname}/{clip}: {nrows} crops{note}", flush=True)
             if all_done and not pending:
                 break
             time.sleep(a.poll if not any(r.ready() for r in pending.values()) else 0.1)
     print("all sets done: " + ", ".join(f"{k} {v}" for k, v in done_count.items()), flush=True)
+    if a.prune_frames:
+        print(f"pruned {pruned_bytes / 1e9:.2f} GB of training-clip frames", flush=True)
 
 
 if __name__ == "__main__":

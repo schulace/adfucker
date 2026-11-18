@@ -5,7 +5,7 @@
 # Every GPU run holds the shared GPU lock (logs/gpu.lock, flock) for its whole duration, one lock
 # per run, so that timing jobs of other agents can get in between runs.
 #
-#   scripts/cls_distill.sh pack --name NAME --sets "SET ..." [--refs "DIR ..."]
+#   scripts/cls_distill.sh pack --name NAME --sets "SET ..." [--refs "DIR ..."] [--base PACK] [--keep-sources]
 #       ml/cls_pack.py -> cls_cache/packs/NAME (CPU only).                  window cls-pack
 #   scripts/cls_distill.sh teacher --pack NAME --ckpt NAME [--epochs 30]
 #       ml/train_classifier.py dino, input 112, alpha 0.5.                 window cls-teacher
@@ -46,12 +46,17 @@ common=(--cache "$(w "$cache")" --library "$(w data/library_bench)" --spend "$(w
 
 case "$cmd" in
 pack)
-    name=""; sets=""; refs=""
+    # Disk: the pack is the one copy of the crops. By default the consumed per-set shards and the
+    # --base pack (which the new pack contains) are deleted once the pack is written;
+    # --keep-sources keeps them.
+    name=""; sets=""; refs=""; base=""; keep=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --name) name="$2"; shift 2 ;;
             --sets) sets="$2"; shift 2 ;;
             --refs) refs="$2"; shift 2 ;;
+            --base) base="$2"; shift 2 ;;
+            --keep-sources) keep=1; shift ;;
             *) echo "unknown option $1" >&2; exit 2 ;;
         esac
     done
@@ -59,9 +64,15 @@ pack)
     for r in $refs; do rargs+=("$(w "$cache/$r")"); done
     sargs=()
     for s in $sets; do sargs+=("$s"); done
-    log "pack $name: sets $sets; refs $refs"
+    xargs_=()
+    [[ -n "$base" ]] && xargs_+=(--base "$(w "$cache/packs/$base")")
+    if [[ $keep -eq 0 ]]; then
+        xargs_+=(--delete-sources)
+        [[ -n "$base" ]] && xargs_+=(--delete-base)
+    fi
+    log "pack $name: sets $sets; refs $refs${base:+; base $base}$([[ $keep -eq 0 ]] && echo '; deleting consumed shards/base afterwards')"
     run_py "$(w ml/cls_pack.py)" --cache "$(w "$cache")" --out "$(w "$cache/packs/$name")" --sets "${sargs[@]}" \
-        ${rargs[@]+--refs "${rargs[@]}"}
+        ${rargs[@]+--refs "${rargs[@]}"} ${xargs_[@]+"${xargs_[@]}"}
     [[ -f "$cache/packs/$name/meta.npz" ]] || { log "packing failed"; exit 1; }
     ;;
 teacher)

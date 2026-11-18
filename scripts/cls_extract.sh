@@ -3,8 +3,11 @@
 # sets and writes one npz shard per finished clip to %USERPROFILE%\brandmask-ml\cls_cache\<set>\.
 # Exits when every expected clip of every set is processed. Test sets (existing eval sets) use
 # the held-out look-alike fonts.
+# Disk: training clips' raw frames are deleted once their shard is verified (the crops are what
+# training uses; ~16 GB per 1200-clip set otherwise stays behind). Test sets keep their frames.
+# --keep-frames disables that.
 # Runs in tmux window brandmask:cls-extract, log logs/cls-extract.log.
-# Usage: scripts/cls_extract.sh [--workers N] [--cache DIR] [--only NAME=DIR:N[:test]]...
+# Usage: scripts/cls_extract.sh [--workers N] [--cache DIR] [--only NAME=DIR:N[:test]]... [--keep-frames]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
@@ -12,12 +15,13 @@ source scripts/_windows.sh
 source scripts/_cpus.sh
 in_tmux_window cls-extract "$@"
 
-workers=8; cache=""; only=()
+workers=8; cache=""; only=(); prune=(--prune-frames)
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --workers) workers="$2"; shift 2 ;;
         --cache) cache="$2"; shift 2 ;;
         --only) only+=("$2"); shift 2 ;;
+        --keep-frames) prune=(); shift ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -47,5 +51,5 @@ fi
 workers=$(cap "$workers")
 log "extract -> $cache ($workers workers${BM_CPUS:+, CPUs $BM_CPUS})"
 pinned "$venv_py" $(winpin) "$(w ml/cls_data.py)" --library "$(w data/library_bench)" --frames-train "$(w data/footage/frames_train)" \
-    --linux-fonts "$(w /usr/share/fonts/truetype)" --cache "$(w "$cache")" --workers "$workers" "${sets[@]}" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
+    --linux-fonts "$(w /usr/share/fonts/truetype)" --cache "$(w "$cache")" --workers "$workers" "${prune[@]}" "${sets[@]}" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
 log "done"
