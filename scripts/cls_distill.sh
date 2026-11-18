@@ -20,7 +20,7 @@
 #       uses <results>/CKPT.json for the reject threshold if present, unless --reject-threshold).
 #                                                                           window cls-export
 #   scripts/cls_distill.sh segeval --sets "G=SET,SET ..." [--shards DIR] [--fit-set cl_val_fg]
-#       [--results segresults] [--gt-results results2] CKPT...
+#       [--results segresults] [--gt-results results2] [--thresholds 0.1,0.3] CKPT...
 #       ml/eval_segments.py on stage-1 segment crops (brandmask seg-crops shards in cls_cache).
 #                                                                           window cls-segeval
 # Logs: logs/cls-<command>.log. BM_WIN_PREFIX (default cls) renames the window and log prefix.
@@ -165,7 +165,7 @@ export)
     ;;
 segeval)
     # --shards DIR: the segment shard sets live in DIR (default: the cache)
-    sets=""; fit=cl_val_fg; results=segresults; gtres=results2; cks=(); shards="$cache"
+    sets=""; fit=cl_val_fg; results=segresults; gtres=results2; cks=(); shards="$cache"; thr=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --sets) sets="$2"; shift 2 ;;
@@ -173,12 +173,13 @@ segeval)
             --fit-set) fit="$2"; shift 2 ;;
             --results) results="$2"; shift 2 ;;
             --gt-results) gtres="$2"; shift 2 ;;
+            --thresholds) thr="$2"; shift 2 ;;
             *) cks+=("$(w "$cache/ckpt/$1.pt")"); shift ;;
         esac
     done
     log "segment-crop evaluation of ${#cks[@]} checkpoints on $sets (threshold fit on $fit)"
     gpu_py "$(w ml/eval_segments.py)" "${common[@]}" --cache "$(w "$shards")" --out-dir "$(w "$cache/$results")" --sets "$sets" --fit-set "$fit" \
-        --gt-results "$(w "$cache/$gtres")" "${cks[@]}"
+        --gt-results "$(w "$cache/$gtres")" ${thr:+--thresholds "$thr"} "${cks[@]}"
     ;;
 esac
 log "done"
