@@ -20,6 +20,7 @@ brandmask-policy.workspace = true
 brandmask-synth.workspace = true
 brandmask-eval.workspace = true
 brandmask-gpu.workspace = true
+brandmask-segment.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

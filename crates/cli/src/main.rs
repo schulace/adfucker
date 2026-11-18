@@ -4,6 +4,8 @@ mod calibrate;
 mod cue_maps;
 mod prune;
 mod run;
+mod seg_pack;
+mod segment;
 mod trace_frame;
 
 use std::fs;
@@ -24,6 +26,7 @@ use brandmask_core::warp::Warp;
 use brandmask_detect::calibration::ScoreCalibration;
 use brandmask_detect::proposal::{Heatmap, ProposalModel, NATIVE_W};
 use brandmask_detect::{default_extractor_name, library_extractor_by_name, DetectorConfig};
+use brandmask_eval::seg::{evaluate_footage, evaluate_segmentation};
 use brandmask_eval::{evaluate, EvalConfig};
 use brandmask_gpu::{GpuContext, GpuFrameOps, GpuMasker};
 use brandmask_library::build::write_manifest;
@@ -33,6 +36,7 @@ use brandmask_library::raster_ref::RasterOptions;
 use brandmask_library::{build_library, BuildOptions, Library};
 use brandmask_mask::{region_geometry, template_hulls, HullConfig, RegionConfig};
 use brandmask_policy::Profile;
+use brandmask_segment::SegmentConfig;
 use brandmask_synth::background::{Background, FrameDirBackground, ProceduralBackground};
 use brandmask_synth::proc_logo::{alpha_mask, procedural_logo, write_procedural_sources};
 use brandmask_synth::{run_synth, SynthConfig, SynthTemplate};
@@ -109,6 +113,9 @@ enum Cmd {
         /// Number of procedural distractor logos (not in the library).
         #[arg(long, default_value_t = 8)]
         distractors: usize,
+        /// Most distractor logos placed per clip.
+        #[arg(long, default_value_t = 2)]
+        distractors_max: usize,
         /// Skip generated colour variants (mono/inverted/...) as foreground logos.
         #[arg(long)]
         primary_only: bool,
@@ -295,6 +302,70 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Stage-1 segmenter ("this is branding" pixels) over frame dirs: masks, maps, segments.
+    Segment {
+        /// Synth root (clip_*/frames), dir of clip dirs of PNG frames, or one PNG frame dir.
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Probability threshold for the mask.
+        #[arg(long, default_value_t = 0.5)]
+        threshold: f32,
+        /// Mask pixels within this many net pixels (1/4 of 2560x1440 scale) join one segment.
+        #[arg(long, default_value_t = 1)]
+        merge_px: u32,
+        /// Smallest segment (full-frame px).
+        #[arg(long, default_value_t = 64.0)]
+        min_area: f64,
+        /// Also write the net-resolution probability map and mask.
+        #[arg(long)]
+        maps: bool,
+        /// Skip the full-resolution (upsampled) masks.
+        #[arg(long)]
+        no_full: bool,
+        /// Every n-th frame only.
+        #[arg(long, default_value_t = 1)]
+        every: usize,
+        /// First n clips only (0 = all).
+        #[arg(long, default_value_t = 0)]
+        max_clips: usize,
+    },
+    /// Training packs for the stage-1 segmenter (ml/train_segmenter.py): 640x360 PNGs of frames
+    /// and branding coverage, concatenated per set.
+    SegPack {
+        #[arg(long)]
+        out: PathBuf,
+        /// NAME=SYNTHDIR entries (sets with gt_dist).
+        #[arg(long, num_args = 1..)]
+        sets: Vec<String>,
+        /// Also pack the instance map (validation sets).
+        #[arg(long)]
+        inst: bool,
+        #[arg(long, default_value_t = 0)]
+        max_clips: usize,
+        /// Delete the packed clips' image dirs (frames, gt_*) once the pack is verified
+        /// (training sets only).
+        #[arg(long)]
+        prune: bool,
+    },
+    /// Class-agnostic mask metrics (pixel P/R/IoU vs gt_sil, instance coverage recall), or
+    /// false-positive segments on logo-free footage (--footage); writes seg_metrics.md/json.
+    SegEval {
+        /// Synth root with ground truth (not needed with --footage).
+        #[arg(long)]
+        gt: Option<PathBuf>,
+        /// Prediction root: <clip>/masks/NNNNNN.png (+ segments.jsonl).
+        #[arg(long)]
+        pred: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        footage: bool,
+        /// Title of the markdown section.
+        #[arg(long, default_value = "seg-eval")]
+        title: String,
+    },
     /// Evaluate a run against synth ground truth; writes metrics.md/json and previews.
     Eval {
         #[arg(long, default_value = "data/synth")]
@@ -340,7 +411,7 @@ fn background_dirs(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize, width: u32, height: u32, backgrounds: Option<PathBuf>, distractors: usize, primary_only: bool, p_flat: f64, min_px: f64) -> Result<()> {
+fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize, width: u32, height: u32, backgrounds: Option<PathBuf>, distractors: usize, distractors_max: usize, primary_only: bool, p_flat: f64, min_px: f64) -> Result<()> {
     let lib = Library::load(library)?;
     let templates: Vec<SynthTemplate> = lib
         .entries
@@ -358,7 +429,7 @@ fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize,
             SynthTemplate::new(VariantId::new(format!("distractor-{i}"), "x"), img, sil, None)
         })
         .collect();
-    let cfg = SynthConfig { seed, clips, frames, width, height, p_flat, min_px, ..Default::default() };
+    let cfg = SynthConfig { seed, clips, frames, width, height, distractors_max, p_flat, min_px, ..Default::default() };
     let bg_dirs = backgrounds.as_deref().map(background_dirs).transpose()?;
     let bg_for = |clip: usize| -> Result<Box<dyn Background>> {
         match &bg_dirs {
@@ -611,7 +682,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::BuildLibrary { src, out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot } => cmd_build_library(&src, &out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot),
-        Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, distractors, primary_only, p_flat, min_px),
+        Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px),
         Cmd::Run { library, input, raw, yuv_matrix, yuv_range, ffmpeg_rgb, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, serial, set, fps, no_occlusion, masks_only, video, force } => {
             let source = SourceOptions { raw, matrix: yuv_matrix, range: yuv_range, ffmpeg_rgb };
             cmd_run(&library, &input, source, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, serial, &set, fps, no_occlusion, masks_only, video, force)
@@ -636,6 +707,27 @@ fn main() -> Result<()> {
         }
         Cmd::CueMaps { roots, factor, force } => cue_maps::cmd_cue_maps(&roots, factor, force, &mut |m| stamp(m)),
         Cmd::ProposalEval { model, gt, budgets, every, previews } => cmd_proposal_eval(&model, &gt, &budgets, every, previews.as_deref()),
+        Cmd::Segment { input, out, threshold, merge_px, min_area, maps, no_full, every, max_clips } => {
+            let cfg = SegmentConfig { threshold, merge_px, min_area_px: min_area };
+            segment::cmd_segment(&input, &out, cfg, maps, !no_full, every, max_clips, &mut |m| stamp(m))
+        }
+        Cmd::SegPack { out, sets, inst, max_clips, prune } => seg_pack::cmd_seg_pack(&out, &sets, inst, max_clips, prune, &mut |m| stamp(m)),
+        Cmd::SegEval { gt, pred, out, footage, title } => {
+            fs::create_dir_all(&out)?;
+            let md = if footage {
+                let rep = evaluate_footage(&pred)?;
+                fs::write(out.join("seg_metrics.json"), serde_json::to_vec_pretty(&rep)?)?;
+                rep.markdown(&title)
+            } else {
+                let gt = gt.context("--gt is required without --footage")?;
+                let rep = evaluate_segmentation(&gt, &pred)?;
+                fs::write(out.join("seg_metrics.json"), serde_json::to_vec_pretty(&rep)?)?;
+                rep.markdown(&title)
+            };
+            fs::write(out.join("seg_metrics.md"), &md)?;
+            println!("{md}");
+            Ok(())
+        }
         Cmd::Eval { gt, pred, out, previews } => {
             let rep = evaluate(&gt, &pred, &out, &EvalConfig { previews, ..Default::default() })?;
             println!("{}", rep.markdown());
