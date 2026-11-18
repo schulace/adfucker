@@ -10,6 +10,12 @@
 //! - [`head`]: prototype logits, per-level probabilities, reject decisions.
 //! - [`levels`]: classification levels and brand groupings.
 //! - [`classifier`]: all of the above for boxes on a frame.
+//! - [`eval`]: accuracy parity with the Python evaluation on real test crops.
+//!
+//! Speed notes (RTX 3080 Ti, DX12): Burn's conv2d is its direct kernel on WGSL (its GEMM
+//! convolutions need tensor-core instructions), so the student runs its convolutions as
+//! im2col + matmul ([`ConvMode::Im2col`]); Burn's op fusion (always on)
+//! cuts the per-op overhead that dominates small batches.
 
 pub mod burn_gpu;
 pub mod classifier;
@@ -27,4 +33,4 @@ pub use crops::{crop_square, CropSquare, GpuCropper};
 pub use head::{Decision, Head, Label, LevelHead, Scores};
 pub use levels::{BrandGroups, Grouping, Labels, Level};
 pub use model::{CropBatch, EmbedModel, Embeddings};
-pub use student::StudentNet;
+pub use student::{ConvMode, StudentNet};

@@ -906,8 +906,15 @@ fn main() -> Result<()> {
                 merge_gap_frac: merge_gap,
                 max_classify_per_frame: max_classify,
             };
-            for (inp, o) in resolve_inputs(&input, &out)? {
-                two_stage::run_two_stage(&inp, &o, &profile, &opts, &mut |m| stamp(m))?;
+            let inputs = resolve_inputs(&input, &out)?;
+            let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();
+            if pending.is_empty() {
+                stamp("run2: every input already done");
+                return Ok(());
+            }
+            let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
+            for (inp, o) in pending {
+                two_stage::run_two_stage(&models, inp, o, &profile, &opts, &mut |m| stamp(m))?;
             }
             Ok(())
         }

@@ -180,22 +180,30 @@ fn decide(profile: &Profile, verdict: Option<&(Decision, f32)>, time_s: f64) -> 
     }
 }
 
-pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStageOptions, log: &mut dyn FnMut(&str)) -> Result<()> {
-    if out.join("DONE").exists() && !opts.force {
-        log(&format!("{} already done, skipping", out.display()));
-        return Ok(());
-    }
-    fs::create_dir_all(out.join("masks"))?;
-    let t_clip = Instant::now();
-    let ctx = Arc::new(GpuContext::new()?);
-    let ops = GpuFrameOps::new(ctx.clone());
-    let segmenter = Segmenter::new(ctx.clone(), opts.segment.clone())?;
-    let gpu = BurnGpu::new(ctx.clone())?;
-    let mut cls = Classifier::load(&gpu, &opts.classify.model)?;
-    cls.set_level(&opts.classify.level_config(opts.classify.level))?;
-    let masker = GpuMasker::new(ctx.clone(), FEATHER_PX);
-    // Warm-up: compile / autotune the networks for every batch size before the clock runs.
-    {
+/// GPU context and networks for `run2`, loaded and warmed up once per process and shared by
+/// every input: Burn keeps each registered device's runtime for the life of the process, so a
+/// context per input leaked a few hundred MB per clip (killed by the OOM killer on eval2_fg).
+pub struct TwoStageModels {
+    ops: GpuFrameOps,
+    segmenter: Segmenter,
+    _gpu: BurnGpu,
+    cls: Classifier,
+    masker: GpuMasker,
+    /// Wall-clock time of loading and warming up, in ms.
+    pub load_ms: f64,
+}
+
+impl TwoStageModels {
+    pub fn load(opts: &TwoStageOptions, log: &mut dyn FnMut(&str)) -> Result<TwoStageModels> {
+        let t_load = Instant::now();
+        let ctx = Arc::new(GpuContext::new()?);
+        let ops = GpuFrameOps::new(ctx.clone());
+        let segmenter = Segmenter::new(ctx.clone(), opts.segment.clone())?;
+        let gpu = BurnGpu::new(ctx.clone())?;
+        let mut cls = Classifier::load(&gpu, &opts.classify.model)?;
+        cls.set_level(&opts.classify.level_config(opts.classify.level))?;
+        let masker = GpuMasker::new(ctx.clone(), FEATHER_PX);
+        // Warm-up: compile / autotune the networks for every batch size before any clock runs.
         let t_warm = Instant::now();
         let probe = ops.upload_rgb(&RgbImage::new(256, 256));
         let b = BBox { x0: 64.0, y0: 64.0, x1: 160.0, y1: 160.0 };
@@ -204,7 +212,18 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
         }
         segmenter.segment(&probe)?;
         log(&format!("warm-up {:.0} ms", t_warm.elapsed().as_secs_f64() * 1000.0));
+        Ok(TwoStageModels { ops, segmenter, _gpu: gpu, cls, masker, load_ms: t_load.elapsed().as_secs_f64() * 1000.0 })
     }
+}
+
+pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile: &Profile, opts: &TwoStageOptions, log: &mut dyn FnMut(&str)) -> Result<()> {
+    if out.join("DONE").exists() && !opts.force {
+        log(&format!("{} already done, skipping", out.display()));
+        return Ok(());
+    }
+    fs::create_dir_all(out.join("masks"))?;
+    let t_clip = Instant::now();
+    let TwoStageModels { ops, segmenter, cls, masker, .. } = models;
     let mut src = open_source(input, opts.fps, &opts.source)?;
     let info = src.info();
     let (w, h) = (info.width, info.height);
@@ -354,11 +373,11 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
     let n = idx.max(1) as f64;
     fs::write(
         out.join("timing.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({ "frames": idx, "keyframes": 0, "frame_size": [w, h], "mode": "two-stage", "total_ms": total, "total_includes": "model load, decode, upload, segment, classify, mask, write (wall clock)", "per_frame_ms": per_frame_ms, "classified_crops": classified, "stages": stages }))?,
+        serde_json::to_vec_pretty(&serde_json::json!({ "frames": idx, "keyframes": 0, "frame_size": [w, h], "mode": "two-stage", "total_ms": total + models.load_ms, "load_ms": models.load_ms, "total_includes": "model load + warm-up (once per process, shared by its inputs), decode, upload, segment, classify, mask, write (wall clock)", "per_frame_ms": per_frame_ms, "classified_crops": classified, "stages": stages }))?,
     )?;
     fs::write(out.join("DONE"), b"")?;
     let loop_ms: f64 = per_frame_ms.iter().sum();
-    log(&format!("{}: {} frames at {}x{}, {:.1} ms/frame in the frame loop ({:.1} ms/frame incl. model load), {} crops classified", out.display(), idx, w, h, loop_ms / n, total / n, classified));
+    log(&format!("{}: {} frames at {}x{}, {:.1} ms/frame in the frame loop ({:.1} ms/frame incl. model load), {} crops classified", out.display(), idx, w, h, loop_ms / n, (total + models.load_ms) / n, classified));
     log(&format!("  stage busy time per frame: {}", format_breakdown(&stages, n)));
     Ok(())
 }

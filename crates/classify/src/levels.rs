@@ -305,12 +305,12 @@ mod tests {
     /// ml/brand_spend.py from the same brands.csv).
     #[test]
     fn companies_match_brand_spend_tsv() {
-        let csv_path = root().join(DEFAULT_BRANDS_CSV);
-        if !csv_path.exists() {
-            eprintln!("skipping: {} missing (gitignored data; symlink it)", csv_path.display());
+        let (csv_path, tsv_path) = (root().join(DEFAULT_BRANDS_CSV), root().join("ml/brand_spend.tsv"));
+        if !csv_path.exists() || !tsv_path.exists() {
+            eprintln!("skipping: {} or {} missing", csv_path.display(), tsv_path.display());
             return;
         }
-        let tsv = fs::read_to_string(root().join("ml/brand_spend.tsv")).unwrap();
+        let tsv = fs::read_to_string(&tsv_path).unwrap();
         let want: Vec<(String, String)> = tsv.lines().skip(1).map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
             (f[0].to_string(), f[1].to_string())

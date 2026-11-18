@@ -14,9 +14,13 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
-# Burn is pinned exactly: its API moves fast; everything Burn- or CubeCL-specific lives in
-# src/burn_gpu.rs and src/student.rs behind our own types.
-burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence"] }
+# Burn is pinned exactly: its API moves fast. Burn's runtime and CubeCL types appear only in
+# src/burn_gpu.rs; student.rs / head.rs use Burn's tensor ops behind our own types (model.rs).
+# autotune: Burn times its candidate matmul kernels per shape and keeps the fastest.
+# fusion: elementwise ops fused into kernels (32 crops embed in 6.3 ms instead of 8.7 ms on an
+# RTX 3080 Ti, DX12). Always on: Cargo unifies Burn's features across the workspace, and the
+# segmenter (crates/segment) shares the same Burn backend type.
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence", "fusion"] }
 cubecl-wgpu = "=0.11.4"
 safetensors = "0.8"
 csv = "1"
