@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
-use image::{GrayImage, Luma};
+use image::{GrayImage, Luma, RgbImage};
 
 use brandmask_classify::{BurnGpu, Classifier, Decision, Label};
 use brandmask_core::geom::{convex_hull, pt, BBox};
@@ -23,7 +23,7 @@ use brandmask_core::timing::{format_breakdown, StageTimer};
 use brandmask_core::frame::Frame;
 use brandmask_core::video::{frame_name, open_source, FfmpegSink, PngDirSink, SourceOptions, VideoSink};
 use brandmask_core::warp::{Geometry, Homography, Similarity};
-use brandmask_gpu::{GpuContext, GpuFill, GpuFrameOps, GpuMasker, MaskJob, MaskPoly};
+use brandmask_gpu::{GpuContext, GpuFill, GpuFrameOps, GpuMasker, GpuRgb, MaskJob, MaskPoly};
 use brandmask_policy::log::{DetectionLog, DetectionRecord};
 use brandmask_policy::{Action, Profile, Subject};
 use brandmask_segment::{Segment, SegmentConfig, Segmenter};
@@ -50,6 +50,24 @@ pub struct TwoStageOptions {
 
 /// Classifications kept per track; the track's label is the majority of these.
 const HISTORY: usize = 3;
+/// Classifier batch sizes: each call is padded up to one of these (repeating the last box),
+/// so Burn compiles and autotunes its kernels once per size (warmed up at load) instead of
+/// once per new crop count. Larger requests are split.
+const BATCHES: [usize; 4] = [1, 4, 16, 64];
+
+/// Classifies `boxes` in fixed-size batches (see [`BATCHES`]).
+fn classify_padded(cls: &Classifier, rgb: &GpuRgb, boxes: &[BBox]) -> Result<Vec<Decision>> {
+    let mut out = Vec::with_capacity(boxes.len());
+    for chunk in boxes.chunks(BATCHES[BATCHES.len() - 1]) {
+        let size = *BATCHES.iter().find(|&&b| b >= chunk.len()).unwrap_or(&BATCHES[BATCHES.len() - 1]);
+        let mut padded = chunk.to_vec();
+        padded.resize(size, chunk[chunk.len() - 1]);
+        let mut d = cls.classify(rgb, &padded)?;
+        d.truncate(chunk.len());
+        out.extend(d);
+    }
+    Ok(out)
+}
 const FEATHER_PX: f32 = 2.0;
 
 struct Track {
@@ -169,6 +187,17 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
     let mut cls = Classifier::load(&gpu, &opts.classify.model)?;
     cls.set_level(&opts.classify.level_config(opts.classify.level))?;
     let masker = GpuMasker::new(ctx.clone(), FEATHER_PX);
+    // Warm-up: compile / autotune the networks for every batch size before the clock runs.
+    {
+        let t_warm = Instant::now();
+        let probe = ops.upload_rgb(&RgbImage::new(256, 256));
+        let b = BBox { x0: 64.0, y0: 64.0, x1: 160.0, y1: 160.0 };
+        for &n in &BATCHES {
+            cls.classify(&probe, &vec![b; n])?;
+        }
+        segmenter.segment(&probe)?;
+        log(&format!("warm-up {:.0} ms", t_warm.elapsed().as_secs_f64() * 1000.0));
+    }
     let mut src = open_source(input, opts.fps, &opts.source)?;
     let info = src.info();
     let (w, h) = (info.width, info.height);
@@ -242,7 +271,7 @@ pub fn run_two_stage(input: &Path, out: &Path, profile: &Profile, opts: &TwoStag
                 let b = seg.segments[si].bbox;
                 BBox { x0: b[0] as f64, y0: b[1] as f64, x1: b[2] as f64, y1: b[3] as f64 }
             }).collect();
-            let decisions = timer.time("classify", || cls.classify(&rgb, &boxes))?;
+            let decisions = timer.time("classify", || classify_padded(&cls, &rgb, &boxes))?;
             classified += decisions.len();
             for (&si, d) in due.iter().zip(decisions) {
                 let t = &mut tracks[seg_track[si].unwrap()];
