@@ -221,8 +221,16 @@ Per frame: segment 6.1, mask.gpu 5.9, classify 3.1, write 1.3, decode 0.6.
 What still limits accuracy: stage 1 never fires on some text logos (Booking.com, Vrbo:
 0% pixels in both segmenters), small logos (< 40 px) leak 45-60% end to end, and s1_c's
 false positives on footage (4.35 segments/frame, confident, threshold-insensitive) cost
-~30% of masks off logos on eval2_fg. Next lever: stage-1 training data with more small and
-text-only logos, and hard negatives mined from s1_c's footage false positives.
+~30% of masks off logos on eval2_fg.
+
+Next levers (each needs a call from you, so not started):
+- Small logos are a resolution limit: stage 1 runs at 640x384, so a 12-20 px logo is 3-5 net
+  pixels (synth's smallest logo is 20 px). Options: a 2x input (segment cost ~6 -> ~20 ms) or
+  tiled stage 1 only where stage 1 already fires weakly.
+- False positives: stage 1 has seen 28 background videos (data/footage, Wikimedia Commons,
+  mostly nature). More varied logo-free footage (streets, sport, studio; same licence rules)
+  for synth backgrounds and hard negatives is the most direct fix; it needs a new download
+  round (scripts/fetch_test_footage.sh).
 
 ## Other changes tonight
 - master: storage fixes (frames pruned after crop extraction, packs are the single copy),
