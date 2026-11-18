@@ -28,11 +28,18 @@ pub struct GpuContext {
 
 /// Features requested on the shared device: everything the adapter offers except
 /// MAPPABLE_PRIMARY_BUFFERS (slow on discrete GPUs), as Burn's own device setup does.
-/// BRANDMASK_NO_SUBGROUPS=1 also leaves out the subgroup features, so Burn/CubeCL pick kernels
-/// that don't use subgroup (plane) operations.
+/// On DX12 the subgroup features are left out too, so Burn/CubeCL pick kernels without subgroup
+/// (plane) operations: with DXC (shader model 6, which exposes subgroups) those kernels gave
+/// wrong stage-2 embeddings on an RTX 3080 Ti while the subgroup-free ones match PyTorch.
+/// BRANDMASK_SUBGROUPS=1 keeps them on DX12; BRANDMASK_SUBGROUPS=0 drops them on every backend.
 fn device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     let mut drop = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | wgpu::Features::all_experimental_mask();
-    if env::var("BRANDMASK_NO_SUBGROUPS").is_ok_and(|v| v == "1") {
+    let subgroups = match env::var("BRANDMASK_SUBGROUPS").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => adapter.get_info().backend != wgpu::Backend::Dx12,
+    };
+    if !subgroups {
         drop |= wgpu::Features::SUBGROUP | wgpu::Features::SUBGROUP_BARRIER | wgpu::Features::SUBGROUP_VERTEX;
     }
     adapter.features().difference(drop)

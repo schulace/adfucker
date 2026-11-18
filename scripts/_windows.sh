@@ -48,14 +48,14 @@ win_wait_msvc() {
 # win_cargo ARGS...: cargo.exe in WIN_DEST on DX12; set WGPU_ADAPTER_NAME to pick the GPU.
 win_cargo() {
     # cwd under /mnt/c is translated to the matching Windows directory for the .exe
-    (cd "$WIN_DEST" && CARGO_TERM_COLOR=never WGPU_BACKEND=dx12 WGPU_DX12_COMPILER="${WGPU_DX12_COMPILER:-fxc}" WSLENV="${WSLENV:+$WSLENV:}CARGO_TERM_COLOR:WGPU_BACKEND:WGPU_ADAPTER_NAME:WGPU_DX12_COMPILER:BRANDMASK_NO_SUBGROUPS" "$CARGO_EXE" "$@")
+    (cd "$WIN_DEST" && CARGO_TERM_COLOR=never WGPU_BACKEND=dx12 WGPU_DX12_COMPILER="${WGPU_DX12_COMPILER:-dxc}" WSLENV="${WSLENV:+$WSLENV:}CARGO_TERM_COLOR:WGPU_BACKEND:WGPU_ADAPTER_NAME:WGPU_DX12_COMPILER:BRANDMASK_SUBGROUPS" "$CARGO_EXE" "$@")
 }
 
 # win_dxc [PROFILE]: put the Windows SDK's DXC (dxcompiler.dll + dxil.dll) next to the Windows
-# binaries of PROFILE (default release; deps/ too, for tests and benches), for runs with
-# WGPU_DX12_COMPILER=dxc. win_cargo defaults to FXC: with DXC (SDK 1.9.2602) Burn's warm-up
-# drops from ~155 s to ~35 s, but the stage-2 reference tests fail (wrong results) and the
-# segmenter's output changes. No-op when no SDK DXC is installed.
+# binaries of PROFILE (default release; deps/ too, for tests and benches). win_cargo selects DXC
+# (WGPU_DX12_COMPILER, default dxc; fxc to compare): Burn's warm-up drops from ~155 s with FXC to
+# ~35 s. (DXC exposes subgroups, whose CubeCL kernels were wrong on DX12; GpuContext leaves the
+# subgroup features out there.) No-op when no SDK DXC is installed.
 win_dxc() {
     local profile=${1:-release} sdk dir d
     sdk=$(ls -d "/mnt/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64 2>/dev/null | sort -V | tail -n 1)
