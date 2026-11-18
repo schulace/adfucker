@@ -27,4 +27,4 @@ pub use crops::{crop_square, CropSquare, GpuCropper};
 pub use head::{Decision, Head, Label, LevelHead, Scores};
 pub use levels::{BrandGroups, Grouping, Labels, Level};
 pub use model::{CropBatch, EmbedModel, Embeddings};
-pub use student::StudentNet;
+pub use student::{ConvMode, StudentNet};

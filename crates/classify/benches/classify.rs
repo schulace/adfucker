@@ -14,9 +14,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use burn::tensor::module::conv2d;
+use burn::tensor::ops::ConvOptions;
+use burn::tensor::{activation, Tensor};
 use image::{Rgb, RgbImage};
 
-use brandmask_classify::{BurnGpu, Classifier, Level, LevelConfig, DEFAULT_MODEL_DIR};
+use brandmask_classify::{BurnGpu, Classifier, ConvMode, EmbedModel, Level, LevelConfig, StudentNet, DEFAULT_MODEL_DIR};
 use brandmask_core::geom::BBox;
 use brandmask_gpu::{wgpu, GpuContext, GpuFrameOps, GpuRgb};
 
@@ -47,6 +50,8 @@ fn sync(ctx: &GpuContext) {
 struct Setup {
     ctx: Arc<GpuContext>,
     cls: Classifier,
+    /// The same network with Burn's direct conv2d (for comparison).
+    direct: StudentNet,
     frame: GpuRgb,
 }
 
@@ -60,13 +65,15 @@ fn setup() -> Option<Setup> {
     eprintln!("gpu: {}", ctx.describe());
     let gpu = BurnGpu::new(ctx.clone()).expect("Burn on our device");
     let cls = Classifier::load(&gpu, &dir).expect("stage-2 model");
+    let mut direct = StudentNet::load(&gpu, &dir).expect("stage-2 model");
+    direct.set_conv_mode(ConvMode::Direct);
     let img = RgbImage::from_fn(2560, 1440, |x, y| {
         let h = x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503);
         Rgb([(h >> 7) as u8, (x / 10) as u8, (y / 6) as u8])
     });
     let frame = GpuFrameOps::new(ctx.clone()).upload_rgb(&img);
     sync(&ctx);
-    Some(Setup { ctx, cls, frame })
+    Some(Setup { ctx, cls, direct, frame })
 }
 
 fn bench_stage2(c: &mut Criterion) {
@@ -94,6 +101,10 @@ fn bench_stage2(c: &mut Criterion) {
         g.bench_with_input(BenchmarkId::new("embed", n), &crops, |bch, crops| {
             bch.iter(|| s.cls.embed(crops).to_vec().unwrap())
         });
+        for _ in 0..3 {
+            black_box(s.direct.embed(&crops).to_vec().unwrap());
+        }
+        g.bench_with_input(BenchmarkId::new("embed_direct_conv", n), &crops, |bch, crops| bch.iter(|| s.direct.embed(crops).to_vec().unwrap()));
         let e = s.cls.embed(&crops);
         g.bench_with_input(BenchmarkId::new("head", n), &e, |bch, e| bch.iter(|| s.cls.decisions(&s.cls.scores(e).unwrap())));
         g.bench_with_input(BenchmarkId::new("all_brand", n), &b, |bch, b| bch.iter(|| s.cls.classify(&s.frame, b).unwrap()));
@@ -110,9 +121,47 @@ fn bench_stage2(c: &mut Criterion) {
     g.finish();
 }
 
+/// Where the embedding time goes: single Burn ops and op chains on the shared device, each
+/// iteration ending with a one-value readback.
+fn bench_burn_ops(c: &mut Criterion) {
+    let ctx = Arc::new(GpuContext::new().expect("GPU adapter"));
+    let gpu = BurnGpu::new(ctx).expect("Burn on our device");
+    let mut g = c.benchmark_group("burn_ops");
+    let read = |t: Tensor<4>| t.sum().into_scalar::<f32>();
+    let x = gpu.tensor(vec![0.5f32; 32 * 48 * 48], [1, 32, 48, 48]);
+    g.bench_function("readback_only", |b| b.iter(|| read(x.clone())));
+    g.bench_function("relu_x1", |b| b.iter(|| read(activation::relu(x.clone()))));
+    g.bench_function("relu_x40", |b| {
+        b.iter(|| {
+            let mut y = x.clone();
+            for _ in 0..40 {
+                y = activation::relu(y);
+            }
+            read(y)
+        })
+    });
+    for n in [1usize, 32] {
+        let xin = gpu.tensor(vec![0.5f32; n * 48 * 24 * 24], [n, 48, 24, 24]);
+        let w = gpu.tensor(vec![0.01f32; 48 * 48 * 9], [48, 48, 3, 3]);
+        let bias = gpu.tensor(vec![0.0f32; 48], [48]);
+        let opts = ConvOptions::new([1, 1], [1, 1], [1, 1], 1);
+        g.bench_with_input(BenchmarkId::new("conv48_24px_x1", n), &n, |b, _| b.iter(|| read(conv2d(xin.clone(), w.clone(), Some(bias.clone()), opts.clone()))));
+        g.bench_with_input(BenchmarkId::new("conv48_24px_x10", n), &n, |b, _| {
+            b.iter(|| {
+                let mut y = xin.clone();
+                for _ in 0..10 {
+                    y = conv2d(y, w.clone(), Some(bias.clone()), opts.clone());
+                }
+                read(y)
+            })
+        });
+    }
+    g.finish();
+}
+
 fn config() -> Criterion {
     Criterion::default().warm_up_time(Duration::from_millis(500)).measurement_time(Duration::from_secs(2)).without_plots()
 }
 
-criterion_group! { name = benches; config = config(); targets = bench_stage2 }
+criterion_group! { name = benches; config = config(); targets = bench_stage2, bench_burn_ops }
 criterion_main!(benches);

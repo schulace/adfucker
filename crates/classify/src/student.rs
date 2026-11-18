@@ -14,8 +14,8 @@ use std::path::Path;
 
 use anyhow::{bail, ensure, Context, Result};
 use burn::tensor::module::conv2d;
-use burn::tensor::ops::ConvOptions;
-use burn::tensor::{activation, Tensor};
+use burn::tensor::ops::{ConvOptions, PadMode};
+use burn::tensor::{activation, s, Tensor};
 use serde::Deserialize;
 
 use crate::burn_gpu::BurnGpu;
@@ -92,8 +92,41 @@ struct ArchFile {
     output: String,
 }
 
+/// How convolutions run. Burn's conv2d has only its direct kernel on WGSL backends (its GEMM
+/// kernels need tensor-core instructions WGSL lacks); `Im2col` gathers the k x k taps
+/// with strided slices and runs one batched matmul per layer instead (groups = 1 only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvMode {
+    Direct,
+    Im2col,
+}
+
+/// `k` x `k` convolution (zero padding `pad`, `stride`) as im2col + matmul: the taps of
+/// each output pixel stacked to [n, cin k k, ho wo] (channel-major, then ky, kx: the weight
+/// layout), times w2 [1, cout, cin k k], plus b2 [1, cout, 1].
+fn conv_im2col(x: Tensor<4>, w2: &Tensor<3>, b2: &Tensor<3>, k: usize, stride: usize, pad: usize) -> Tensor<4> {
+    let [n, c, h, w] = x.dims();
+    let (ho, wo) = ((h + 2 * pad - k) / stride + 1, (w + 2 * pad - k) / stride + 1);
+    let xp = if pad > 0 { x.pad((pad, pad, pad, pad), PadMode::Constant(0.0)) } else { x };
+    let cols = if k == 1 {
+        xp.slice(s![.., .., 0..(ho - 1) * stride + 1; stride, 0..(wo - 1) * stride + 1; stride]).reshape([n, c, ho * wo])
+    } else {
+        let mut taps = Vec::with_capacity(k * k);
+        for ky in 0..k {
+            for kx in 0..k {
+                taps.push(xp.clone().slice(s![.., .., ky..ky + (ho - 1) * stride + 1; stride, kx..kx + (wo - 1) * stride + 1; stride]));
+            }
+        }
+        Tensor::<4>::stack::<5>(taps, 2).reshape([n, c * k * k, ho * wo])
+    };
+    let cout = w2.dims()[1];
+    (w2.clone().matmul(cols) + b2.clone()).reshape([n, cout, ho, wo])
+}
+
 enum Op {
-    Conv { w: Tensor<4>, b: Tensor<1>, opts: ConvOptions<2>, relu: bool },
+    /// Weights twice: [cout, cin/groups, k, k] for Burn's conv2d, and [1, cout, cin k k]
+    /// (bias [1, cout, 1]) for the im2col form.
+    Conv { w: Tensor<4>, b: Tensor<1>, w2: Tensor<3>, b2: Tensor<3>, k: usize, stride: usize, pad: usize, opts: ConvOptions<2>, relu: bool },
     Add { relu: bool },
     GlobalAvgPool,
     /// `x @ wt + b`, wt [cin, cout], b [1, cout].
@@ -127,6 +160,7 @@ pub struct StudentNet {
     output: usize,
     /// For each slot, the index of the last layer reading it (values are dropped after).
     last_use: Vec<usize>,
+    conv_mode: ConvMode,
 }
 
 /// Conv weight [cout, cin/groups, k, k] and BatchNorm folded: w * g / sqrt(v + eps),
@@ -168,8 +202,13 @@ impl StudentNet {
                     ensure!([&gamma, &beta, &mean, &var].iter().all(|v| v.len() == *cout), "{bn}: BatchNorm size is not {cout}");
                     let (wf, bf) = fold_bn(&w.data, &gamma, &beta, &mean, &var, spec.bn_eps);
                     let op = Op::Conv {
+                        w2: gpu.tensor(wf.clone(), [1, *cout, cin / groups * k * k]),
+                        b2: gpu.tensor(bf.clone(), [1, *cout, 1]),
                         w: gpu.tensor(wf, [*cout, cin / groups, *k, *k]),
                         b: gpu.tensor(bf, [*cout]),
+                        k: *k,
+                        stride: *stride,
+                        pad: *pad,
                         opts: ConvOptions::new([*stride, *stride], [*pad, *pad], [1, 1], *groups),
                         relu: *relu,
                     };
@@ -215,7 +254,14 @@ impl StudentNet {
             n_slots: slots.len(),
             output,
             last_use,
+            conv_mode: ConvMode::Im2col,
         })
+    }
+
+    /// Chooses how convolutions run (default [`ConvMode::Im2col`]; the same results up to
+    /// float rounding).
+    pub fn set_conv_mode(&mut self, mode: ConvMode) {
+        self.conv_mode = mode;
     }
 
     fn run(&self, x: Tensor<4>) -> Tensor<2> {
@@ -229,8 +275,11 @@ impl StudentNet {
                 }
             }
             let out = match (&l.op, args.remove(0)) {
-                (Op::Conv { w, b, opts, relu }, Value::Map(x)) => {
-                    let y = conv2d(x, w.clone(), Some(b.clone()), opts.clone());
+                (Op::Conv { w, b, w2, b2, k, stride, pad, opts, relu }, Value::Map(x)) => {
+                    let y = match self.conv_mode {
+                        ConvMode::Im2col if opts.groups == 1 => conv_im2col(x, w2, b2, *k, *stride, *pad),
+                        _ => conv2d(x, w.clone(), Some(b.clone()), opts.clone()),
+                    };
                     Value::Map(if *relu { activation::relu(y) } else { y })
                 }
                 (Op::Add { relu }, Value::Map(a)) => {
