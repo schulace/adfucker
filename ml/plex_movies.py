@@ -66,7 +66,8 @@ def is_hdr(server, rating_key, tok):
 
 
 def cropdetect(url, duration_s, width, height):
-    """Largest picture area cropdetect reports at 25 / 50 / 75 % (None: no bars)."""
+    """Largest picture area cropdetect reports at 25 / 50 / 75 % (None: no bars); raises when
+    nothing decodes (the movie is skipped)."""
     best = None
     for f in (0.25, 0.5, 0.75):
         cmd = ["ffmpeg", "-v", "info", "-nostdin", "-rw_timeout", "60000000", "-ss", f"{duration_s * f:.1f}", "-i", url,
@@ -79,7 +80,8 @@ def cropdetect(url, duration_s, width, height):
         if best is None or w * h > best[0] * best[1]:
             best = (w, h, x, y)
     if best is None:
-        return None
+        # Not one frame decoded at any of the three points (missing file, 404, broken stream).
+        raise RuntimeError("unreadable")
     w, h, x, y = best
     # Near-full frame (or a dark scene that cropdetect over-crops): no crop.
     if (w >= width - 8 and h >= height - 8) or w < width * 0.6 or h < height * 0.4:
