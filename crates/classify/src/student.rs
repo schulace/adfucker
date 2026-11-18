@@ -94,7 +94,8 @@ struct ArchFile {
 
 /// How convolutions run. Burn's conv2d has only its direct kernel on WGSL backends (its GEMM
 /// kernels need tensor-core instructions WGSL lacks); `Im2col` gathers the k x k taps
-/// with strided slices and runs one batched matmul per layer instead (groups = 1 only).
+/// (strided window views, one copy) and runs one batched matmul per layer instead
+/// (groups = 1 only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConvMode {
     Direct,
@@ -102,7 +103,7 @@ pub enum ConvMode {
 }
 
 /// `k` x `k` convolution (zero padding `pad`, `stride`) as im2col + matmul: the taps of
-/// each output pixel stacked to [n, cin k k, ho wo] (channel-major, then ky, kx: the weight
+/// each output pixel as [n, cin k k, ho wo] (channel-major, then ky, kx: the weight
 /// layout), times w2 [1, cout, cin k k], plus b2 [1, cout, 1].
 fn conv_im2col(x: Tensor<4>, w2: &Tensor<3>, b2: &Tensor<3>, k: usize, stride: usize, pad: usize) -> Tensor<4> {
     let [n, c, h, w] = x.dims();
@@ -111,13 +112,9 @@ fn conv_im2col(x: Tensor<4>, w2: &Tensor<3>, b2: &Tensor<3>, k: usize, stride: u
     let cols = if k == 1 {
         xp.slice(s![.., .., 0..(ho - 1) * stride + 1; stride, 0..(wo - 1) * stride + 1; stride]).reshape([n, c, ho * wo])
     } else {
-        let mut taps = Vec::with_capacity(k * k);
-        for ky in 0..k {
-            for kx in 0..k {
-                taps.push(xp.clone().slice(s![.., .., ky..ky + (ho - 1) * stride + 1; stride, kx..kx + (wo - 1) * stride + 1; stride]));
-            }
-        }
-        Tensor::<4>::stack::<5>(taps, 2).reshape([n, c * k * k, ho * wo])
+        // [n, c, ho, wo, k, k] window views -> [n, c, k, k, ho, wo] -> one gathering copy.
+        let win: Tensor<6> = xp.unfold::<5, _>(2, k, stride).unfold(3, k, stride);
+        win.permute([0, 1, 4, 5, 2, 3]).reshape([n, c * k * k, ho * wo])
     };
     let cout = w2.dims()[1];
     (w2.clone().matmul(cols) + b2.clone()).reshape([n, cout, ho, wo])
