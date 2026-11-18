@@ -18,7 +18,7 @@ use crate::student::StudentNet;
 /// (student_arch.json, student.safetensors, head.json, head.safetensors): the closed-loop
 /// student cl_plain_emb4 (trained on stage-1 segment crops too). data/models/stage2 holds the
 /// previous one (r2t_plain_emb4).
-pub const DEFAULT_MODEL_DIR: &str = "data/models/stage2_cl";
+pub const DEFAULT_MODEL_DIR: &str = "data/models/stage2_c4";
 
 /// Where the level's tables come from and the reject threshold.
 #[derive(Clone, Debug)]

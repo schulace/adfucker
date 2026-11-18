@@ -442,6 +442,9 @@ enum Cmd {
         /// Stage-1 probability threshold.
         #[arg(long, default_value_t = 0.5)]
         seg_threshold: f32,
+        /// Stage-1 mask pixels within this many net pixels (1/4 scale) join one segment.
+        #[arg(long, default_value_t = 1)]
+        seg_merge_px: u32,
         /// Re-classify a track after this many frames.
         #[arg(long, default_value_t = 15)]
         reclassify_every: usize,
@@ -890,7 +893,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, reclassify_every, merge_gap, max_classify, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -901,7 +904,7 @@ fn main() -> Result<()> {
                 write_frames: !masks_only,
                 video_out: video,
                 force,
-                segment: brandmask_segment::SegmentConfig { threshold: seg_threshold, ..Default::default() },
+                segment: brandmask_segment::SegmentConfig { threshold: seg_threshold, merge_px: seg_merge_px, ..Default::default() },
                 classify: cls.options(),
                 reclassify_every,
                 match_iou: 0.3,

@@ -141,6 +141,89 @@ What still limits accuracy (next round):
   stage 2 cannot reject. A stage-1 retrain with the r3s hard negatives, or a stricter stage-1
   threshold, is the next lever.
 
+## Stage 1 trained longer: s1_c (branch `stage1-longer`)
+
+s1_a stopped at 30 epochs while still improving; s1_c is the same net and data for 90 epochs
+(2 h 22 min, best at epoch 86). Validation: IoU 0.67 -> 0.79, precision 0.76 -> 0.84, recall
+0.86 -> 0.92, instances found >=50% 0.455 -> 0.50 (<40 px 0.20 -> 0.24, >=200 px 0.88 -> 0.96).
+
+Stage 1 alone (instances found >= 50% of pixels):
+
+| | eval2_fg s1_a | eval2_fg s1_c | demo_long s1_a | demo_long s1_c |
+|---|---|---|---|---|
+| all | 63.0% | 71.6% | 61.1% | 66.5% |
+| < 40 px | 35.9% | 51.9% | 2.4% | 34.6% |
+| flat >= 80 px | 93.2% | 97.4% | 53.0% | 45.5% (>=90%: 22 -> 30%) |
+| cylinder | 72.2% | - | 64.2% | 93.3% |
+
+Footage (logo-free) false segments: 3.72 -> 4.35 per frame, pixels masked 1.1 -> 2.8%. A
+stricter threshold hardly helps (0.6: 4.18/frame, 0.7: 4.09, losing ~1 point of instance
+recall): s1_c's false positives are confident; the threshold stays 0.5.
+Merge distance (2/3/5 px) changes nothing in pixel coverage: the demo_long misses are pixels
+the net does not fire on (Booking.com 12 px and Vrbo 74 px: 0% in both; the white Cadillac,
+a blown-out crest on sky that looks like a synthesis artefact: 38 -> 23%).
+
+End to end with the s1_a-trained stage2_cl (t 0.3, m 0.5):
+
+| run2 | demo_long s1_a | demo_long s1_c | eval2_fg s1_a | eval2_fg s1_c |
+|---|---|---|---|---|
+| logo pixels leaked | 22.8% | **19.9%** | 11.0% | **9.2%** |
+| recall | 50.4% | 49.7% | 41.6% | **45.3%** |
+| small < 40 px recall | 0% | 0% | 19.9% | **33.6%** |
+| flat >= 80 px recall / leak | 34.9 / 31.9% | 23.7 / 41.9% | 61.5 / 7.8% | 59.0 / **5.4%** |
+| cylinder >= 80 px leak | 28.2% | **0.6%** | 23.4% | 39.5% |
+| masks off any logo | 251 | 305 | 382 | 372 |
+| whole logos right / wrong / unknown | 450 / 8 / 21 | 443 / 74 / 26 | 180 / 49 / 50 | 196 / 66 / 30 |
+
+Less leakage on both sets; adopted (commit adbb51e; s1_a kept in data/models/seg_s1_a).
+The regressions (more wrong-brand labels, Ram/Pfizer/AB InBev rejected by stage 2 although
+stage 1 finds them) point at stage 2 having been trained on s1_a's segments: closed-loop
+round c4 (same 2,000 clips, seed 9501, crops of s1_c's segments, pack r4s, student
+c4_plain_emb4) is the follow-up.
+
+## Closed-loop round c4: stage 2 retrained on s1_c's segments (new default)
+
+Same recipe as stage2_cl (2,000 clips seed 9501 + logo-free training footage through stage 1,
+now s1_c -> 47,694 training crops, pack r4s; student c4_plain_emb4 on r2 + r4s, 30 epochs,
+31 min). Whole run 06:00-07:27 (data 52 min, pack 1 min, student 31 min). Model:
+data/models/stage2_c4 (reject threshold 0.3, branding mass 0.4), DEFAULT_MODEL_DIR.
+
+Held-out s1_c segment crops (c4_test_fg): positives right brand 53.0 -> 54.0%, fragments
+15.3 -> 18.6%, stage-1 false positives taken for a brand 27.4 -> 25.0% (vs stage2_cl).
+
+End to end with s1_c:
+
+| run2 (demo_long / eval2_fg) | stage2_cl m 0.5 | c4 m 0.5 | **c4 m 0.4** | c4 m 0.6 |
+|---|---|---|---|---|
+| logo pixels leaked | 19.9 / 9.2% | 18.9 / 9.4% | **18.7 / 7.7%** | 19.9 / 9.5% |
+| recall | 49.7 / 45.3% | 51.4 / 48.7% | 51.4 / 48.7% | 51.4 / 48.7% |
+| flat >= 80 px recall | 23.7 / 59.0% | 31.3 / 70.1% | 31.3 / 70.1% | 31.3 / 70.1% |
+| flat >= 80 px leaked | 41.9 / 5.4% | 39.5 / 5.5% | 38.9 / 4.9% | 41.8 / 5.6% |
+| masks off any logo | 305 / 372 | 272 / 351 | 313 / 376 | 247 / 335 |
+| whole logos right brand | 443 / 196 | 458 / 211 | 458 / 211 | 458 / 211 |
+
+Reject threshold 0.4 instead of 0.3 changed nothing. m 0.4 chosen for leakage (the target);
+m 0.5 is the alternative with ~10% fewer false masks (`--branding-mass 0.5`).
+
+Against the start of the night's accuracy work (s1_a + old student, demo_long / eval2_fg):
+leakage 22.7 / 10.9% -> **18.7 / 7.7%**, recall 50.3 / 41.3% -> **51.4 / 48.7%**, masks off
+logos 233 / 457 -> 313 / 376.
+
+Wrong-brand whole-logo matches stay at 77 on demo_long with every setting: 59 of them are one
+ESPN track labelled kayak (s1_c now covers that logo fully; the bigger crop confuses stage 2;
+still masked). On eval2_fg mostly sibling brands (henkel / schwarzkopf, deutsche-telekom /
+telekom) and low-res text logos.
+
+Speed with s1_c + c4 (30 s video, Windows, quiet): mean **19.3 ms**, median 18.9, p90 26.6,
+p99 30.8, max 35.8; warm-up 25 s; 3561 crops classified (3233 before: more segments).
+Per frame: segment 6.1, mask.gpu 5.9, classify 3.1, write 1.3, decode 0.6.
+
+What still limits accuracy: stage 1 never fires on some text logos (Booking.com, Vrbo:
+0% pixels in both segmenters), small logos (< 40 px) leak 45-60% end to end, and s1_c's
+false positives on footage (4.35 segments/frame, confident, threshold-insensitive) cost
+~30% of masks off logos on eval2_fg. Next lever: stage-1 training data with more small and
+text-only logos, and hard negatives mined from s1_c's footage false positives.
+
 ## Other changes tonight
 - master: storage fixes (frames pruned after crop extraction, packs are the single copy),
   stage-2 merged, demo comparison script.

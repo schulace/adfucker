@@ -11,6 +11,7 @@
 #   scripts/cl_data.sh eval    cl_val_fg: 200 clips seed 9502 (threshold fit / validation; pruned),
 #                              cl_test_fg (= data/synth/cls_test_fg, held-out footage, frames kept),
 #                              cl_test_foot (logo-free frames_test)
+# CL_PREFIX=c4 renames every set (c4_train_fg, ...; synth dirs too) for a new stage-1 round.
 # seg-crops holds the GPU lock per call (real GPU). Window brandmask:cl-data, log logs/cl-data.log.
 # Every step is resumable (synth skips DONE clips, seg-crops skips existing shards).
 set -euo pipefail
@@ -23,6 +24,8 @@ case "$cmd" in
 esac
 in_tmux_window cl-data "$@"
 
+# P: set-name prefix (CL_PREFIX; default cl), e.g. c4 for a round on a newer segmenter.
+P=${CL_PREFIX:-cl}
 BATCH=${BATCH:-250}
 MIN_FREE_GB=${MIN_FREE_GB:-22}
 bin="$PWD/target/release/brandmask"
@@ -59,16 +62,16 @@ case "$cmd" in
 train)
     for ((n = BATCH; n <= 2000; n += BATCH)); do
         check_disk
-        synth cl_train_fg "$n" 9501
-        seg_crops --sets cl_train_fg=data/synth/cl_train_fg --prune
+        synth ${P}_train_fg "$n" 9501
+        seg_crops --sets ${P}_train_fg=data/synth/${P}_train_fg --prune
     done
-    seg_crops --footage cl_train_foot=data/footage/frames_train
+    seg_crops --footage ${P}_train_foot=data/footage/frames_train
     ;;
 eval)
     check_disk
-    synth cl_val_fg 200 9502
-    seg_crops --sets cl_val_fg=data/synth/cl_val_fg cl_test_fg=data/synth/cls_test_fg:test \
-        --footage cl_test_foot=data/footage/frames_test --prune
+    synth ${P}_val_fg 200 9502
+    seg_crops --sets ${P}_val_fg=data/synth/${P}_val_fg ${P}_test_fg=data/synth/cls_test_fg:test \
+        --footage ${P}_test_foot=data/footage/frames_test --prune
     ;;
 esac
 check_disk
