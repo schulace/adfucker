@@ -464,6 +464,19 @@ enum Cmd {
         /// the segment's pixels (occluded parts are cut out); 0 = hug the segment (old behaviour).
         #[arg(long, default_value_t = 0.35)]
         hull_fill: f64,
+        /// Frames a masked logo the segmenter misses keeps its mask, moved by block matching
+        /// against the previous frame (0 = off).
+        #[arg(long, default_value_t = 3)]
+        carry_frames: usize,
+        /// Carry only if the best block match's mean absolute difference (0-255) is at most this.
+        #[arg(long, default_value_t = 20.0)]
+        carry_max_mad: f32,
+        /// Frames a masked track stays masked after its decision flips (0 = off).
+        #[arg(long, default_value_t = 2)]
+        mask_hold: usize,
+        /// Carry only tracks masked in at least this many consecutive frames.
+        #[arg(long, default_value_t = 3)]
+        carry_min_streak: usize,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -901,7 +914,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, group_gap, hull_fill, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -922,6 +935,10 @@ fn main() -> Result<()> {
                 max_classify_per_frame: max_classify,
                 group_gap_frac: group_gap,
                 hull_fill_frac: hull_fill,
+                carry_frames,
+                carry_max_mad,
+                mask_hold,
+                carry_min_streak,
             };
             let inputs = resolve_inputs(&input, &out)?;
             let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();

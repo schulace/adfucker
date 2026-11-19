@@ -25,7 +25,7 @@ use brandmask_core::timing::{format_breakdown, StageTimer};
 use brandmask_core::frame::Frame;
 use brandmask_core::video::{frame_name, open_source, FfmpegSink, PngDirSink, SourceOptions, VideoSink};
 use brandmask_core::warp::{Geometry, Homography, Similarity};
-use brandmask_gpu::{GpuContext, GpuFill, GpuFrameOps, GpuMasker, GpuRgb, MaskJob, MaskPoly};
+use brandmask_gpu::{GpuBlockMatcher, GpuContext, GpuFill, GpuFrameOps, GpuGray, GpuMasker, GpuRgb, MaskJob, MaskPoly};
 use brandmask_policy::log::{DetectionLog, DetectionRecord};
 use brandmask_policy::{Action, Profile, Subject};
 use brandmask_segment::{merge_fragments, Segment, SegmentConfig, Segmenter, MERGE_MIN_GAP_PX};
@@ -56,6 +56,18 @@ pub struct TwoStageOptions {
     /// The hull is cut where it is farther than this fraction of the logo's short side from
     /// every segment pixel (occluded parts); smaller = closer to the segment's shape.
     pub hull_fill_frac: f64,
+    /// A masked track the segmenter misses keeps its mask (moved by block matching) for up to
+    /// this many consecutive frames (0 = off).
+    pub carry_frames: usize,
+    /// Carry only when the best block match differs from the previous frame by at most this
+    /// mean absolute difference (gray levels, 0-255); above it the view changed (cut, heavy
+    /// motion) and the mask is dropped.
+    pub carry_max_mad: f32,
+    /// A track the policy masked stays masked this many frames after its decision flips.
+    pub mask_hold: usize,
+    /// Only tracks masked in at least this many consecutive frames are carried (stage-1 false
+    /// positives come and go frame to frame; real logos are stable).
+    pub carry_min_streak: usize,
     /// Most crops classified per frame: new tracks first, then the stalest re-checks; the
     /// rest wait for later frames (keeps bursts of new tracks from spiking the frame time).
     pub max_classify_per_frame: usize,
@@ -82,6 +94,54 @@ fn classify_padded(cls: &Classifier, rgb: &GpuRgb, boxes: &[BBox]) -> Result<Vec
     Ok(out)
 }
 const FEATHER_PX: f32 = 2.0;
+/// Width of the gray frames block matching runs on (a quarter of 2560).
+const MOTION_W: u32 = 640;
+/// Block-matching search radius in those frames' pixels (x4 at 2560 wide: ±48 px per frame).
+const CARRY_SEARCH_PX: u32 = 12;
+
+/// IoU of two inclusive pixel boxes.
+fn box_iou(a: &[u32; 4], b: &[u32; 4]) -> f64 {
+    let ix = (a[2].min(b[2]) as i64 - a[0].max(b[0]) as i64 + 1).max(0);
+    let iy = (a[3].min(b[3]) as i64 - a[1].max(b[1]) as i64 + 1).max(0);
+    let area = |r: &[u32; 4]| (r[2] as i64 - r[0] as i64 + 1) * (r[3] as i64 - r[1] as i64 + 1);
+    let inter = ix * iy;
+    inter as f64 / (area(a) + area(b) - inter).max(1) as f64
+}
+
+/// `job` moved by (sx, sy) frame px, its ROI (and exclude mask) cropped to the frame; None when
+/// nothing of it is left inside.
+fn shift_job(job: &MaskJob, sx: i64, sy: i64, w: u32, h: u32) -> Option<MaskJob> {
+    let [rx, ry, rw, rh] = job.roi;
+    let (nx0, ny0) = (rx as i64 + sx, ry as i64 + sy);
+    let (cx0, cy0) = (nx0.max(0), ny0.max(0));
+    let (cx1, cy1) = ((nx0 + rw as i64).min(w as i64), (ny0 + rh as i64).min(h as i64));
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return None;
+    }
+    let (cw, ch) = ((cx1 - cx0) as u32, (cy1 - cy0) as u32);
+    let exclude = job.exclude.as_ref().map(|e| {
+        let mut out = Vec::with_capacity((cw * ch) as usize);
+        for y in 0..ch {
+            let sy_ = (cy0 - ny0) as u32 + y;
+            let row = (sy_ * rw) as usize;
+            let sx0 = (cx0 - nx0) as usize;
+            out.extend_from_slice(&e[row + sx0..row + sx0 + cw as usize]);
+        }
+        out
+    });
+    let mv = |v: u32, d: i64, lim: u32| (v as i64 + d).clamp(0, lim as i64 - 1) as u32;
+    let ab = job.alpha_box;
+    let alpha_box = [mv(ab[0], sx, w).max(cx0 as u32), mv(ab[1], sy, h).max(cy0 as u32), mv(ab[2], sx, w).min(cx1 as u32 - 1), mv(ab[3], sy, h).min(cy1 as u32 - 1)];
+    Some(MaskJob {
+        roi: [cx0 as u32, cy0 as u32, cw, ch],
+        polys: job.polys.iter().map(|p| MaskPoly { pts: p.pts.iter().map(|q| [q[0] + sx as f32, q[1] + sy as f32]).collect(), margin: p.margin }).collect(),
+        rects: job.rects.iter().map(|r| [r[0] + sx as f32, r[1] + sy as f32, r[2] + sx as f32, r[3] + sy as f32]).collect(),
+        exclude,
+        alpha_box,
+        fill: job.fill,
+        seed: job.seed,
+    })
+}
 
 struct Track {
     id: u64,
@@ -89,6 +149,14 @@ struct Track {
     last_seen: usize,
     classified_at: usize,
     history: Vec<Decision>,
+    /// The track's last mask (shared by its group) and the frame it was drawn in: carried
+    /// forward, moved by block matching, while the segmenter misses the logo.
+    last_job: Option<MaskJob>,
+    last_job_frame: usize,
+    /// Last frame the policy masked this track, and the brand it masked it as (decision hold).
+    last_masked: Option<(usize, String)>,
+    /// Consecutive frames (up to the last masked one) the track was masked with a segment.
+    masked_streak: usize,
 }
 
 impl Track {
@@ -260,6 +328,7 @@ fn decide(profile: &Profile, verdict: Option<&(Decision, f32)>, time_s: f64) -> 
 /// context per input leaked a few hundred MB per clip (killed by the OOM killer on eval2_fg).
 pub struct TwoStageModels {
     ops: GpuFrameOps,
+    motion: GpuBlockMatcher,
     segmenter: Segmenter,
     _gpu: BurnGpu,
     cls: Classifier,
@@ -287,7 +356,8 @@ impl TwoStageModels {
         }
         segmenter.segment(&probe)?;
         log(&format!("warm-up {:.0} ms", t_warm.elapsed().as_secs_f64() * 1000.0));
-        Ok(TwoStageModels { ops, segmenter, _gpu: gpu, cls, masker, load_ms: t_load.elapsed().as_secs_f64() * 1000.0 })
+        let motion = GpuBlockMatcher::new(ctx.clone());
+        Ok(TwoStageModels { ops, motion, segmenter, _gpu: gpu, cls, masker, load_ms: t_load.elapsed().as_secs_f64() * 1000.0 })
     }
 }
 
@@ -315,6 +385,7 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
     let mut slog = BufWriter::new(File::create(out.join("segments.jsonl"))?);
     let timer = StageTimer::default();
     let mut tracks: Vec<Track> = Vec::new();
+    let mut prev_small: Option<GpuGray> = None;
     let mut next_id = 1u64;
     let mut per_frame_ms = Vec::new();
     let mut frame = Frame::default();
@@ -328,6 +399,14 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
             break;
         }
         let rgb = timer.time("upload", || ops.upload_frame(&frame.view()?))?;
+        // A quarter-size gray copy for block matching (carry-forward).
+        let small = timer.time("motion.prep", || -> Result<GpuGray> {
+            let mut enc = ops.encoder();
+            let g = ops.gray(&mut enc, &rgb);
+            let s = ops.downscale(&mut enc, &g, (w as f64 / MOTION_W as f64).max(1.0))?;
+            ops.submit(enc);
+            Ok(s)
+        })?;
         let mut seg = timer.time("segment", || segmenter.segment(&rgb))?;
         if opts.merge_gap_frac > 0.0 {
             seg.segments = merge_fragments(mem::take(&mut seg.segments), opts.merge_gap_frac, MERGE_MIN_GAP_PX);
@@ -356,7 +435,7 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
             let ti = match seg_track[si] {
                 Some(ti) => ti,
                 None => {
-                    tracks.push(Track { id: next_id, bbox: s.bbox, last_seen: idx, classified_at: usize::MAX, history: Vec::new() });
+                    tracks.push(Track { id: next_id, bbox: s.bbox, last_seen: idx, classified_at: usize::MAX, history: Vec::new(), last_job: None, last_job_frame: 0, last_masked: None, masked_streak: 0 });
                     next_id += 1;
                     tracks.len() - 1
                 }
@@ -395,7 +474,21 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
         }
         // Policy, then masks: masked pieces of one logo share one hull (group_masked, group_job).
         let time_s = idx as f64 / fps;
-        let decisions: Vec<(bool, String, Option<usize>)> = seg.segments.iter().enumerate().map(|(si, _)| decide(profile, tracks[seg_track[si].unwrap()].verdict().as_ref(), time_s)).collect();
+        let decisions: Vec<(bool, String, Option<usize>)> = seg
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(si, _)| {
+                let t = &tracks[seg_track[si].unwrap()];
+                let d = decide(profile, t.verdict().as_ref(), time_s);
+                // Decision hold: a track masked within the last `mask_hold` frames stays masked
+                // (a single reclassification flip does not make the logo pop out).
+                match (&d, &t.last_masked) {
+                    ((false, _, _), Some((f, brand))) if idx - f <= opts.mask_hold => (true, brand.clone(), None),
+                    _ => d,
+                }
+            })
+            .collect();
         let keys: Vec<Option<String>> = decisions.iter().map(|(m, b, _)| m.then(|| b.clone())).collect();
         let boxes: Vec<[f32; 4]> = seg.segments.iter().map(|s| s.bbox).collect();
         let mut jobs = Vec::new();
@@ -415,6 +508,15 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
                 let b = [job.alpha_box[0] as f64, job.alpha_box[1] as f64, (job.alpha_box[2] + 1) as f64, (job.alpha_box[3] + 1) as f64];
                 for &si in &g {
                     seg_box[si] = Some(b);
+                    let t = &mut tracks[seg_track[si].unwrap()];
+                    t.last_job = Some(job.clone());
+                    t.last_job_frame = idx;
+                    if t.last_masked.as_ref().is_some_and(|(f, _)| *f + 1 == idx) {
+                        t.masked_streak += 1;
+                    } else if t.last_masked.as_ref().is_none_or(|(f, _)| *f != idx) {
+                        t.masked_streak = 1;
+                    }
+                    t.last_masked = Some((idx, decisions[si].1.clone()));
                 }
                 jobs.push(job);
             }
@@ -447,6 +549,66 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
             }))?;
             slog.write_all(b"\n")?;
         }
+        // Carry-forward: masked tracks the segmenter missed this frame keep their last mask,
+        // moved by the block-matched motion of its box, unless the match is poor (cut, heavy
+        // change) or a current mask already covers the place.
+        let t_carry = Instant::now();
+        let mut carry: Vec<usize> = Vec::new();
+        let mut carried_rois: Vec<[u32; 4]> = Vec::new();
+        for (ti, t) in tracks.iter().enumerate() {
+            let Some(job) = &t.last_job else { continue };
+            if t.last_seen == idx || idx - t.last_seen > opts.carry_frames || t.last_job_frame + 1 != idx || t.masked_streak < opts.carry_min_streak || carried_rois.contains(&job.roi) {
+                continue;
+            }
+            let covered = jobs.iter().any(|j| box_iou(&j.alpha_box, &job.alpha_box) >= 0.3);
+            if !covered {
+                carried_rois.push(job.roi);
+                carry.push(ti);
+            }
+        }
+        if let (Some(prev), false) = (&prev_small, carry.is_empty()) {
+            let f = w as f64 / small.w as f64;
+            let boxes: Vec<[u32; 4]> = carry.iter().map(|&ti| {
+                let b = tracks[ti].last_job.as_ref().unwrap().alpha_box;
+                [(b[0] as f64 / f) as u32, (b[1] as f64 / f) as u32, ((b[2] + 1) as f64 / f).ceil() as u32, ((b[3] + 1) as f64 / f).ceil() as u32]
+            }).collect();
+            let motion = models.motion.match_boxes(prev, &small, &boxes, CARRY_SEARCH_PX)?;
+            for (&ti, m) in carry.iter().zip(motion) {
+                let t = &mut tracks[ti];
+                if m.mad > opts.carry_max_mad {
+                    t.last_job = None;
+                    continue;
+                }
+                let (sx, sy) = ((m.dx as f64 * f).round() as i64, (m.dy as f64 * f).round() as i64);
+                let Some(job) = shift_job(t.last_job.as_ref().unwrap(), sx, sy, w, h) else {
+                    t.last_job = None;
+                    continue;
+                };
+                t.bbox = [t.bbox[0] + sx as f32, t.bbox[1] + sy as f32, t.bbox[2] + sx as f32, t.bbox[3] + sy as f32];
+                let b = job.alpha_box;
+                dlog.write(&DetectionRecord {
+                    frame: idx,
+                    time_s,
+                    track_id: t.id,
+                    brand: t.last_masked.as_ref().map_or_else(|| "carried".to_string(), |(_, b)| b.clone()),
+                    variant: String::new(),
+                    action: Action::Mask,
+                    rule: None,
+                    score: 0.0,
+                    inliers: 0,
+                    geometry: Geometry::Homography(Homography::from_similarity(&Similarity { scale: 1.0, angle: 0.0, tx: t.bbox[0] as f64, ty: t.bbox[1] as f64 })),
+                    hulls: Vec::new(),
+                    bbox: Some([b[0] as f64, b[1] as f64, (b[2] + 1) as f64, (b[3] + 1) as f64]),
+                    indented: false,
+                    source: "carry".into(),
+                })?;
+                t.last_job = Some(job.clone());
+                t.last_job_frame = idx;
+                jobs.push(job);
+            }
+        }
+        timer.add("carry", t_carry.elapsed().as_secs_f64() * 1000.0);
+        prev_small = Some(small);
         tracks.retain(|t| idx - t.last_seen <= opts.max_missing);
         let (mask, out_frame) = timer.time("mask.gpu", || masker.render(&rgb, &jobs, sink.is_some()))?;
         per_frame_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -505,6 +667,29 @@ mod tests {
     fn excluded(job: &MaskJob, x: u32, y: u32) -> bool {
         let [x0, y0, rw, _] = job.roi;
         job.exclude.as_ref().unwrap()[((y - y0) * rw + (x - x0)) as usize] > 0
+    }
+
+    #[test]
+    fn shifted_jobs_move_and_crop_at_the_frame_edge() {
+        let job = MaskJob {
+            roi: [10, 10, 4, 3],
+            polys: vec![MaskPoly { pts: vec![[10.0, 10.0], [14.0, 10.0], [14.0, 13.0]], margin: 1.0 }],
+            rects: Vec::new(),
+            exclude: Some((0..12).collect()),
+            alpha_box: [10, 10, 13, 12],
+            fill: None,
+            seed: 7,
+        };
+        let j = shift_job(&job, 5, -2, 100, 100).unwrap();
+        assert_eq!(j.roi, [15, 8, 4, 3]);
+        assert_eq!(j.alpha_box, [15, 8, 18, 10]);
+        assert_eq!(j.polys[0].pts[1], [19.0, 8.0]);
+        assert_eq!(j.exclude.as_deref(), Some(&(0..12).collect::<Vec<u8>>()[..]));
+        // 2 px past the left edge: the first two columns of the ROI are cut off.
+        let j = shift_job(&job, -12, 0, 100, 100).unwrap();
+        assert_eq!(j.roi, [0, 10, 2, 3]);
+        assert_eq!(j.exclude.as_deref(), Some(&[2u8, 3, 6, 7, 10, 11][..]));
+        assert!(shift_job(&job, -20, 0, 100, 100).is_none());
     }
 
     #[test]
