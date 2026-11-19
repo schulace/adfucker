@@ -5,13 +5,13 @@
 #   3. pack r1 (first-round training data, for student tuning with the old teacher)
 #   4. synth cls_train_fg_d (1200) + cls_train_proc_b (300)   5. extract them
 #   6. render 160 training views per variant (seed 778)       7. pack r2 (all training data)
-# Every step is resumable / skipped when complete. Runs in tmux window brandmask:cls-data,
+# Every step is resumable / skipped when complete. Runs in job window cls-data,
 # log logs/cls-data.log (each step also logs to its own logs/cls-<step>.log).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
-in_tmux_window cls-data "$@"
-export BM_NO_TMUX=1
+source scripts/_job.sh
+in_job_window cls-data "$@"
+export BM_NO_WINDOW=1
 step() { log "step: $*"; "$@" || { log "step failed: $*"; exit 1; }; }
 step scripts/cls_synth.sh --set cls_test_fg:800:9401:test
 step scripts/cls_extract.sh --workers 8 --only cls_test_fg=data/synth/cls_test_fg:800:test

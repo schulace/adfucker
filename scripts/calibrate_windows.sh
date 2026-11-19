@@ -7,14 +7,14 @@
 #   2. syncs sources, library, clips (+ proposal model) to Windows and runs calibrate-scores
 #   3. copies the calibration JSON back
 #
-# Runs in tmux window "calibrate".
+# Runs in job window "calibrate".
 # Usage: scripts/calibrate_windows.sh [--proposal MODEL.json] [--every N] [--out FILE] [--gpu SUBSTR] [--library DIR] [--clips-fg N] [--clips-proc N] [--dest WSLPATH]
 # Log: logs/calibrate.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_windows.sh
-in_tmux_window calibrate "$@"
+in_job_window calibrate "$@"
 
 library=data/library_bench; proposal=""; every=2; out=data/models/score_calibration.json; gpu=geforce; dest=""; clips_fg=12; clips_proc=6
 while [[ $# -gt 0 ]]; do
@@ -44,8 +44,7 @@ win_sync_sources
 win_sync_data "$library" data/synth/calib_fg data/synth/calib_proc
 args=()
 if [[ -n "$proposal" ]]; then
-    mkdir -p "$WIN_DEST/$(dirname "$proposal")"
-    rsync -a "$proposal" "$WIN_DEST/$proposal"
+    win_sync_data "$proposal"
     args=(--proposal "$proposal")
 fi
 win_wait_msvc

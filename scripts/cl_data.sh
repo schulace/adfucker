@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Closed-loop stage-2 data: crops of the stage-1 segmenter's actual output (brandmask seg-crops).
-# Disk: the WSL disk image lives on C: too, so raw synth frames are never allowed to pile up: the
+# Disk: C: is small, so raw synth frames are never allowed to pile up: the
 # training clips are synthesised in batches of BATCH clips, and each batch's segment crops are
 # extracted (seg-crops prunes every clip's image dirs as soon as its shard is verified) before
 # the next batch is synthesised. Shards go straight to the Windows cls_cache (deleting them after
@@ -18,13 +18,13 @@
 # Every step is resumable (synth skips DONE clips, seg-crops skips existing shards).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 cmd="${1:-}"
 case "$cmd" in
     train|eval) ;;
     *) echo "usage: $0 train|eval" >&2; exit 2 ;;
 esac
-in_tmux_window cl-data "$@"
+in_job_window cl-data "$@"
 
 # P: set-name prefix (CL_PREFIX; default cl), e.g. c4 for a round on a newer segmenter.
 P=${CL_PREFIX:-cl}
@@ -32,12 +32,9 @@ BATCH=${BATCH:-250}
 MIN_FREE_GB=${MIN_FREE_GB:-22}
 bin="$PWD/target/release/brandmask"
 [[ -x "$bin" ]] || { log "no brandmask binary at $bin"; exit 1; }
-WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
 cache="$WIN_HOME/brandmask-ml/cls_cache"
-lock=/home/schulace/prog/adfucker/logs/gpu.lock
-gpu_env=(env WGPU_BACKEND=gl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA)
 
-c_free() { powershell.exe -NoProfile "[math]::Floor((Get-PSDrive C).Free/1GB)" | tr -d '\r'; }
+c_free() { c_free_gb; }
 check_disk() {
     local f; f=$(c_free)
     log "C: ${f} GB free"
@@ -56,18 +53,11 @@ synth() {
 
 seg_crops() {
     log "seg-crops $*: waiting for the GPU lock"
-    flock "$lock" "${gpu_env[@]}" "$bin" seg-crops --out "$cache" "$@" 2>&1 | tee -a "$LOG"
+    with_gpu_lock "$bin" seg-crops --out "$cache" "$@" 2>&1 | tee -a "$LOG"
     log "GPU lock released"
 }
 
-# The NAS movie share (sshfs, read-only) that overlay clips' backgrounds stream from.
-movie_mount() {
-    local mnt=$HOME/mnt/plex
-    mountpoint -q "$mnt" && return
-    log "mount $mnt (sshfs shoeless@192.168.1.14:/media/Plex/Movies, read-only)"
-    mkdir -p "$mnt"
-    sshfs shoeless@192.168.1.14:/media/Plex/Movies "$mnt" -o ro,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,max_conns=8,BatchMode=yes
-}
+# movie_mount (scripts/_job.sh): the NAS movie share that overlay clips' backgrounds stream from.
 
 case "$cmd" in
 train)

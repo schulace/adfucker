@@ -14,21 +14,19 @@
 # Logs: logs/s1-<command>.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 cmd="${1:-}"
 case "$cmd" in
     pack|train|export) ;;
     *) echo "usage: $0 pack|train|export ..." >&2; exit 2 ;;
 esac
-in_tmux_window "s1-$cmd" "$@"
+in_job_window "s1-$cmd" "$@"
 shift
 
-WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
 py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 cache="$WIN_HOME/brandmask-ml/seg1_cache"
-lock=/home/schulace/prog/adfucker/logs/gpu.lock
 mkdir -p "$cache/packs" "$cache/ckpt" "$cache/export"
-w() { wslpath -w "$(realpath "$1")"; }
+w() { cygpath -w "$(realpath "$1")"; }
 run_py() { "$py" "$@" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"; }
 
 case "$cmd" in
@@ -67,7 +65,7 @@ train)
     [[ -n "$run" ]] || { echo "--run NAME required" >&2; exit 2; }
     log "train $run on [$train], val $val, args ${extra[*]:-}; waiting for the GPU lock"
     # shellcheck disable=SC2086
-    flock "$lock" "$py" "$(w ml/train_segmenter.py)" --packs "$(w "$cache/packs")" --train $train --val "$val" \
+    with_gpu_lock "$py" "$(w ml/train_segmenter.py)" --packs "$(w "$cache/packs")" --train $train --val "$val" \
         --out "$(w "$cache/ckpt")\\$run.pt" "${extra[@]}" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"
     log "GPU lock released"
     [[ -f "$cache/ckpt/$run.pt" ]] || { log "train FAILED: no checkpoint"; exit 1; }

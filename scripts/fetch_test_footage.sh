@@ -10,13 +10,13 @@
 #   data/footage/frames/<slug>/NNNNNN.png  decoded frames (evenly spread over the clip)
 #   data/footage/SOURCES.tsv               slug, title, page URL, licence, artist
 #
-# Resumable: a clip with frames/<slug>/DONE is skipped. Runs in tmux window "footage".
+# Resumable: a clip with frames/<slug>/DONE is skipped. Runs in job window "footage".
 # Usage: scripts/fetch_test_footage.sh [--per-category N] [--max-clips N] [--frames N] [--size WxH]
 # Log: logs/footage.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
-in_tmux_window footage "$@"
+source scripts/_job.sh
+in_job_window footage "$@"
 
 per_cat=8; max_clips=48; frames=24; size=1280x720
 while [[ $# -gt 0 ]]; do

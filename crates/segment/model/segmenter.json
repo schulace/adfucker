@@ -21,8 +21,8 @@
  },
  "reference_inputs": [
   "hash",
-  "//wsl.localhost/Ubuntu/home/schulace/prog/adfucker/data/synth/eval2_fg/clip_0000/frames/000000.png",
-  "//wsl.localhost/Ubuntu/home/schulace/prog/adfucker/data/synth/eval_long_fg/clip_0012/frames/000000.png"
+  "C:/Users/schulace/prog/adfucker/data/synth/eval2_fg/clip_0000/frames/000000.png",
+  "C:/Users/schulace/prog/adfucker/data/synth/eval_long_fg/clip_0012/frames/000000.png"
  ],
  "train": {
   "arch": "s1",

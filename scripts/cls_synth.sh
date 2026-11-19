@@ -2,7 +2,7 @@
 # Stage-2 classifier experiment: synthesises the training / validation clips (2560x1440,
 # 4 frames per clip, default 8-logo distractor pool), ONE synth process at a time (each holds
 # ~2 GB of decoded templates; several at once thrash the 15 GB WSL VM).
-# Runs in tmux window brandmask:cls-synth, log logs/cls-synth.log. Resumable: synth skips
+# Runs in job window cls-synth, log logs/cls-synth.log. Resumable: synth skips
 # clips whose DONE exists.
 #   data/synth/cls_train_fg_a  150 clips seed 9101  footage backgrounds (data/footage/frames_train)
 #   data/synth/cls_train_fg_b  150 clips seed 9102  footage backgrounds
@@ -18,12 +18,12 @@
 #   backgrounds data/footage/frames_test, else procedural).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_cpus.sh
 [[ -z "$BM_THREADS" ]] || export RAYON_NUM_THREADS="$BM_THREADS"
-in_tmux_window cls-synth "$@"
+in_job_window cls-synth "$@"
 
-bin=/home/schulace/prog/adfucker/target/release/brandmask
+bin=$BM_ROOT/target/release/brandmask
 sets=()
 while [[ $# -gt 0 ]]; do
     case "$1" in

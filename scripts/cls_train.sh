@@ -5,7 +5,7 @@
 #   3. trains each run ARCH:INPUT:ALPHA (ml/train_classifier.py), skipping finished checkpoints
 #      checkpoints: %USERPROFILE%\brandmask-ml\cls_cache\ckpt\<arch>_i<input>_a<alpha>.pt
 #   4. evaluates them (ml/eval_classifier.py) -> cls_cache\results\<ckpt>.json
-# Runs in tmux window brandmask:cls-train, log logs/cls-train.log.
+# Runs in job window cls-train, log logs/cls-train.log.
 # Usage: scripts/cls_train.sh --runs "dino:112:0.5 mnv3:64:0.5" [--epochs 30] [--batch 512] [--views 20]
 #            [--tag T] [--train-sets "cls_train_fg_a ..."] [--train-views N]
 #   --tag T          checkpoint name suffix (<arch>_i<input>_a<alpha><T>.pt)
@@ -14,9 +14,9 @@
 #                    a different render from the evaluation references)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_cpus.sh
-in_tmux_window cls-train "$@"
+in_job_window cls-train "$@"
 
 runs=""; epochs=30; batch=512; views=20; tag=""; train_sets="cls_train_fg_a cls_train_fg_b cls_train_proc"; train_views=0
 while [[ $# -gt 0 ]]; do
@@ -32,17 +32,16 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$runs" ]] || { log "no --runs"; exit 2; }
-WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
 py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 cache="$WIN_HOME/brandmask-ml/cls_cache"
-w() { wslpath -w "$1"; }
+w() { cygpath -w "$1"; }
 run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
 
 declare -A expect=([cls_train_fg_a]=150 [cls_train_fg_b]=150 [cls_train_proc]=100 [cls_train_fg_c]=1200 [cls_val_fg]=40 [eval2_fg]=20 [eval2_proc]=8 [eval_curved_fg]=16)
 need=(cls_val_fg eval2_fg eval2_proc eval_curved_fg $train_sets)
 for s in "${need[@]}"; do
     until [[ $(ls "$cache/$s"/clip_*.npz 2>/dev/null | wc -l) -ge ${expect[$s]} ]]; do
-        if ! tmux list-windows -t brandmask -F '#W' | grep -qx cls-extract; then
+        if ! job_running cls-extract; then
             log "shards of $s incomplete and no cls-extract window"; exit 1
         fi
         log "waiting for shards of $s"; sleep 30

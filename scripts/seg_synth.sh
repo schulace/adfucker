@@ -6,11 +6,11 @@
 #
 # Usage: scripts/seg_synth.sh [--set NAME:CLIPS:SEED[:fg]] ...
 #   default: s1_train_fg:1600:1101:fg s1_train_proc:400:1202 s1_val_fg:60:1303:fg
-# Resumable (finished clips are skipped). Runs in tmux window s1-synth, log logs/s1-synth.log.
+# Resumable (finished clips are skipped). Runs in job window s1-synth, log logs/s1-synth.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
-in_tmux_window s1-synth "$@"
+source scripts/_job.sh
+in_job_window s1-synth "$@"
 
 sets=()
 while [[ $# -gt 0 ]]; do

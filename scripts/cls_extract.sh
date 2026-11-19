@@ -6,14 +6,14 @@
 # Disk: training clips' raw frames are deleted once their shard is verified (the crops are what
 # training uses; ~16 GB per 1200-clip set otherwise stays behind). Test sets keep their frames.
 # --keep-frames disables that.
-# Runs in tmux window brandmask:cls-extract, log logs/cls-extract.log.
+# Runs in job window cls-extract, log logs/cls-extract.log.
 # Usage: scripts/cls_extract.sh [--workers N] [--cache DIR] [--only NAME=DIR:N[:test]]... [--keep-frames]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_windows.sh
 source scripts/_cpus.sh
-in_tmux_window cls-extract "$@"
+in_job_window cls-extract "$@"
 
 workers=8; cache=""; only=(); prune=(--prune-frames)
 while [[ $# -gt 0 ]]; do
@@ -25,12 +25,11 @@ while [[ $# -gt 0 ]]; do
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
-WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
 venv_py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 [[ -x "$venv_py" ]] || { log "no venv at $venv_py"; exit 1; }
 cache="${cache:-$WIN_HOME/brandmask-ml/cls_cache}"
 mkdir -p "$cache"
-w() { wslpath -w "$1"; }
+w() { cygpath -w "$1"; }
 
 sets=()
 if [[ ${#only[@]} -gt 0 ]]; then

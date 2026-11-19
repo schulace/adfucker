@@ -4,14 +4,14 @@
 # our own WGSL kernels (crates/gpu).
 #
 # Venv: %USERPROFILE%\brandmask-ml\venv  (WSL: /mnt/c/Users/<you>/brandmask-ml/venv)
-# Resumable: pip skips what is already installed. Runs in tmux window "setup-ml".
+# Resumable: pip skips what is already installed. Runs in job window "setup-ml".
 # Usage: scripts/setup_ml_windows.sh [--cuda cu124]
 # Log: logs/setup-ml.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_windows.sh
-in_tmux_window setup-ml "$@"
+in_job_window setup-ml "$@"
 
 cuda=cu124
 while [[ $# -gt 0 ]]; do

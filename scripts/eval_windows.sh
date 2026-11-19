@@ -4,7 +4,7 @@
 #
 # Resumable: `brandmask run` skips clips it already finished in data/runs/<name> (on the
 # Windows side), so re-running the same command continues where it stopped.
-# Runs in tmux window "eval-win-<name>".
+# Runs in job window "eval-win-<name>".
 #
 # Usage: scripts/eval_windows.sh NAME [--library DIR] [--synth DIR] [--gpu SUBSTR] [--keyframe-every N] [--proposal MODEL.json] [--scores CAL.json] [--min-confidence P] [--work-side N] [--set key=value]... [--serial] [--dest WSLPATH]
 #   --library  built library (default data/library_bench)
@@ -19,9 +19,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 name="${1:?usage: scripts/eval_windows.sh NAME [options]}"
 shift
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_windows.sh
-in_tmux_window "eval-win-$name" "$name" "$@"
+in_job_window "eval-win-$name" "$name" "$@"
 
 library=data/library_bench; synth=data/synth/bench; gpu=geforce; keyframe_every=5; dest=""; proposal=""; scores=""; min_conf=0.3; prop_work=()
 while [[ $# -gt 0 ]]; do
@@ -50,13 +50,11 @@ win_sync_sources
 win_sync_data "$library" "$synth"
 prop_args=("${prop_work[@]}")
 if [[ -n "$proposal" ]]; then
-    mkdir -p "$WIN_DEST/$(dirname "$proposal")"
-    rsync -a "$proposal" "$WIN_DEST/$proposal"
+    win_sync_data "$proposal"
     prop_args+=(--proposal "$proposal")
 fi
 if [[ -n "$scores" ]]; then
-    mkdir -p "$WIN_DEST/$(dirname "$scores")"
-    rsync -a "$scores" "$WIN_DEST/$scores"
+    win_sync_data "$scores"
     prop_args+=(--scores "$scores" --min-confidence "$min_conf")
 fi
 win_wait_msvc
@@ -67,5 +65,5 @@ WGPU_ADAPTER_NAME="$gpu" win_cargo run --release -q -p brandmask-cli -- run --li
 log "eval -> $report"
 win_cargo run --release -q -p brandmask-cli -- eval --gt "$synth" --pred "$run" --out "$report" 2>&1 | tee -a "$LOG"
 mkdir -p "$report"
-rsync -a "$WIN_DEST/$report/" "$report/"
+win_get "$report"
 log "done. metrics: $report/metrics.md  previews: $report/previews/"

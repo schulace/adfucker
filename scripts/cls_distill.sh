@@ -2,7 +2,7 @@
 # Stage-2 classifier, distillation round: packing, teacher training, student distillation and
 # evaluation (Windows venv; caches in %USERPROFILE%\brandmask-ml\cls_cache).
 # Optional CPU pinning: BM_CPUS / BM_THREADS (scripts/_cpus.sh, ml/winlimit.py); none by default.
-# Every GPU run holds the shared GPU lock (logs/gpu.lock, flock) for its whole duration, one lock
+# Every GPU run holds the shared GPU lock (logs/gpu.lock.d, scripts/_job.sh) for its whole duration, one lock
 # per run, so that timing jobs of other agents can get in between runs.
 #
 #   scripts/cls_distill.sh pack --name NAME --sets "SET ..." [--refs "DIR ..."] [--base PACK] [--keep-sources]
@@ -26,27 +26,25 @@
 # Logs: logs/cls-<command>.log. BM_WIN_PREFIX (default cls) renames the window and log prefix.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_cpus.sh
 cmd="${1:-}"
 case "$cmd" in
     pack|teacher|student|eval|export|segeval) ;;
     *) echo "usage: $0 pack|teacher|student|eval|export|segeval ..." >&2; exit 2 ;;
 esac
-in_tmux_window "${BM_WIN_PREFIX:-cls}-$cmd" "$@"
+in_job_window "${BM_WIN_PREFIX:-cls}-$cmd" "$@"
 shift
 
-WIN_HOME="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
 py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 cache="$WIN_HOME/brandmask-ml/cls_cache"
-lock=/home/schulace/prog/adfucker/logs/gpu.lock
-w() { wslpath -w "$1"; }
+w() { cygpath -w "$1"; }
 run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
 # gpu_py ARGS...: run_py under the exclusive GPU lock (held until the python process exits)
 gpu_py() {
     log "waiting for the GPU lock"
     # shellcheck disable=SC2046
-    flock "$lock" ${BM_CPUS:+taskset -c $BM_CPUS} "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
+    with_gpu_lock "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"
     log "GPU lock released"
 }
 common=(--cache "$(w "$cache")" --library "$(w data/library_bench)" --spend "$(w ml/brand_spend.tsv)")
