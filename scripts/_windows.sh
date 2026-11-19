@@ -82,7 +82,7 @@ win_build() {
         win_sync_sources
     fi
     log "build (Windows, release) in $WIN_DEST ${rev:+at $rev}"
-    win_cargo build --release -q -p brandmask-cli 2>&1 | tr -d '\r' | grep -v "^ *Compiling" | tee -a "$LOG"
+    win_cargo build --release -q -p brandmask-cli 2>&1 | tr -d "\r" | { grep -v "^ *Compiling" || true; } | tee -a "$LOG"
     win_dxc release
     [[ -f "$WIN_DEST/target/release/brandmask.exe" ]] || { log "Windows build FAILED"; return 1; }
 }
