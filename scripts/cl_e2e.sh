@@ -15,6 +15,9 @@ runs=/home/schulace/prog/adfucker/data/runs/cl-$name
 # BM_GPU_LOCK: another lock file, for accuracy-only runs next to a long GPU job (timings then meaningless).
 lock=${BM_GPU_LOCK:-/home/schulace/prog/adfucker/logs/gpu.lock}
 gpu_env=(env WGPU_BACKEND=gl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA)
+# BM_SOFT=1: WSL's software adapter (llvmpipe; accuracy only, no GPU lock). WSL's real-GPU path
+# lost the GPU mid-run (2026-11-18): GPU work belongs on Windows.
+[[ "${BM_SOFT:-0}" == 1 ]] && gpu_env=(env) && lock=/dev/null
 for set in demo_long eval2_fg; do
     out="$runs/$set"
     log "run2 $name on $set (model $model $*): waiting for the GPU lock"

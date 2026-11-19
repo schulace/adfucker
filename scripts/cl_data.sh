@@ -11,6 +11,8 @@
 #   scripts/cl_data.sh eval    cl_val_fg: 200 clips seed 9502 (threshold fit / validation; pruned),
 #                              cl_test_fg (= data/synth/cls_test_fg, held-out footage, frames kept),
 #                              cl_test_foot (logo-free frames_test)
+# CL_MOVIE_TRAIN=DIR / CL_MOVIE_TEST=DIR add movie-background overlay sets (synth --movies) as
+# ${P}_train_mv (pruned) / ${P}_test_mv (kept).
 # CL_PREFIX=c4 renames every set (c4_train_fg, ...; synth dirs too) for a new stage-1 round.
 # seg-crops holds the GPU lock per call (real GPU). Window brandmask:cl-data, log logs/cl-data.log.
 # Every step is resumable (synth skips DONE clips, seg-crops skips existing shards).
@@ -58,6 +60,15 @@ seg_crops() {
     log "GPU lock released"
 }
 
+# The NAS movie share (sshfs, read-only) that overlay clips' backgrounds stream from.
+movie_mount() {
+    local mnt=$HOME/mnt/plex
+    mountpoint -q "$mnt" && return
+    log "mount $mnt (sshfs shoeless@192.168.1.14:/media/Plex/Movies, read-only)"
+    mkdir -p "$mnt"
+    sshfs shoeless@192.168.1.14:/media/Plex/Movies "$mnt" -o ro,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,max_conns=8,BatchMode=yes
+}
+
 case "$cmd" in
 train)
     for ((n = BATCH; n <= 2000; n += BATCH)); do
@@ -66,12 +77,21 @@ train)
         seg_crops --sets ${P}_train_fg=data/synth/${P}_train_fg --prune
     done
     seg_crops --footage ${P}_train_foot=data/footage/frames_train
+    # movie-background overlay clips (synth --movies), composed while cropping
+    if [[ -n "${CL_MOVIE_TRAIN:-}" ]]; then
+        movie_mount
+        seg_crops --sets ${P}_train_mv=$CL_MOVIE_TRAIN --prune
+    fi
     ;;
 eval)
     check_disk
     synth ${P}_val_fg 200 9502
     seg_crops --sets ${P}_val_fg=data/synth/${P}_val_fg ${P}_test_fg=data/synth/cls_test_fg:test \
         --footage ${P}_test_foot=data/footage/frames_test --prune
+    if [[ -n "${CL_MOVIE_TEST:-}" ]]; then
+        movie_mount
+        seg_crops --sets ${P}_test_mv=$CL_MOVIE_TEST:test
+    fi
     ;;
 esac
 check_disk

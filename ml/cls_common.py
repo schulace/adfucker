@@ -509,7 +509,8 @@ def embed_all(model, crops_u8_gpu, r, n_in, batch=1024):
 # ---------------------------------------------------------------- packed training sets
 
 def load_pack(d):
-    """A pack written by ml/cls_pack.py: (crops memmap uint8 [N,128,128,3], dict of meta arrays)."""
+    """A pack written by ml/cls_pack.py: (crops memmap uint8 [N,S,S,3] (S = 128, or smaller after
+    ml/pack_resize.py), dict of meta arrays)."""
     d = Path(d)
     crops = np.load(d / "crops.npy", mmap_mode="r")
     z = np.load(d / "meta.npz")

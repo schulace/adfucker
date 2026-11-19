@@ -4,6 +4,7 @@
 # brandmask eval + the demo breakdown. Nothing but masks and logs is written.
 # Usage: scripts/movie_e2e.sh NAME RUN2_BINARY [SET (default s1m_val_fg)] [RUN2 ARGS...]
 #   -> /home/schulace/prog/adfucker/data/runs/mv-NAME/<set>/ (+ <set>-eval/); log logs/movie-e2e.log
+#   BM_SOFT=1 runs on the software adapter (accuracy only).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_tmux.sh
@@ -13,6 +14,8 @@ compose=$PWD/target/release/brandmask
 runs=/home/schulace/prog/adfucker/data/runs/mv-$name
 lock=${BM_GPU_LOCK:-/home/schulace/prog/adfucker/logs/gpu.lock}
 gpu_env=(env WGPU_BACKEND=gl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA)
+# BM_SOFT=1: WSL's software adapter (llvmpipe; slow, no GPU lock) instead of the real GPU
+[[ "${BM_SOFT:-0}" == 1 ]] && gpu_env=(env) && lock=/dev/null
 log "movie e2e $name on $set with $run2bin $*: waiting for the GPU lock"
 exec 9>"$lock"; flock 9
 for c in data/synth/$set/clip_*; do

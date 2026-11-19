@@ -67,3 +67,27 @@ win_dxc() {
         done
     done
 }
+
+# win_build [REV]: sync the sources (of the working tree, or of git revision REV) into WIN_DEST
+# and build the release CLI there with DXC next to it. Data is synced separately (win_sync_data).
+win_build() {
+    local rev=${1:-}
+    if [[ -n $rev ]]; then
+        local tmp
+        tmp=$(mktemp -d)
+        git archive "$rev" Cargo.toml Cargo.lock crates | tar -x -C "$tmp"
+        rsync -r --checksum --delete "$tmp/Cargo.toml" "$tmp/Cargo.lock" "$tmp/crates" "$WIN_DEST/"
+        rm -rf "$tmp"
+    else
+        win_sync_sources
+    fi
+    log "build (Windows, release) in $WIN_DEST ${rev:+at $rev}"
+    win_cargo build --release -q -p brandmask-cli 2>&1 | tr -d "\r" | { grep -v "^ *Compiling" || true; } | tee -a "$LOG"
+    win_dxc release
+    [[ -f "$WIN_DEST/target/release/brandmask.exe" ]] || { log "Windows build FAILED"; return 1; }
+}
+# win_bm ARGS...: the built brandmask.exe in WIN_DEST on DX12 (paths in ARGS: Windows form, or
+# relative to WIN_DEST). stdin passes through (e.g. a composed Y4M stream).
+win_bm() {
+    (cd "$WIN_DEST" && WGPU_BACKEND=dx12 WGPU_DX12_COMPILER="${WGPU_DX12_COMPILER:-dxc}" WSLENV="${WSLENV:+$WSLENV:}WGPU_BACKEND:WGPU_ADAPTER_NAME:WGPU_DX12_COMPILER:BRANDMASK_SUBGROUPS" ./target/release/brandmask.exe "$@")
+}

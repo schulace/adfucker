@@ -34,6 +34,7 @@ Usage: python train_student.py --pack P --teacher T.pt --arch s_plain --out C/ck
            --library L --spend TSV --cache C [--epochs 40] [--kd 1] [--emb 1] [--T 4]
 """
 import argparse
+import gc
 import json
 import math
 import os
@@ -50,7 +51,8 @@ from cls_common import (KIND_POS, MODELS, SOURCE_SEGMENT, Classifier, GpuUtil, H
 
 
 def build_store(crops_list, store, dev, chunk=4096):
-    """uint8 [N,store,store,3] on the GPU, area-downscaled from the 128 px packs (concatenated)."""
+    """uint8 [N,store,store,3] on the GPU, area-downscaled from the packs (concatenated; a pack already
+    at `store` px, ml/pack_resize.py, is copied as is)."""
     n = sum(len(c) for c in crops_list)
     out = torch.empty((n, store, store, 3), dtype=torch.uint8, device=dev)
     o = 0
@@ -189,6 +191,10 @@ def main():
         f"{n_extra} rendered views); variants seen in synth clips {len(seen_v)}/{labels.nv}")
     t0 = time.time()
     store = build_store(crops_list, a.store, dev)
+    # The packs are only read to build the GPU store: release the memory maps (otherwise their
+    # pages stay in the process's working set, ~15 GB for r2, for the whole run).
+    del crops_list
+    gc.collect()
     log(f"GPU store {store.numel() / 1e9:.2f} GB at {a.store} px ({time.time() - t0:.0f}s)")
     tv_t, td_t, tb_t = (torch.from_numpy(t).to(dev) for t in (tv, td, tb))
     w_t = torch.from_numpy(w).float().to(dev)
