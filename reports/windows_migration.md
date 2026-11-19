@@ -44,3 +44,15 @@ had a native Windows path. Target: everything lives and runs on Windows.
 | llvmpipe software runs (BM_SOFT) | WARP is the DX12 software adapter if ever needed |
 
 Python under ml/ already runs in the Windows venv (scripts called it through interop).
+
+## Status (2026-11-19)
+
+Done on Windows: repo + data copied; scripts ported (scripts/_job.sh replaces _tmux.sh: job tabs in
+the Windows Terminal window "brandmask", GPU lock logs/gpu.lock.d, DX12 + DXC env, M: movie share;
+_windows.sh builds in place); movie sources rewritten to M:/; movie fetch timeout is a watchdog
+thread (no coreutils `timeout`). Verified: `cargo test --release --workspace` on DX12 (129 passed,
+0 failed); bench30s run2 mean 18.4 ms (median 17.9, p90 23.5, p99 34.1) = WSL-era numbers; movie
+demo (reports/demo/before_after_port.mp4) identical to the last WSL-era build.
+Notes: DXC makes the retired `run` pipeline ~3x slower than FXC (run2 is faster with DXC, so DXC
+stays). The system SSD logged bad blocks during this move (two crashes): keep disk-heavy jobs serial.
+Left: delete the WSL copy once nothing else is needed from it.

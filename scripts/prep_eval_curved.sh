@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Curved-surface eval set: only cylinder and cloth logos, at least 80 px, 2560x1440.
 #   data/synth/eval_curved_fg    on real footage   data/synth/eval_curved_proc  procedural
-# Resumable. Runs in tmux window "eval-curved". Log: logs/eval-curved.log
+# Resumable. Runs in job window "eval-curved". Log: logs/eval-curved.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
-in_tmux_window eval-curved "$@"
+source scripts/_job.sh
+in_job_window eval-curved "$@"
 log "eval-curved: 16 fg + 8 proc clips x 8 frames, p_flat 0, min_px 80"
 cargo build --release -p brandmask-cli 2>&1 | tail -n 1 | tee -a "$LOG"
 bm=target/release/brandmask

@@ -7,11 +7,12 @@
 #   SYNTH_ROOT: dir of clip_* with frames/ and gt_sil/; RUN_A/RUN_B: dirs of clip_* with frames/
 set -euo pipefail
 synth="$1"; run_a="$2"; run_b="$3"; out="$4"; label_a="${5:-before}"; label_b="${6:-after}"
-font=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+# Windows font; in a filter graph the drive colon must be escaped (C\:/...).
+font='C\:/Windows/Fonts/segoeuib.ttf'
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 # Labels: ':' separates drawtext options, so colons in the text are escaped.
-label() { local t="${1//:/\\:}"; echo "drawtext=fontfile=$font:text='$t':x=24:y=20:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=10"; }
+label() { local t="${1//:/\\:}"; echo "drawtext=fontfile='$font':text='$t':x=24:y=20:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=10"; }
 parts=()
 for clip in "$synth"/clip_*; do
     c="$(basename "$clip")"
@@ -39,6 +40,7 @@ for clip in "$synth"/clip_*; do
     parts+=("$part")
     echo "composed $c"
 done
-printf "file '%s'\n" "${parts[@]}" > "$tmp/list.txt"
+# paths inside the list are read by the native ffmpeg: Windows form (C:/...)
+for p in "${parts[@]}"; do printf "file '%s'\n" "$(cygpath -m "$p")"; done > "$tmp/list.txt"
 ffmpeg -v error -y -f concat -safe 0 -i "$tmp/list.txt" -c copy "$out"
 echo "wrote $out"

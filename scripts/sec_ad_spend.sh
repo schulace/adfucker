@@ -17,7 +17,7 @@ for c in AdvertisingExpense MarketingAndAdvertisingExpense MarketingExpense; do
     sleep 0.3
   done
 done
-python3 -I - "$out" <<'PY'
+"$PY" -I - "$out" <<'PY'
 import json, sys, glob, os
 rows = {}
 for f in glob.glob(os.path.join(sys.argv[1], "*.json")):

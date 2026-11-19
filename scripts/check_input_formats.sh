@@ -16,14 +16,14 @@
 # `brandmask eval` against the clip's ground truth.
 #
 # Usage: scripts/check_input_formats.sh [--name N] [--out DIR] [--fps F] [--resume] CLIP... [-- run args...]
-#   --name    job / tmux window name (default input-check)
+#   --name    job / job window name (default input-check)
 #   --out     output root (default data/runs/<name>; one dir per clip)
 #   --resume  keep earlier results: reuse converted inputs and skip runs that finished
 #             (DONE marker and exit status 0 in the log); others are redone from scratch
 #   run args  passed to every run, e.g. --library data/library_bench --proposal M.json
 #             --scores C.json --masks-only
 # Env: BIN brandmask binary (default target/release/brandmask, rebuilt first).
-# Runs in tmux window <name> (BM_NO_TMUX=1: foreground). Log: logs/<name>.log.
+# Runs in job window <name> (BM_NO_WINDOW=1: foreground). Log: logs/<name>.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 all=("$@")
@@ -43,8 +43,8 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do clips+=("$1"); shift; done
 run_args=("$@")
 [[ ${#clips[@]} -gt 0 ]] || { echo "usage: scripts/check_input_formats.sh [--name N] [--out DIR] [--fps F] CLIP... [-- run args...]" >&2; exit 2; }
 name="${name:-input-check}"
-source scripts/_tmux.sh
-in_tmux_window "$name" "${all[@]}"
+source scripts/_job.sh
+in_job_window "$name" "${all[@]}"
 
 out="${out:-data/runs/$name}"
 bin="${BIN:-target/release/brandmask}"
@@ -58,7 +58,7 @@ log "check_input_formats '$name': clips=${clips[*]} out=$out fps=$fps run args: 
 # Compares run B with run A (both output dirs holding masks/ and detections.jsonl).
 compare() {
     local label="$1" a="$2" b="$3"
-    python3 - "$label" "$a" "$b" <<'EOF' | tee -a "$LOG"
+    "$PY" - "$label" "$a" "$b" <<'EOF' | tee -a "$LOG"
 import json, os, subprocess, sys
 label, a, b = sys.argv[1:4]
 

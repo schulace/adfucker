@@ -9,14 +9,14 @@
 #        weights: data/models/proposal_f<F><TAG>.json   cache: %USERPROFILE%\brandmask-ml\cache
 #      --cues adds the logo-cue planes: `brandmask cue-maps` writes clip/cues/*.png first.
 #
-# Runs in tmux window "train-proposal".
+# Runs in job window "train-proposal".
 # Usage: scripts/train_proposal.sh [--factors "8 16 32"] [--epochs N] [--clips-fg N] [--clips-proc N] [--blur S] [--cues] [--tag SUFFIX] [--batch N]
 # Log: logs/train-proposal.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_windows.sh
-in_tmux_window train-proposal "$@"
+in_job_window train-proposal "$@"
 
 factors="8 16 32"; epochs=40; clips_fg=280; clips_proc=120; blur=0; cues=0; tag=""; batch=32
 while [[ $# -gt 0 ]]; do
@@ -69,7 +69,7 @@ until "$venv_py" -c "import torch, numpy, PIL" >/dev/null 2>&1; do
 done
 
 mkdir -p data/models
-w() { wslpath -w "$1"; }
+w() { cygpath -w "$1"; }
 for f in $factors; do
     log "train factor $f -> data/models/proposal_f$f$tag.json"
     "$venv_py" "$(w ml/train_proposal.py)" \

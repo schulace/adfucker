@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# synth -> run -> eval on synthetic clips, in tmux window "eval-<name>", resumable.
+# synth -> run -> eval on synthetic clips, in job window "eval-<name>", resumable.
 # Each stage skips clips already finished (DONE markers), so re-running the same command
 # after an interruption continues where it stopped.
 #
@@ -17,8 +17,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 name="${1:-default}"
 [[ $# -gt 0 ]] && shift
-source scripts/_tmux.sh
-in_tmux_window "eval-$name" "$name" "$@"
+source scripts/_job.sh
+in_job_window "eval-$name" "$name" "$@"
 
 library=data/library_built; seed=1; clips=50; frames=60; size=2560x1440; backgrounds=""; profile=""
 while [[ $# -gt 0 ]]; do

@@ -7,7 +7,7 @@
 #   4. copies criterion's results back to reports/criterion-windows/
 #
 # Resumable: a GPU whose run finished is skipped (logs/bench-windows-<gpu>.done); delete the
-# marker to re-run it. Runs in tmux window "bench-windows".
+# marker to re-run it. Runs in job window "bench-windows".
 #
 # Usage: scripts/bench_windows.sh [--dest WSLPATH] [--gpus "nvidia=geforce amd=radeon"] [--only REGEX] [--tag NAME]
 #            [--test-pkg PKG] [--bench-pkg PKG] [--bench NAME] [--features LIST]
@@ -17,13 +17,13 @@
 #   --tag   suffix for per-GPU logs, done markers and baselines (default: none)
 #   --test-pkg / --bench-pkg / --bench   crate tested, crate + bench target benched
 #           (default: brandmask-gpu; brandmask-cli pipeline); --features: cargo features of both
-# Env BENCH_WINDOW: tmux window / log name (default bench-windows).
+# Env BENCH_WINDOW: job window / log name (default bench-windows).
 # Log: logs/bench-windows.log (per-GPU output: logs/bench-windows-<gpu>[-<tag>].log)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
+source scripts/_job.sh
 source scripts/_windows.sh
-in_tmux_window "${BENCH_WINDOW:-bench-windows}" "$@"
+in_job_window "${BENCH_WINDOW:-bench-windows}" "$@"
 
 dest=""
 gpus="nvidia=geforce amd=radeon"
@@ -77,7 +77,7 @@ for pair in $gpus; do
     log "$gpu: criterion ${filter[*]:-(all groups)} -> baseline $gpu"
     WGPU_ADAPTER_NAME="$name" win_cargo bench -p "$bench_pkg" --bench "$bench" "${feat[@]}" -- "${filter[@]}" --save-baseline "$gpu" 2>&1 | tee -a "$out" \
         || { log "$gpu: bench FAILED (see $out)"; continue; }
-    rsync -a "$WIN_DEST/target/criterion/" reports/criterion-windows/
+    mkdir -p reports/criterion-windows && cp -r "$WIN_DEST/target/criterion/." reports/criterion-windows/
     touch "logs/bench-windows-$gpu.done"
     log "$gpu: done ($out)"
     first=0

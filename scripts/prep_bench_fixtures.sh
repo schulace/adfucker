@@ -2,15 +2,15 @@
 # Builds the inputs for `cargo bench` (no timing here — benchmarks live in crates/cli/benches):
 #   data/library_bench       library built from the real fetched logos
 #   data/synth/bench         1440p synthetic clips composited from the real fetched logos
-# Runs in tmux window "bench-fixtures"; library builds and synth clips resume where they stopped.
+# Runs in job window "bench-fixtures"; library builds and synth clips resume where they stopped.
 #
 # Usage: scripts/prep_bench_fixtures.sh [--src DIR] [--clips N] [--frames N] [--size WxH] [--seed N]
 #   --src DIR   logo sources (default data/brands_bench, a checksum-verified snapshot of data/brands)
 # Log: logs/bench-fixtures.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
-in_tmux_window bench-fixtures "$@"
+source scripts/_job.sh
+in_job_window bench-fixtures "$@"
 
 src=data/brands_bench; clips=4; frames=30; size=2560x1440; seed=1
 while [[ $# -gt 0 ]]; do

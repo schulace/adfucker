@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end smoke test that needs no real logos: procedural stand-in logos ->
-# build-library -> eval_all (small clips). Runs in tmux window "demo".
+# build-library -> eval_all (small clips). Runs in job window "demo".
 # Usage: scripts/demo_procedural.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
-in_tmux_window demo "$@"
+source scripts/_job.sh
+in_job_window demo "$@"
 cargo build --release 2>&1 | tail -n 2 | tee -a "$LOG"
 bm=target/release/brandmask
 lib=data/library_procedural

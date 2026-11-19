@@ -3,13 +3,13 @@
 #   data/synth/eval2_fg    2560x1440, library logos on real footage (data/footage/frames)
 #   data/synth/eval2_proc  2560x1440, library logos on procedural backgrounds
 # Seeds differ from bench (1), calibration (404/505) and proposal training (101/202/303).
-# Resumable (finished clips are skipped). Runs in tmux window "eval2".
+# Resumable (finished clips are skipped). Runs in job window "eval2".
 # Usage: scripts/prep_eval2.sh [--clips-fg N] [--clips-proc N] [--frames N]
 # Log: logs/eval2.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/_tmux.sh
-in_tmux_window eval2 "$@"
+source scripts/_job.sh
+in_job_window eval2 "$@"
 
 clips_fg=20; clips_proc=8; frames=10
 while [[ $# -gt 0 ]]; do

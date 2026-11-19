@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use image::RgbImage;
@@ -117,16 +117,16 @@ fn resolved_input(source: &str) -> String {
 const FETCH_ATTEMPTS: u32 = 4;
 
 /// Wall-clock limit of one attempt (s): a stalled HTTP read can otherwise keep ffmpeg waiting
-/// for minutes, and every clip of a seg-pack chunk waits for its slowest fetch. Enforced with
-/// coreutils `timeout` (these tools run on Linux / WSL).
-const FETCH_TIMEOUT_S: u32 = 45;
+/// for minutes, and every clip of a seg-pack chunk waits for its slowest fetch. Enforced by a
+/// watchdog thread that kills ffmpeg (portable: no coreutils `timeout` on Windows).
+const FETCH_TIMEOUT_S: u64 = 45;
 
 fn fetch_once(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Vec<RgbImage>> {
     let input = resolved_input(&bg.source);
     let bars = bg.crop.as_deref().filter(|c| valid_crop(c)).map(|c| format!("crop={c},")).unwrap_or_default();
     let vf = format!("{bars}scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,crop={w}:{h},format=rgb24");
-    let mut cmd = Command::new("timeout");
-    cmd.args(["-k", "5", &FETCH_TIMEOUT_S.to_string(), "ffmpeg", "-v", "error", "-nostdin"]);
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-nostdin"]);
     if is_url(&bg.source) {
         // Fail instead of hanging on a stalled connection (microseconds); reconnect on drops.
         cmd.args(["-rw_timeout", "15000000", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "4"]);
@@ -134,6 +134,27 @@ fn fetch_once(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Vec<RgbI
     cmd.args(["-ss", &format!("{:.3}", bg.start_s), "-i", &input, "-an", "-sn", "-dn", "-frames:v", &n.to_string(), "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("spawning ffmpeg for a movie background")?;
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no ffmpeg stdout"))?;
+    let mut stderr = child.stderr.take().ok_or_else(|| anyhow!("no ffmpeg stderr"))?;
+    let err_reader = thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = stderr.read_to_end(&mut s);
+        s
+    });
+    // Kills ffmpeg at the deadline; the blocked read below then sees end of stream.
+    let watchdog = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(FETCH_TIMEOUT_S);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return (Ok(status), false),
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    return (child.wait(), true);
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(e) => return (Err(e), false),
+            }
+        }
+    });
     let frame_bytes = (w * h * 3) as usize;
     let mut frames = Vec::with_capacity(n);
     for _ in 0..n {
@@ -144,14 +165,19 @@ fn fetch_once(bg: &MovieBackground, n: usize, w: u32, h: u32) -> Result<Vec<RgbI
         frames.push(RgbImage::from_raw(w, h, buf).ok_or_else(|| anyhow!("frame buffer size"))?);
     }
     drop(stdout);
-    let out = child.wait_with_output().context("waiting for ffmpeg")?;
+    let (status, timed_out) = watchdog.join().map_err(|_| anyhow!("ffmpeg watchdog panicked"))?;
+    let status = status.context("waiting for ffmpeg")?;
+    let stderr = err_reader.join().unwrap_or_default();
     if frames.len() != n {
-        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        let mut err = String::from_utf8_lossy(&stderr).into_owned();
+        if timed_out {
+            err = format!("timed out after {FETCH_TIMEOUT_S} s; {err}");
+        }
         let err = match plex_token() {
             Some(t) => err.replace(t.as_str(), "<token>"),
             None => err,
         };
-        bail!("movie {:?} at {:.1} s: got {} of {n} frames (ffmpeg {}): {}", bg.name, bg.start_s, frames.len(), out.status, err.trim());
+        bail!("movie {:?} at {:.1} s: got {} of {n} frames (ffmpeg {}): {}", bg.name, bg.start_s, frames.len(), status, err.trim());
     }
     Ok(frames)
 }
