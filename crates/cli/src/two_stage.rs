@@ -50,6 +50,12 @@ pub struct TwoStageOptions {
     pub margin_frac: f64,
     /// Segments closer than this fraction of their height are merged (0 = off).
     pub merge_gap_frac: f32,
+    /// Masked segments with the same verdict at most this fraction of the smaller one's short
+    /// side apart share one hull (pieces of one logo; 0 = one hull per segment).
+    pub group_gap_frac: f64,
+    /// The hull is cut where it is farther than this fraction of the logo's short side from
+    /// every segment pixel (occluded parts); smaller = closer to the segment's shape.
+    pub hull_fill_frac: f64,
     /// Most crops classified per frame: new tracks first, then the stalest re-checks; the
     /// rest wait for later frames (keeps bursts of new tracks from spiking the frame time).
     pub max_classify_per_frame: usize,
@@ -111,21 +117,30 @@ fn iou(a: &[f32; 4], b: &[f32; 4]) -> f64 {
     inter / (area(a) + area(b) - inter).max(1e-9)
 }
 
-/// Mask job for one segment: its convex hull (frame px) grown by `margin`, cut down to the
-/// pixels within `margin` of the segment's own pixels (so concave shapes stay concave).
-fn segment_job(seg: &Segment, scale: [f64; 2], margin: f64, w: u32, h: u32, fill: Option<GpuFill>, seed: u32) -> Option<MaskJob> {
-    let [cx0, cy0, cx1, cy1] = seg.cells;
-    let cw = (cx1 - cx0) as usize;
+/// Mask job for a group of segments (pieces of one logo, see [`group_masked`]): the convex hull
+/// of all their cells (frame px) grown by `margin`, minus what lies farther than `fill` from
+/// every segment pixel. With `fill` a good fraction of the logo's size, letter gaps and counters
+/// are inside (a solid hull: a blurred wordmark stays unreadable), while a region hidden by an
+/// occluder, far from the visible pixels, is cut out (the hull is indented there).
+#[allow(clippy::too_many_arguments)]
+fn group_job(segs: &[&Segment], scale: [f64; 2], margin: f64, fill: f64, w: u32, h: u32, fill_mode: Option<GpuFill>, seed: u32) -> Option<MaskJob> {
     let mut corners = Vec::new();
-    for cy in 0..(cy1 - cy0) as usize {
-        for cx in 0..cw {
-            if seg.mask[cy * cw + cx] == 0 {
+    let mut bb = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for seg in segs {
+        let [cx0, cy0, cx1, _] = seg.cells;
+        let cw = (cx1 - cx0) as usize;
+        for (k, &v) in seg.mask.iter().enumerate() {
+            if v == 0 {
                 continue;
             }
-            let (x, y) = ((cx0 as usize + cx) as f64, (cy0 as usize + cy) as f64);
+            let (x, y) = ((cx0 as usize + k % cw) as f64, (cy0 as usize + k / cw) as f64);
             for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
                 corners.push(pt((x + dx) * scale[0], (y + dy) * scale[1]));
             }
+        }
+        for i in 0..2 {
+            bb[i] = bb[i].min(seg.bbox[i]);
+            bb[i + 2] = bb[i + 2].max(seg.bbox[i + 2]);
         }
     }
     let hull = convex_hull(&corners);
@@ -133,22 +148,34 @@ fn segment_job(seg: &Segment, scale: [f64; 2], margin: f64, w: u32, h: u32, fill
         return None;
     }
     let pad = margin.ceil() + 2.0;
-    let x0 = ((seg.bbox[0] as f64 - pad).floor().max(0.0)) as u32;
-    let y0 = ((seg.bbox[1] as f64 - pad).floor().max(0.0)) as u32;
-    let x1 = ((seg.bbox[2] as f64 + pad).ceil().min(w as f64)) as u32;
-    let y1 = ((seg.bbox[3] as f64 + pad).ceil().min(h as f64)) as u32;
+    let x0 = ((bb[0] as f64 - pad).floor().max(0.0)) as u32;
+    let y0 = ((bb[1] as f64 - pad).floor().max(0.0)) as u32;
+    let x1 = ((bb[2] as f64 + pad).ceil().min(w as f64)) as u32;
+    let y1 = ((bb[3] as f64 + pad).ceil().min(h as f64)) as u32;
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
     let (rw, rh) = (x1 - x0, y1 - y0);
-    // Segment pixels at frame resolution inside the ROI (nearest), grown by the margin.
-    let inside = GrayImage::from_fn(rw, rh, |x, y| {
-        let cx = ((x0 + x) as f64 / scale[0]).floor() as i64 - cx0 as i64;
-        let cy = ((y0 + y) as f64 / scale[1]).floor() as i64 - cy0 as i64;
-        let on = cx >= 0 && cy >= 0 && (cx as usize) < cw && (cy as u32) < cy1 - cy0 && seg.mask[cy as usize * cw + cx as usize] > 0;
-        Luma([if on { 255 } else { 0 }])
-    });
-    let grown = dilate(&inside, margin);
+    // Segment pixels at frame resolution inside the ROI (nearest), grown by `fill`.
+    let mut inside = GrayImage::new(rw, rh);
+    for seg in segs {
+        let [cx0, cy0, cx1, cy1] = seg.cells;
+        let cw = (cx1 - cx0) as usize;
+        let fx0 = ((cx0 as f64 * scale[0]).floor() as i64 - x0 as i64).max(0) as u32;
+        let fy0 = ((cy0 as f64 * scale[1]).floor() as i64 - y0 as i64).max(0) as u32;
+        let fx1 = (((cx1 as f64 * scale[0]).ceil() as i64 - x0 as i64).max(0) as u32).min(rw);
+        let fy1 = (((cy1 as f64 * scale[1]).ceil() as i64 - y0 as i64).max(0) as u32).min(rh);
+        for y in fy0..fy1 {
+            for x in fx0..fx1 {
+                let cx = ((x0 + x) as f64 / scale[0]).floor() as i64 - cx0 as i64;
+                let cy = ((y0 + y) as f64 / scale[1]).floor() as i64 - cy0 as i64;
+                if cx >= 0 && cy >= 0 && (cx as usize) < cw && (cy as u32) < cy1 - cy0 && seg.mask[cy as usize * cw + cx as usize] > 0 {
+                    inside.put_pixel(x, y, Luma([255]));
+                }
+            }
+        }
+    }
+    let grown = dilate(&inside, fill.max(margin));
     let exclude: Vec<u8> = grown.as_raw().iter().map(|&v| if v >= 128 { 0 } else { 255 }).collect();
     Some(MaskJob {
         roi: [x0, y0, rw, rh],
@@ -156,9 +183,57 @@ fn segment_job(seg: &Segment, scale: [f64; 2], margin: f64, w: u32, h: u32, fill
         rects: Vec::new(),
         exclude: Some(exclude),
         alpha_box: [x0, y0, x1 - 1, y1 - 1],
-        fill,
+        fill: fill_mode,
         seed,
     })
+}
+
+/// Groups of masked segments that are pieces of one logo: same verdict (`keys`, e.g. the brand,
+/// or unknown branding) and boxes at most `gap_frac` x the smaller segment's short side apart
+/// (letters of a wordmark the segmenter split). Grouping happens after classification and only
+/// shapes the mask; it does not merge what is classified. Returns groups of indices into `boxes`.
+fn group_masked(boxes: &[[f32; 4]], keys: &[Option<String>], gap_frac: f64) -> Vec<Vec<usize>> {
+    let n = boxes.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], i: usize) -> usize {
+        let mut r = i;
+        while p[r] != r {
+            r = p[r];
+        }
+        let mut j = i;
+        while p[j] != r {
+            let nx = p[j];
+            p[j] = r;
+            j = nx;
+        }
+        r
+    }
+    let short = |b: &[f32; 4]| (b[2] - b[0]).min(b[3] - b[1]) as f64;
+    for i in 0..n {
+        let Some(ki) = &keys[i] else { continue };
+        for j in (i + 1)..n {
+            if keys[j].as_ref() != Some(ki) {
+                continue;
+            }
+            let (a, b) = (&boxes[i], &boxes[j]);
+            let gx = (a[0].max(b[0]) - a[2].min(b[2])).max(0.0) as f64;
+            let gy = (a[1].max(b[1]) - a[3].min(b[3])).max(0.0) as f64;
+            if gap_frac > 0.0 && gx.max(gy) <= gap_frac * short(a).min(short(b)) {
+                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+                parent[ri] = rj;
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        if keys[i].is_some() {
+            let r = find(&mut parent, i);
+            groups.entry(r).or_default().push(i);
+        }
+    }
+    let mut out: Vec<Vec<usize>> = groups.into_values().collect();
+    out.sort();
+    out
 }
 
 /// Policy for one track's verdict: (masked?, brand for the log, matching rule).
@@ -318,16 +393,37 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
                 t.classified_at = idx;
             }
         }
-        // Policy, masks, log.
+        // Policy, then masks: masked pieces of one logo share one hull (group_masked, group_job).
         let time_s = idx as f64 / fps;
+        let decisions: Vec<(bool, String, Option<usize>)> = seg.segments.iter().enumerate().map(|(si, _)| decide(profile, tracks[seg_track[si].unwrap()].verdict().as_ref(), time_s)).collect();
+        let keys: Vec<Option<String>> = decisions.iter().map(|(m, b, _)| m.then(|| b.clone())).collect();
+        let boxes: Vec<[f32; 4]> = seg.segments.iter().map(|s| s.bbox).collect();
         let mut jobs = Vec::new();
+        let mut seg_box: Vec<Option<[f64; 4]>> = vec![None; seg.segments.len()];
+        for g in group_masked(&boxes, &keys, opts.group_gap_frac) {
+            let members: Vec<&Segment> = g.iter().map(|&si| &seg.segments[si]).collect();
+            let (mut gb0, mut gb1) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for m in &members {
+                gb0 = [gb0[0].min(m.bbox[0]), gb0[1].min(m.bbox[1])];
+                gb1 = [gb1[0].max(m.bbox[2]), gb1[1].max(m.bbox[3])];
+            }
+            let (gw, gh) = ((gb1[0] - gb0[0]) as f64, (gb1[1] - gb0[1]) as f64);
+            let margin = (opts.margin_frac * gw.max(gh)).max(4.0);
+            let fill = opts.hull_fill_frac * gw.min(gh);
+            let tid = tracks[seg_track[g[0]].unwrap()].id;
+            if let Some(job) = group_job(&members, seg.scale, margin, fill, w, h, Some(profile.fill.gpu()), (tid as u32) ^ (idx as u32).wrapping_mul(2654435761)) {
+                let b = [job.alpha_box[0] as f64, job.alpha_box[1] as f64, (job.alpha_box[2] + 1) as f64, (job.alpha_box[3] + 1) as f64];
+                for &si in &g {
+                    seg_box[si] = Some(b);
+                }
+                jobs.push(job);
+            }
+        }
         for (si, s) in seg.segments.iter().enumerate() {
             let t = &tracks[seg_track[si].unwrap()];
             let verdict = t.verdict();
-            let (masked, brand, rule) = decide(profile, verdict.as_ref(), time_s);
-            let margin = (opts.margin_frac * (s.bbox[2] - s.bbox[0]).max(s.bbox[3] - s.bbox[1]) as f64).max(4.0);
-            let job = if masked { segment_job(s, seg.scale, margin, w, h, Some(profile.fill.gpu()), (t.id as u32) ^ (idx as u32).wrapping_mul(2654435761)) } else { None };
-            let bbox = job.as_ref().map(|j| [j.alpha_box[0] as f64, j.alpha_box[1] as f64, (j.alpha_box[2] + 1) as f64, (j.alpha_box[3] + 1) as f64]);
+            let (masked, brand, rule) = decisions[si].clone();
+            let bbox = seg_box[si];
             dlog.write(&DetectionRecord {
                 frame: idx,
                 time_s,
@@ -350,7 +446,6 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
                 "accepted": verdict.as_ref().map(|v| v.0.accepted), "masked": masked,
             }))?;
             slog.write_all(b"\n")?;
-            jobs.extend(job);
         }
         tracks.retain(|t| idx - t.last_seen <= opts.max_missing);
         let (mask, out_frame) = timer.time("mask.gpu", || masker.render(&rgb, &jobs, sink.is_some()))?;
@@ -381,4 +476,54 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
     log(&format!("{}: {} frames at {}x{}, {:.1} ms/frame in the frame loop ({:.1} ms/frame incl. model load), {} crops classified", out.display(), idx, w, h, loop_ms / n, (total + models.load_ms) / n, classified));
     log(&format!("  stage busy time per frame: {}", format_breakdown(&stages, n)));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A segment at scale 1 (net px = frame px) from a `w`x`h` grid at (`x0`, `y0`).
+    fn seg(x0: u32, y0: u32, w: u32, h: u32, on: impl Fn(u32, u32) -> bool) -> Segment {
+        let mask: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| if on(x, y) { 255 } else { 0 }).collect();
+        let n = mask.iter().filter(|v| **v > 0).count() as u32;
+        Segment { bbox: [x0 as f32, y0 as f32, (x0 + w) as f32, (y0 + h) as f32], cells: [x0, y0, x0 + w, y0 + h], area_cells: n, area_px: n as f64, mean_prob: 0.9, max_prob: 0.9, mask }
+    }
+
+    #[test]
+    fn letters_with_one_verdict_group_others_do_not() {
+        let b = |x: f32| [x, 0.0, x + 10.0, 20.0];
+        let boxes = [b(0.0), b(12.0), b(24.0), b(36.0), b(300.0), b(48.0), b(60.0)];
+        let k = |s: &str| Some(s.to_string());
+        let keys = [k("jeep"), k("jeep"), k("jeep"), k("jeep"), k("jeep"), k("ford"), None];
+        let g = group_masked(&boxes, &keys, 0.6);
+        assert!(g.contains(&vec![0, 1, 2, 3]), "{g:?}");
+        assert!(g.contains(&vec![4]) && g.contains(&vec![5]), "{g:?}");
+        assert!(!g.iter().any(|x| x.contains(&6)), "unmasked segments are not grouped");
+        assert_eq!(group_masked(&boxes, &keys, 0.0).len(), 6, "gap 0: one hull per masked segment");
+    }
+
+    fn excluded(job: &MaskJob, x: u32, y: u32) -> bool {
+        let [x0, y0, rw, _] = job.roi;
+        job.exclude.as_ref().unwrap()[((y - y0) * rw + (x - x0)) as usize] > 0
+    }
+
+    #[test]
+    fn hull_is_solid_between_letters_and_indented_where_hidden() {
+        // Four letter strokes 4 px wide, 6 px apart: the gaps are filled.
+        let letters: Vec<Segment> = (0..4).map(|i| seg(20 + 10 * i, 20, 4, 30, |_, _| true)).collect();
+        let refs: Vec<&Segment> = letters.iter().collect();
+        let job = group_job(&refs, [1.0, 1.0], 2.0, 0.35 * 30.0, 200, 200, None, 1).unwrap();
+        for x in [26, 35, 45] {
+            assert!(!excluded(&job, x, 35), "gap at x {x} cut out");
+        }
+        // With the old behaviour (fill = margin) the gaps are cut out.
+        let hug = group_job(&refs, [1.0, 1.0], 2.0, 0.0, 200, 200, None, 1).unwrap();
+        assert!(excluded(&hug, 27, 35));
+        // An L of visible pixels (left column + top row of a 60x60 logo, the rest hidden): the
+        // hull spans the square, the hidden corner far from visible pixels is cut out.
+        let l = seg(20, 20, 60, 60, |x, y| x < 8 || y < 8);
+        let job = group_job(&[&l], [1.0, 1.0], 2.0, 0.35 * 60.0, 200, 200, None, 1).unwrap();
+        assert!(!excluded(&job, 35, 35), "near the visible part: masked");
+        assert!(excluded(&job, 70, 70), "hidden corner: indented");
+    }
 }

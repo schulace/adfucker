@@ -456,6 +456,14 @@ enum Cmd {
         /// Most crops classified per frame (new tracks first; the rest wait).
         #[arg(long, default_value_t = 16)]
         max_classify: usize,
+        /// Masked pieces with the same verdict at most this x their short side apart share one
+        /// hull (letters of a wordmark; 0 = one hull per segment).
+        #[arg(long, default_value_t = 0.6)]
+        group_gap: f64,
+        /// The hull is filled except where it is farther than this x the logo's short side from
+        /// the segment's pixels (occluded parts are cut out); 0 = hug the segment (old behaviour).
+        #[arg(long, default_value_t = 0.35)]
+        hull_fill: f64,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -893,7 +901,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, group_gap, hull_fill, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -912,6 +920,8 @@ fn main() -> Result<()> {
                 margin_frac: 0.04,
                 merge_gap_frac: merge_gap,
                 max_classify_per_frame: max_classify,
+                group_gap_frac: group_gap,
+                hull_fill_frac: hull_fill,
             };
             let inputs = resolve_inputs(&input, &out)?;
             let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();
