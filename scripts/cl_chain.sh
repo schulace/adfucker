@@ -45,6 +45,6 @@ if [[ ${f:-0} -lt 25 ]]; then log "less than 25 GB free on C:; not packing"; exi
 step cl-pack env BM_WIN_PREFIX=cl scripts/cls_distill.sh pack --name "$PACK" --sets "${P}_train_fg ${P}_train_foot ${mv_train[*]}"
 step cl-student env BM_WIN_PREFIX=cl scripts/cls_distill.sh student --pack "$GT_PACK $PACK" --teacher dino_r2 --run "$RUN:s_plain:1:4:teacher:30" --extra "--seg-ambig 0.25 --seg-min-frac 0.1 --seg-val-set ${P}_val_fg"
 step cl-eval env BM_WIN_PREFIX=cl scripts/cls_distill.sh eval --results results3 "$RUN"
-step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --gt-results "$OLD_RESULTS" "$OLD"
-step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --gt-results results3 "$RUN"
+step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --fit-set ${P}_val_fg --gt-results "$OLD_RESULTS" "$OLD"
+step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --fit-set ${P}_val_fg --gt-results results3 "$RUN"
 log "chain done (steps 1-5); next: export with the segment-fitted threshold, cl_e2e.sh new"
