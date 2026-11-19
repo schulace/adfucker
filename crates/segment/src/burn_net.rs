@@ -3,10 +3,9 @@
 //! embedded. The only module that names Burn / CubeCL types.
 
 use anyhow::{anyhow, ensure, Result};
-use burn::backend::wgpu::{init_device, CubeBackend, RuntimeOptions, WgpuSetup};
+use burn::backend::wgpu::CubeBackend;
 use burn::backend::Wgpu;
 use burn::tensor::{Device, Tensor};
-use cubecl_wgpu::{AutoCompiler, WgpuServer};
 
 use brandmask_gpu::GpuContext;
 
@@ -26,29 +25,20 @@ pub struct BurnSegNet {
     device: Device,
 }
 
-/// Buffer range of a Burn tensor, with the tensor itself and the managed resource as the pin.
-/// Flushes Burn's queued work first, so our later submissions see its results.
+/// The buffer of a Burn tensor, with the tensor itself as the pin. Resolving executes (queues)
+/// the fused ops that produce `t`, ahead of anything we launch on the client afterwards.
 fn tensor_buffer(t: &Tensor<4>) -> Result<NetBuffer> {
-    // Burn runs with op fusion (see Cargo.toml): resolving executes the fused ops that produce `t`.
     let fused = t.clone().try_into_primitive::<Wgpu>().map_err(|e| anyhow!("burn tensor is not a wgpu tensor: {e:?}"))?;
     let prim = fused.client.clone().resolve_tensor_float::<CubeBackend>(fused);
     ensure!(prim.is_contiguous() && prim.is_contiguous_buffer(), "burn tensor is not contiguous");
-    let client = prim.client.clone();
-    client.flush().map_err(|e| anyhow!("burn flush: {e:?}"))?;
-    let res = client.get_resource::<WgpuServer<AutoCompiler>>(prim.handle.clone()).map_err(|e| anyhow!("burn get_resource: {e:?}"))?;
-    let (buffer, offset, size) = {
-        let r = res.resource();
-        (r.buffer.clone(), r.offset, r.size)
-    };
-    Ok(NetBuffer::new(buffer, offset, size, Box::new((res, t.clone()))))
+    let len = t.dims().iter().product();
+    Ok(NetBuffer::new(prim.handle.clone(), len, Box::new(t.clone())))
 }
 
 impl BurnSegNet {
-    /// Burn on the context's device and queue (one shared queue: submission order is the
-    /// execution order between Burn's work and ours).
+    /// Burn on the context's runtime device (one client and queue with our kernels).
     pub fn new(ctx: &GpuContext) -> Result<BurnSegNet> {
-        let setup = WgpuSetup { instance: ctx.instance.clone(), adapter: ctx.adapter.clone(), device: ctx.device.clone(), queue: ctx.queue.clone(), backend: ctx.info.backend };
-        let device = Device::from(init_device(setup, RuntimeOptions::default()));
+        let device = Device::from(ctx.cube_device.clone());
         let model = model::Model::from_embedded(&device);
         Ok(BurnSegNet { model, device })
     }
@@ -62,7 +52,7 @@ impl SegNet for BurnSegNet {
     fn new_input(&self) -> Result<NetInput> {
         let t = Tensor::<4>::empty([1, 3, NET_H as usize, NET_W as usize], &self.device);
         let buffer = tensor_buffer(&t)?;
-        ensure!(buffer.size >= 3 * NET_W as u64 * NET_H as u64 * 4, "input buffer too small ({} bytes)", buffer.size);
+        ensure!(buffer.len >= 3 * NET_W as usize * NET_H as usize, "input buffer too small ({} f32s)", buffer.len);
         Ok(NetInput { buffer, tensor: Box::new(t) })
     }
 

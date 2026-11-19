@@ -624,7 +624,7 @@ dependencies = [
  "bytemuck",
  "criterion",
  "csv",
- "cubecl-wgpu",
+ "cubecl",
  "image",
  "safetensors 0.8.0",
  "serde",
@@ -640,7 +640,6 @@ dependencies = [
  "anyhow",
  "brandmask-classify",
  "brandmask-core",
- "brandmask-detect",
  "brandmask-eval",
  "brandmask-gpu",
  "brandmask-library",
@@ -648,9 +647,7 @@ dependencies = [
  "brandmask-policy",
  "brandmask-segment",
  "brandmask-synth",
- "brandmask-track",
  "clap",
- "criterion",
  "image",
  "rayon",
  "serde",
@@ -663,21 +660,6 @@ name = "brandmask-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "image",
- "nalgebra",
- "rayon",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "brandmask-detect"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "brandmask-core",
- "brandmask-gpu",
- "brandmask-library",
  "image",
  "nalgebra",
  "rayon",
@@ -705,8 +687,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "brandmask-core",
- "brandmask-library",
  "bytemuck",
+ "cubecl",
+ "cubecl-common",
+ "cubecl-runtime",
  "image",
  "pollster",
  "wgpu",
@@ -760,11 +744,10 @@ dependencies = [
  "burn-store",
  "bytemuck",
  "criterion",
- "cubecl-wgpu",
+ "cubecl",
  "image",
  "serde",
  "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -780,17 +763,6 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "brandmask-track"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "brandmask-core",
- "brandmask-detect",
- "image",
- "rayon",
 ]
 
 [[package]]

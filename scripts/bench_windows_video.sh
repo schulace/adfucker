@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Per-frame timing of the keyframe pipeline (brandmask run) and the two-stage pipeline
-# (brandmask run2) on one video, natively on Windows (RTX 3080 Ti, DX12). Masks only (no
-# frame writes), so the numbers are decode + pipeline. Holds logs/gpu.lock for the whole run
-# (scripts/_bench_quiet.sh reports other jobs still running).
-# Results: data/runs/<tag>-run and <tag>-run2 (timing.json, masks, detections.jsonl) copied
-# back from the Windows dest; summary in logs/bench-video-<tag>.log.
-# Usage: scripts/bench_windows_video.sh [--video data/synth/bench30s/bench30s.y4m (Y4M or PNG dir: no ffmpeg on Windows)] [--tag bench30s]
-#        [--dest DIR (default: build and run in the repo)] [--gpu geforce] [--modes run2 (default; run is retired)]
+# Per-frame timing of the two-stage pipeline (brandmask run2) on one video, natively on Windows
+# (DX12). Masks only (no frame writes), so the numbers are decode + pipeline. Holds the GPU lock
+# for the whole run (scripts/_bench_quiet.sh reports other jobs still running).
+# Results: data/runs/<tag>-run2 (timing.json, masks, detections.jsonl); summary in
+# logs/bench-video-<tag>.log.
+# Usage: scripts/bench_windows_video.sh [--video data/synth/bench30s/bench30s.y4m (Y4M or PNG dir)] [--tag bench30s]
+#        [--dest DIR (default: build and run in the repo)] [--gpu geforce] [--modes run2]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_job.sh
@@ -37,11 +36,7 @@ win_cargo build --release -q -p brandmask-cli 2>&1 | tr -d '\r' | tail -n 3 | te
 for mode in $modes; do
     out="data/runs/$tag-$mode"
     rm -rf "$WIN_DEST/$out"
-    if [[ $mode == run ]]; then
-        args=(run --library data/library_bench --proposal data/models/proposal_f8.json --scores data/models/score_calibration.json --keyframe-every 5)
-    else
-        args=(run2)
-    fi
+    args=(run2)
     log "$mode: waiting for gpu.lock"
     with_gpu_lock bash -c "
         source scripts/_job.sh; source scripts/_windows.sh; source scripts/_bench_quiet.sh; LOG='$LOG'; log() { :; }; win_init $dest

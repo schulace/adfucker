@@ -13,8 +13,6 @@ path = "src/main.rs"
 [dependencies]
 brandmask-core.workspace = true
 brandmask-library.workspace = true
-brandmask-detect.workspace = true
-brandmask-track.workspace = true
 brandmask-mask.workspace = true
 brandmask-policy.workspace = true
 brandmask-synth.workspace = true
@@ -30,9 +28,4 @@ clap.workspace = true
 rayon.workspace = true
 zip = { version = "=0.6.6", default-features = false }
 
-[dev-dependencies]
-criterion = "0.8"
 
-[[bench]]
-name = "pipeline"
-harness = false

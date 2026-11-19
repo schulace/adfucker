@@ -11,10 +11,10 @@
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
-use bytemuck::{Pod, Zeroable};
+use cubecl::prelude::*;
 
 use brandmask_core::geom::BBox;
-use brandmask_gpu::{wgpu, GpuContext, GpuRgb};
+use brandmask_gpu::{GpuContext, GpuRgb};
 
 use crate::burn_gpu::BurnGpu;
 use crate::model::CropBatch;
@@ -38,34 +38,74 @@ pub fn crop_square(b: &BBox) -> CropSquare {
     CropSquare { x: (cx - s / 2.0).round_ties_even() as i32, y: (cy - s / 2.0).round_ties_even() as i32, side: s as u32 }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct CropParams {
-    fw: u32,
-    fh: u32,
-    side: u32,
-    n: u32,
-    scale: f32,
-    _pad: [u32; 3],
+mod kernel {
+    use cubecl::prelude::*;
+
+    use brandmask_gpu::frame::kernel::byte_at;
+
+    /// Square frame crops -> `side` x `side` planar RGB floats (one NCHW crop after another),
+    /// area resampled: each output pixel is the mean of the crop pixels it covers, with
+    /// fractional weights at its edges (PIL Image.BOX). Crop pixels outside the frame repeat
+    /// the nearest edge pixel. Value = byte * scale. One unit per output pixel (x, y) and crop
+    /// (z). `squares`: top-left x, y (frame px, may be negative) and side per crop.
+    #[cube(launch)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn crop_area(rgb: &[u32], squares: &[i32], dst: &mut [f32], fw: u32, fh: u32, side: u32, n: u32, scale: f32) {
+        let ox = ABSOLUTE_POS_X;
+        let oy = ABSOLUTE_POS_Y;
+        let k = ABSOLUTE_POS_Z;
+        if ox >= side || oy >= side || k >= n {
+            terminate!();
+        }
+        let sq_x = squares[(3 * k) as usize];
+        let sq_y = squares[(3 * k + 1) as usize];
+        let s = u32::cast_from(squares[(3 * k + 2) as usize]);
+        let step = f32::cast_from(s) / f32::cast_from(side);
+        let ax = f32::cast_from(ox) * step;
+        let bx = f32::cast_from(ox + 1) * step;
+        let ay = f32::cast_from(oy) * step;
+        let by = f32::cast_from(oy + 1) * step;
+        let mut r = 0.0f32;
+        let mut g = 0.0f32;
+        let mut b = 0.0f32;
+        let y_last = u32::min(u32::cast_from(f32::ceil(by)), s);
+        let x_last = u32::min(u32::cast_from(f32::ceil(bx)), s);
+        for y in u32::cast_from(f32::floor(ay))..y_last {
+            let wy = f32::min(by, f32::cast_from(y + 1)) - f32::max(ay, f32::cast_from(y));
+            let fy = u32::cast_from(i32::clamp(sq_y + i32::cast_from(y), 0, i32::cast_from(fh) - 1));
+            for x in u32::cast_from(f32::floor(ax))..x_last {
+                let w = wy * (f32::min(bx, f32::cast_from(x + 1)) - f32::max(ax, f32::cast_from(x)));
+                let fx = u32::cast_from(i32::clamp(sq_x + i32::cast_from(x), 0, i32::cast_from(fw) - 1));
+                let o = 3 * (fy * fw + fx);
+                r += w * f32::cast_from(byte_at(rgb, o));
+                g += w * f32::cast_from(byte_at(rgb, o + 1));
+                b += w * f32::cast_from(byte_at(rgb, o + 2));
+            }
+        }
+        let f = scale / (step * step);
+        let plane = side * side;
+        let i = 3 * k * plane + oy * side + ox;
+        dst[i as usize] = r * f;
+        dst[(i + plane) as usize] = g * f;
+        dst[(i + 2 * plane) as usize] = b * f;
+    }
 }
 
 /// Writes area-resampled crops of a GPU frame into Burn tensors.
 pub struct GpuCropper {
     gpu: BurnGpu,
-    pipe: wgpu::ComputePipeline,
 }
 
 impl GpuCropper {
     pub fn new(gpu: &BurnGpu) -> GpuCropper {
-        GpuCropper { pipe: gpu.ctx.pipeline("crop-area", include_str!("shaders/crop_area.wgsl")), gpu: gpu.clone() }
+        GpuCropper { gpu: gpu.clone() }
     }
 
     fn ctx(&self) -> &Arc<GpuContext> {
         &self.gpu.ctx
     }
 
-    /// Crops of `boxes` (frame px) at `side` x `side`, values u8 / 255. The frame's upload
-    /// must have been submitted already.
+    /// Crops of `boxes` (frame px) at `side` x `side`, values u8 / 255.
     pub fn crops(&self, frame: &GpuRgb, boxes: &[BBox], side: usize) -> Result<CropBatch> {
         let squares: Vec<CropSquare> = boxes.iter().map(crop_square).collect();
         self.crops_at(frame, &squares, side)
@@ -75,31 +115,27 @@ impl GpuCropper {
     pub fn crops_at(&self, frame: &GpuRgb, squares: &[CropSquare], side: usize) -> Result<CropBatch> {
         let n = squares.len();
         ensure!(n > 0, "no crops");
-        ensure!(n <= self.ctx().limits.max_compute_workgroups_per_dimension as usize, "{n} crops in one batch (max {})", self.ctx().limits.max_compute_workgroups_per_dimension);
+        ensure!(n <= u16::MAX as usize, "{n} crops in one batch (max {})", u16::MAX);
         ensure!(side > 0 && squares.iter().all(|q| q.side > 0), "empty crop");
         let out = self.gpu.empty([n, 3, side, side]);
-        let sq: Vec<[i32; 4]> = squares.iter().map(|q| [q.x, q.y, q.side as i32, 0]).collect();
-        let params = self.ctx().uniform("crop-params", &CropParams { fw: frame.w, fh: frame.h, side: side as u32, n: n as u32, scale: 1.0 / 255.0, _pad: [0; 3] });
-        let squares_buf = self.ctx().storage_init("crop-squares", &sq);
-        self.gpu.with_binding(&out, |dst| {
-            let ctx = self.ctx();
-            let entries = [
-                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: frame.buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: squares_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: dst },
-            ];
-            let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("crop-area"), layout: &self.pipe.get_bind_group_layout(0), entries: &entries });
-            let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("crop-area") });
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("crop-area"), timestamp_writes: None });
-                pass.set_pipeline(&self.pipe);
-                pass.set_bind_group(0, &bg, &[]);
-                let g = (side as u32).div_ceil(8);
-                pass.dispatch_workgroups(g, g, n as u32);
-            }
-            ctx.queue.submit([enc.finish()]);
-        })?;
+        let sq: Vec<i32> = squares.iter().flat_map(|q| [q.x, q.y, q.side as i32]).collect();
+        let ctx = self.ctx();
+        let squares_buf = ctx.upload(&sq);
+        let (dst, len) = self.gpu.buffer(&out)?;
+        let g = (side as u32).div_ceil(8);
+        kernel::crop_area::launch(
+            &ctx.client,
+            CubeCount::Static(g, g, n as u32),
+            CubeDim::new_3d(8, 8, 1),
+            ctx.arg(&frame.buf, frame.words() as usize),
+            ctx.arg(&squares_buf, sq.len()),
+            ctx.arg(&dst, len),
+            frame.w,
+            frame.h,
+            side as u32,
+            n as u32,
+            1.0 / 255.0,
+        );
         Ok(CropBatch { t: out })
     }
 }

@@ -1,48 +1,29 @@
 //! `brandmask` command-line tool.
 
 mod bg_ignore;
-mod calibrate;
 mod classify;
 mod compose;
-mod cue_maps;
+mod inputs;
 mod npz;
-mod prune;
-mod run;
 mod seg_pack;
 mod seg_crops;
 mod segment;
-mod trace_frame;
 mod two_stage;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use image::{Rgb, RgbImage};
 
 use brandmask_classify::levels::{DEFAULT_BRANDS_CSV, DEFAULT_GROUPS_FILE};
 use brandmask_classify::{Level, DEFAULT_MODEL_DIR};
-use brandmask_core::geom::{pt, Pt};
 use brandmask_core::ids::VariantId;
-use brandmask_core::frame::{YuvMatrix, YuvRange};
-use brandmask_core::raster::to_gray;
-use brandmask_core::video::{RawSpec, SourceOptions};
-use brandmask_core::warp::Warp;
-use brandmask_detect::calibration::ScoreCalibration;
-use brandmask_detect::proposal::{Heatmap, ProposalModel, NATIVE_W};
-use brandmask_detect::{default_extractor_name, library_extractor_by_name, DetectorConfig};
+use brandmask_core::video::SourceOptions;
 use brandmask_eval::seg::{evaluate_footage, evaluate_segmentation};
 use brandmask_eval::{evaluate, EvalConfig};
-use brandmask_gpu::{GpuContext, GpuFrameOps, GpuMasker};
-use brandmask_library::build::write_manifest;
-use brandmask_library::contact_sheet::write_contact_sheet;
-use brandmask_library::edges::EdgeConfig;
-use brandmask_library::raster_ref::RasterOptions;
-use brandmask_library::{build_library, BuildOptions, Library};
-use brandmask_mask::{region_geometry, template_hulls, HullConfig, RegionConfig};
+use brandmask_library::Library;
 use brandmask_policy::Profile;
 use brandmask_segment::SegmentConfig;
 use brandmask_synth::background::{Background, FrameDirBackground, ProceduralBackground};
@@ -51,7 +32,7 @@ use brandmask_synth::movie::{assign as assign_movie, load_movies};
 use brandmask_synth::{run_synth, ClipBackground, SynthConfig, SynthTemplate};
 
 use crate::classify::ClassifyOptions;
-use crate::run::{make_detector, resolve_inputs, RunOptions, Runner};
+use crate::inputs::resolve_inputs;
 
 #[derive(Parser)]
 #[command(name = "brandmask", version, about = "Detect and mask known brand logos in video (classical CV)")]
@@ -77,29 +58,6 @@ enum Cmd {
         n: usize,
         #[arg(long, default_value_t = 7)]
         seed: u64,
-    },
-    /// Build the logo library: templates, variants, ASIFT feature index, edge templates, contact sheet.
-    BuildLibrary {
-        #[arg(long, default_value = "data/brands")]
-        src: PathBuf,
-        #[arg(long, default_value = "data/library_built")]
-        out: PathBuf,
-        /// Feature extractor (orb-lite).
-        #[arg(long)]
-        extractor: Option<String>,
-        /// Skip keypoint features (templates, texture routing and edge templates only).
-        #[arg(long)]
-        no_features: bool,
-        #[arg(long)]
-        force: bool,
-        #[arg(long, default_value_t = 800)]
-        max_side: u32,
-        /// In-plane rotation step (degrees) of the shape matcher's edge templates.
-        #[arg(long, default_value_t = 10.0)]
-        shape_rot_step: f64,
-        /// Shape templates cover rotations within +-this many degrees of upright (180 = all).
-        #[arg(long, default_value_t = 90.0)]
-        shape_max_rot: f64,
     },
     /// Generate synthetic clips with exact ground-truth masks.
     Synth {
@@ -139,182 +97,6 @@ enum Cmd {
         /// streamed when the clips are used, only the overlay is written (overlay/, no frames/).
         #[arg(long, conflicts_with = "backgrounds")]
         movies: Option<PathBuf>,
-    },
-    /// Detect, track and mask logos in a video, PNG frame dir, y4m / raw frames, or a synth root.
-    #[command(after_help = "Raw input examples:\n  \
-        ffmpeg -i in.mkv -f rawvideo -pix_fmt nv12 - | brandmask run --input - --raw 2560x1440:nv12:30 --out out\n  \
-        ffmpeg -i in.mkv -f yuv4mpegpipe - | brandmask run --input - --out out\n  \
-        brandmask run --input clip.nv12 --raw 2560x1440:nv12:30 --out out\n  \
-        brandmask run --input clip.y4m --out out")]
-    Run {
-        #[arg(long, default_value = "data/library_built")]
-        library: PathBuf,
-        /// A synth root (clip_*/frames), a PNG frame dir, a .y4m file (YUV4MPEG2), a file of
-        /// headerless raw frames (with --raw), any other video file (decoded by ffmpeg,
-        /// passing YUV through), or `-` for stdin (raw frames with --raw, else YUV4MPEG2).
-        #[arg(long)]
-        input: PathBuf,
-        /// Headerless raw frames: WxH:format[:fps], e.g. 2560x1440:nv12:30. Formats: rgb24,
-        /// bgr24, rgba, bgra, gray, nv12, i420 (yuv420p), i444 (yuv444p); tightly packed,
-        /// planes back to back. Without fps, --fps applies.
-        #[arg(long, value_name = "WxH:FORMAT[:FPS]")]
-        raw: Option<RawSpec>,
-        /// YUV -> RGB matrix for YUV input (bt601 | bt709). Default: the stream's tag (ffmpeg
-        /// inputs), else bt709 above 576 rows, bt601 below.
-        #[arg(long)]
-        yuv_matrix: Option<YuvMatrix>,
-        /// YUV range (limited | full). Default: the stream's tag / y4m XCOLORRANGE, else limited.
-        #[arg(long)]
-        yuv_range: Option<YuvRange>,
-        /// Have ffmpeg convert video files to rgb24 on the CPU instead of passing YUV
-        /// through to the GPU converter.
-        #[arg(long)]
-        ffmpeg_rgb: bool,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long)]
-        profile: Option<PathBuf>,
-        #[arg(long)]
-        extractor: Option<String>,
-        #[arg(long, default_value_t = 5)]
-        keyframe_every: usize,
-        /// Branding-region proposal model (data/models/proposal_f*.json): matchers only run
-        /// in the regions it proposes.
-        #[arg(long)]
-        proposal: Option<PathBuf>,
-        /// Score calibration (calibrate-scores): keypoint and shape scores become comparable
-        /// probabilities before NMS and tracking.
-        #[arg(long)]
-        scores: Option<PathBuf>,
-        /// With --scores: drop detections less likely than this to be correct.
-        #[arg(long, default_value_t = 0.3)]
-        min_confidence: f64,
-        /// Detect and track at this longest side (e.g. 1280); masks stay full resolution.
-        #[arg(long)]
-        work_side: Option<u32>,
-        /// Run all stages in sequence on one thread (default: decode, keyframe detection and
-        /// writing on their own threads, overlapped; identical output).
-        #[arg(long)]
-        serial: bool,
-        /// Override a detector setting, key=value (repeatable; ablations).
-        #[arg(long = "set")]
-        set: Vec<String>,
-        #[arg(long, default_value_t = 30.0)]
-        fps: f64,
-        /// Disable occlusion indents (always cover the full hull).
-        #[arg(long)]
-        no_occlusion: bool,
-        /// Only write masks/log (no filled frames).
-        #[arg(long)]
-        masks_only: bool,
-        /// Encode filled frames to masked.mp4 (needs ffmpeg) instead of PNGs.
-        #[arg(long)]
-        video: bool,
-        #[arg(long)]
-        force: bool,
-    },
-    /// Still-image detection (M3): writes an overlay PNG and prints detections.
-    DetectImage {
-        #[arg(long, default_value = "data/library_built")]
-        library: PathBuf,
-        #[arg(long)]
-        image: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long)]
-        extractor: Option<String>,
-    },
-    /// Logo-cue planes of the proposal net for every frame of synth clips (for training
-    /// `ml/train_proposal.py --cues`): clip/cues/<frame>.png.
-    CueMaps {
-        /// Synth roots with clip_*/frames.
-        roots: Vec<PathBuf>,
-        /// Proposal-net downscale factor relative to 2560x1440.
-        #[arg(long, default_value_t = 8)]
-        factor: u32,
-        /// Rewrite existing maps.
-        #[arg(long)]
-        force: bool,
-    },
-    /// Branding-region proposal recall on synth clips: share of logo instances whose visible
-    /// pixels are >= 90% inside proposed cells, at several proposal-area budgets.
-    ProposalEval {
-        #[arg(long)]
-        model: PathBuf,
-        /// Synth root with clip_*/frames, gt_inst.
-        #[arg(long)]
-        gt: PathBuf,
-        /// Proposal-area budgets (fraction of the frame), comma-separated.
-        #[arg(long, default_value = "0.03,0.05,0.1,0.2,0.3")]
-        budgets: String,
-        /// Every n-th frame of each clip.
-        #[arg(long, default_value_t = 1)]
-        every: usize,
-        /// Write 4 previews (frame + proposed regions | heatmap | correct mask) of the frames
-        /// with the most missed logos at the detector's threshold to this directory.
-        #[arg(long)]
-        previews: Option<PathBuf>,
-    },
-    /// Fit the per-branch score calibration (keypoint vs shape scores -> probability of a
-    /// correct detection) on labelled synth clips. Use clips other than the eval set.
-    CalibrateScores {
-        #[arg(long, default_value = "data/library_built")]
-        library: PathBuf,
-        /// Synth roots with clip_*/frames + labels.jsonl.
-        #[arg(long, num_args = 1.., required = true)]
-        gt: Vec<PathBuf>,
-        #[arg(long, default_value = "data/models/score_calibration.json")]
-        out: PathBuf,
-        /// Calibrate the detector as it will run: gated by this proposal model.
-        #[arg(long)]
-        proposal: Option<PathBuf>,
-        /// Every n-th frame of each clip (each is detected as a keyframe).
-        #[arg(long, default_value_t = 2)]
-        every: usize,
-        #[arg(long)]
-        extractor: Option<String>,
-    },
-    /// One keyframe through the pipeline with tracing: every host-side intermediate as an
-    /// image, trace.json, and an index.html flowchart of the steps.
-    TraceFrame {
-        #[arg(long, default_value = "data/library_built")]
-        library: PathBuf,
-        /// A frame PNG (from a synth clip: its ground truth is shown too).
-        #[arg(long)]
-        image: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long)]
-        proposal: Option<PathBuf>,
-        #[arg(long)]
-        scores: Option<PathBuf>,
-        #[arg(long)]
-        extractor: Option<String>,
-    },
-    /// Find "hub" index entries (descriptors that keep matching plain background) on
-    /// logo-free footage and write a mask that leaves them out of the index.
-    PruneIndex {
-        #[arg(long, default_value = "data/library_built")]
-        library: PathBuf,
-        /// Directory of background clips (frame dirs), e.g. data/footage/frames.
-        #[arg(long)]
-        backgrounds: PathBuf,
-        /// Skip the first N clips (keep eval backgrounds out of the pruning).
-        #[arg(long, default_value_t = 20)]
-        skip_clips: usize,
-        #[arg(long, default_value_t = 8)]
-        frames_per_clip: usize,
-        /// Entries with at least this many background votes are hubs.
-        #[arg(long, default_value_t = 4)]
-        max_hits: u32,
-        /// Never remove more than this fraction of one variant's entries.
-        #[arg(long, default_value_t = 0.5)]
-        max_frac: f64,
-        #[arg(long)]
-        extractor: Option<String>,
-        /// Output directory (hub_mask.bin is written there).
-        #[arg(long)]
-        out: PathBuf,
     },
     /// Stage-1 segmenter ("this is branding" pixels) over frame dirs: masks, maps, segments.
     Segment {
@@ -578,23 +360,6 @@ fn stamp(msg: &str) {
     println!("[{t}] {msg}");
 }
 
-fn cmd_build_library(src: &Path, out: &Path, extractor: Option<String>, no_features: bool, force: bool, max_side: u32, shape_rot_step: f64, shape_max_rot: f64) -> Result<()> {
-    let edges = EdgeConfig { rot_step_deg: shape_rot_step, max_rot_deg: shape_max_rot, ..Default::default() };
-    let opts = BuildOptions { raster: RasterOptions { max_side, ..Default::default() }, edges, force, ..Default::default() };
-    let ex = if no_features { None } else { Some(library_extractor_by_name(extractor.as_deref().unwrap_or(default_extractor_name()))?) };
-    stamp(&format!("building library {} -> {} (features: {})", src.display(), out.display(), ex.as_ref().map(|e| e.name().to_string()).unwrap_or_else(|| "none".into())));
-    let s = build_library(src, out, &opts, ex.as_deref())?;
-    for (n, e) in &s.failed {
-        stamp(&format!("FAILED {n}: {e}"));
-    }
-    stamp(&format!("built {}, skipped {} (already done), failed {}", s.built.len(), s.skipped.len(), s.failed.len()));
-    write_manifest(out)?;
-    let lib = Library::load(out)?;
-    write_contact_sheet(&lib, out)?;
-    stamp(&format!("contact sheet: {}", out.join("contact_sheet.html").display()));
-    Ok(())
-}
-
 fn background_dirs(root: &Path) -> Result<Vec<PathBuf>> {
     let mut v: Vec<PathBuf> = fs::read_dir(root)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect();
     v.sort();
@@ -646,226 +411,6 @@ fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize,
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_run(library: &Path, input: &Path, source: SourceOptions, out: &Path, profile: Option<PathBuf>, extractor: Option<String>, keyframe_every: usize, proposal: Option<&Path>, scores: Option<&Path>, min_confidence: f64, work_side: Option<u32>, serial: bool, set: &[String], fps: f64, no_occlusion: bool, masks_only: bool, video: bool, force: bool) -> Result<()> {
-    let lib = Library::load(library)?;
-    let profile = match profile {
-        Some(p) => Profile::load(&p)?,
-        None => Profile::default(),
-    };
-    let mut detector = make_detector(&lib, extractor.as_deref().unwrap_or(default_extractor_name()), proposal)?;
-    if let Some(p) = scores {
-        let cal = ScoreCalibration::load(p)?;
-        stamp(&format!("score calibration: {} (fitted on {}), min confidence {min_confidence}", p.display(), cal.fitted_on));
-        detector.set_calibration(cal);
-        detector.cfg.min_confidence = min_confidence;
-    }
-    for kv in set {
-        detector.cfg.set(kv)?;
-        stamp(&format!("detector setting {kv}"));
-    }
-    if !detector.has_keypoint_index() {
-        stamp("warning: library has no keypoint features (built with --no-features?); only the shape matcher will run");
-    }
-    let opts = RunOptions { keyframe_every, fps, occlusion: !no_occlusion, write_frames: !masks_only, video_out: video, force, work_side, pipelined: !serial, source };
-    let mut runner = Runner::new(&lib, detector, profile, opts);
-    let jobs = resolve_inputs(input, out)?;
-    stamp(&format!("run: {} input(s) -> {}", jobs.len(), out.display()));
-    for (i, (src, dst)) in jobs.iter().enumerate() {
-        stamp(&format!("[{}/{}] {}", i + 1, jobs.len(), src.display()));
-        runner.run_clip(src, dst, &mut |m| stamp(m)).with_context(|| format!("processing {}", src.display()))?;
-    }
-    stamp("run done");
-    Ok(())
-}
-
-fn cmd_detect_image(library: &Path, image: &Path, out: &Path, extractor: Option<String>) -> Result<()> {
-    let lib = Library::load(library)?;
-    let det = make_detector(&lib, extractor.as_deref().unwrap_or(default_extractor_name()), None)?;
-    let img = image::open(image)?.to_rgb8();
-    let gray = to_gray(&img);
-    let dets = det.detect(&gray, Some(&img))?;
-    let mut overlay: RgbImage = img.clone();
-    let rcfg = RegionConfig::default();
-    let masker = GpuMasker::new(det.frame_ops().ctx().clone(), rcfg.feather_px as f32);
-    let mut jobs = Vec::new();
-    for d in &dets {
-        let e = &lib.entries[d.variant];
-        let hulls = template_hulls(&e.template.silhouette, &HullConfig::default(), e.template.hull_override.as_ref());
-        if let Some(g) = region_geometry(&hulls, &d.geometry, img.width(), img.height(), &rcfg) {
-            jobs.push(g.job(None, None, 0));
-        }
-        let c: Pt = d.geometry.map(&pt(e.template.width() / 2.0, e.template.height() / 2.0));
-        println!("{} {:?} score={:.1} inliers={} coverage={:.2} model={} centre=({:.0},{:.0})", d.id, d.source, d.score, d.inliers.len(), d.coverage, d.geometry.kind_name(), c.x, c.y);
-    }
-    let mask = masker.masks_only(img.width(), img.height(), &jobs)?;
-    for (x, y, p) in overlay.enumerate_pixels_mut() {
-        let a = mask.get_pixel(x, y)[0] as f32 / 255.0 * 0.55;
-        *p = Rgb([(p[0] as f32 * (1.0 - a) + 255.0 * a) as u8, (p[1] as f32 * (1.0 - a)) as u8, (p[2] as f32 * (1.0 - a)) as u8]);
-    }
-    overlay.save(out)?;
-    println!("{} detections; overlay -> {}", dets.len(), out.display());
-    Ok(())
-}
-
-/// Per frame: the heatmap and, per logo instance, its (cell, visible px) pairs and size
-/// (sqrt of visible native px); plus the frame path.
-type ProposalFrame = (Heatmap, Vec<(Vec<(usize, u32)>, f64)>, PathBuf);
-
-/// Instances of one frame with >= 90% of their visible px inside the region mask.
-fn proposal_hits(insts: &[(Vec<(usize, u32)>, f64)], inside: &[bool]) -> Vec<bool> {
-    insts
-        .iter()
-        .map(|(inst, _)| {
-            let (on, tot) = inst.iter().fold((0u32, 0u32), |(on, tot), &(c, n)| (on + if inside[c] { n } else { 0 }, tot + n));
-            on as f64 >= 0.9 * tot as f64
-        })
-        .collect()
-}
-
-/// frame + proposed region boxes | heatmap | correct mask, each at 1/4 size.
-fn proposal_preview(frame: &Path, heat: &Heatmap, thresh: f32, out: &Path) -> Result<()> {
-    let rgb = image::open(frame)?.to_rgb8();
-    let sil_path = frame.parent().and_then(|d| d.parent()).map(|c| c.join("gt_sil").join(frame.file_name().unwrap())).context("frame path")?;
-    let sil = image::open(sil_path)?.to_luma8();
-    let (w, h) = (rgb.width() / 4, rgb.height() / 4);
-    let small = image::imageops::resize(&rgb, w, h, image::imageops::FilterType::Triangle);
-    let mut sheet = RgbImage::new(3 * w + 8, h);
-    image::imageops::replace(&mut sheet, &small, 0, 0);
-    let k = heat.cell_px / 4.0;
-    for r in heat.region_cells(thresh, 1) {
-        let (x0, y0, x1, y1) = ((r.0 as f64 * k) as u32, (r.1 as f64 * k) as u32, (((r.2 + 1) as f64 * k) as u32).min(w - 1), (((r.3 + 1) as f64 * k) as u32).min(h - 1));
-        for x in x0..=x1 {
-            for y in [y0, y1] {
-                sheet.put_pixel(x, y, Rgb([255, 40, 40]));
-            }
-        }
-        for y in y0..=y1 {
-            for x in [x0, x1] {
-                sheet.put_pixel(x, y, Rgb([255, 40, 40]));
-            }
-        }
-    }
-    for y in 0..h {
-        for x in 0..w {
-            let (cx, cy) = (((x as f64 / k) as usize).min(heat.grid_w as usize - 1), ((y as f64 / k) as usize).min(heat.grid_h as usize - 1));
-            let v = (heat.probs[cy * heat.grid_w as usize + cx] * 255.0) as u8;
-            sheet.put_pixel(w + 4 + x, y, Rgb([v, v, v]));
-            let m = sil.get_pixel((x * 4).min(sil.width() - 1), (y * 4).min(sil.height() - 1))[0];
-            sheet.put_pixel(2 * w + 8 + x, y, Rgb([m, m, m]));
-        }
-    }
-    sheet.save(out)?;
-    Ok(())
-}
-/// Instance-size rows of `proposal-eval` (sqrt of visible native px).
-const SIZE_BINS: [(f64, f64); 4] = [(0.0, 40.0), (40.0, 80.0), (80.0, 200.0), (200.0, f64::MAX)];
-
-fn cmd_proposal_eval(model: &Path, gt: &Path, budgets: &str, every: usize, previews: Option<&Path>) -> Result<()> {
-    let budgets: Vec<f64> = budgets.split(',').map(|b| b.trim().parse::<f64>()).collect::<Result<_, _>>().context("--budgets")?;
-    let gpu = Arc::new(GpuContext::new()?);
-    let ops = GpuFrameOps::new(gpu.clone());
-    let m = ProposalModel::load(model, gpu)?;
-    stamp(&format!("proposal model {} (factor {}, cell {}): GPU matches the PyTorch selftest", model.display(), m.factor, m.cell));
-    let mut frames: Vec<ProposalFrame> = Vec::new();
-    let mut clips: Vec<PathBuf> = fs::read_dir(gt)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("DONE").exists()).collect();
-    clips.sort();
-    for clip in &clips {
-        let mut names: Vec<PathBuf> = fs::read_dir(clip.join("frames"))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
-        names.sort();
-        for f in names.iter().step_by(every.max(1)) {
-            let rgb = image::open(f)?.to_rgb8();
-            let heat = m.heatmap(&ops, &ops.upload_rgb(&rgb))?;
-            let inst = image::open(clip.join("gt_inst").join(f.file_name().unwrap()))?.to_luma8();
-            let gw = heat.grid_w as usize;
-            let mut per: Vec<Vec<u32>> = Vec::new();
-            for (x, y, p) in inst.enumerate_pixels() {
-                let k = p[0] as usize;
-                if k == 0 {
-                    continue;
-                }
-                if per.len() < k {
-                    per.resize(k, vec![0; gw * heat.grid_h as usize]);
-                }
-                let (cx, cy) = (((x as f64 / heat.cell_px) as usize).min(gw - 1), ((y as f64 / heat.cell_px) as usize).min(heat.grid_h as usize - 1));
-                per[k - 1][cy * gw + cx] += 1;
-            }
-            let native = NATIVE_W / rgb.width() as f64;
-            let insts = per
-                .into_iter()
-                .filter(|c| c.iter().any(|&n| n > 0))
-                .map(|c| {
-                    let size = (c.iter().sum::<u32>() as f64).sqrt() * native;
-                    (c.into_iter().enumerate().filter(|&(_, n)| n > 0).collect(), size)
-                })
-                .collect();
-            frames.push((heat, insts, f.clone()));
-        }
-    }
-    // Thresholds from the dilated-cell quantiles (as in training), recall through the region
-    // rectangles the detector actually crops.
-    let mut all: Vec<f32> = frames.iter().flat_map(|(h, _, _)| h.dilated(1)).collect();
-    all.sort_by(f32::total_cmp);
-    let n_inst: usize = frames.iter().map(|(_, i, _)| i.len()).sum();
-    let quantile = |b: f64| all[((1.0 - b) * (all.len() - 1) as f64).round() as usize];
-    println!("{} frames, {} logo instances ({})", frames.len(), n_inst, gt.display());
-    println!("recall = logo instances with >= 90% of visible px inside the proposed region boxes");
-    println!("| cell budget | region area | recall | <40 px | 40-80 px | 80-200 px | >=200 px |");
-    println!("|---:|---:|---:|---:|---:|---:|---:|");
-    // Budget rows (threshold from the cell quantile), then the detector's fixed threshold.
-    let det_thresh = DetectorConfig::default().proposal_thresh;
-    let rows: Vec<(String, f32)> = budgets.iter().map(|&b| (format!("{:.0}%", b * 100.0), quantile(b))).chain([(format!("p >= {det_thresh} (detector)"), det_thresh)]).collect();
-    for (label, thr) in rows {
-        let (mut hit, mut area_cells, mut cells) = (0usize, 0usize, 0usize);
-        let mut bins = [(0usize, 0usize); SIZE_BINS.len()];
-        for (heat, insts, _) in &frames {
-            let inside = heat.region_mask(thr, 1);
-            area_cells += inside.iter().filter(|&&b| b).count();
-            cells += inside.len();
-            for ((_, size), ok) in insts.iter().zip(proposal_hits(insts, &inside)) {
-                hit += ok as usize;
-                if let Some(i) = SIZE_BINS.iter().position(|&(lo, hi)| (lo..hi).contains(size)) {
-                    bins[i].0 += ok as usize;
-                    bins[i].1 += 1;
-                }
-            }
-        }
-        let by_size: Vec<String> = bins.iter().map(|&(h, n)| if n == 0 { "-".to_string() } else { format!("{:.1}% ({n})", 100.0 * h as f64 / n as f64) }).collect();
-        let area = area_cells as f64 / cells.max(1) as f64;
-        if label.starts_with('p') {
-            // Region sizes the detector would crop: big ones run keypoints at half resolution.
-            let tile = DetectorConfig::default().tile as f64;
-            let (mut n, mut big, mut big_area, mut all_area) = (0usize, 0usize, 0.0f64, 0.0f64);
-            for (heat, _, path) in &frames {
-                let (fw, fh) = image::image_dimensions(path)?;
-                for r in heat.regions(thr, 1, fw, fh) {
-                    let a = (r.x1 - r.x0) * (r.y1 - r.y0);
-                    n += 1;
-                    all_area += a;
-                    if (r.x1 - r.x0).max(r.y1 - r.y0) > tile {
-                        big += 1;
-                        big_area += a;
-                    }
-                }
-            }
-            println!("detector threshold: {:.1} regions per frame, {big} of {n} wider than {tile} px holding {:.0}% of the proposed area", n as f64 / frames.len().max(1) as f64, 100.0 * big_area / all_area.max(1.0));
-        }
-        println!("| {label} | {:.1}% | {:.1}% | {} |", area * 100.0, 100.0 * hit as f64 / n_inst.max(1) as f64, by_size.join(" | "));
-    }
-    if let Some(dir) = previews {
-        fs::create_dir_all(dir)?;
-        // What the detector actually crops: its fixed probability threshold.
-        let thr = DetectorConfig::default().proposal_thresh;
-        let mut worst: Vec<(usize, &ProposalFrame)> = frames.iter().map(|fr| (proposal_hits(&fr.1, &fr.0.region_mask(thr, 1)).iter().filter(|&&ok| !ok).count(), fr)).collect();
-        worst.sort_by(|a, b| b.0.cmp(&a.0));
-        for (i, (missed, (heat, _, path))) in worst.iter().take(4).enumerate() {
-            proposal_preview(path, heat, thr, &dir.join(format!("preview_{i}.png")))?;
-            println!("preview_{i}.png: {} ({missed} missed at the detector threshold {thr})", path.display());
-        }
-    }
-    Ok(())
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -884,32 +429,7 @@ fn main() -> Result<()> {
             stamp(&format!("wrote {} procedural logos to {}", names.len(), out.display()));
             Ok(())
         }
-        Cmd::BuildLibrary { src, out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot } => cmd_build_library(&src, &out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot),
         Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px, movies } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, movies, distractors, distractors_max, primary_only, p_flat, min_px),
-        Cmd::Run { library, input, raw, yuv_matrix, yuv_range, ffmpeg_rgb, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, serial, set, fps, no_occlusion, masks_only, video, force } => {
-            let source = SourceOptions { raw, matrix: yuv_matrix, range: yuv_range, ffmpeg_rgb };
-            cmd_run(&library, &input, source, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, serial, &set, fps, no_occlusion, masks_only, video, force)
-        }
-        Cmd::DetectImage { library, image, out, extractor } => cmd_detect_image(&library, &image, &out, extractor),
-        Cmd::TraceFrame { library, image, out, proposal, scores, extractor } => {
-            let lib = Library::load(&library)?;
-            let mut det = make_detector(&lib, extractor.as_deref().unwrap_or(default_extractor_name()), proposal.as_deref())?;
-            if let Some(p) = scores {
-                det.set_calibration(ScoreCalibration::load(&p)?);
-            }
-            trace_frame::cmd_trace_frame(&lib, &mut det, &image, &out)
-        }
-        Cmd::PruneIndex { library, backgrounds, skip_clips, frames_per_clip, max_hits, max_frac, extractor, out } => {
-            let lib = Library::load(&library)?;
-            prune::cmd_prune_index(&lib, &backgrounds, skip_clips, frames_per_clip, max_hits, max_frac, extractor.as_deref().unwrap_or(default_extractor_name()), &out, &mut |m| stamp(m))
-        }
-        Cmd::CalibrateScores { library, gt, out, proposal, every, extractor } => {
-            let lib = Library::load(&library)?;
-            let mut det = make_detector(&lib, extractor.as_deref().unwrap_or(default_extractor_name()), proposal.as_deref())?;
-            calibrate::cmd_calibrate_scores(&mut det, &gt, &out, every, &mut |m| stamp(m))
-        }
-        Cmd::CueMaps { roots, factor, force } => cue_maps::cmd_cue_maps(&roots, factor, force, &mut |m| stamp(m)),
-        Cmd::ProposalEval { model, gt, budgets, every, previews } => cmd_proposal_eval(&model, &gt, &budgets, every, previews.as_deref()),
         Cmd::Segment { input, out, threshold, merge_px, min_area, maps, no_full, every, max_clips } => {
             let cfg = SegmentConfig { threshold, merge_px, min_area_px: min_area };
             segment::cmd_segment(&input, &out, cfg, maps, !no_full, every, max_clips, &mut |m| stamp(m))

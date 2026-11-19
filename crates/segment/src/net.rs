@@ -1,32 +1,27 @@
 //! The network behind a thin trait of ours, so the ML framework (Burn today, see
 //! [`crate::burn_net`]) and its API churn stay out of the rest of the crate.
 //!
-//! The contract is zero-copy on the shared wgpu device: the caller gets the input tensor's
-//! buffer range, fills it with its own kernel (submitted on the same queue), runs the net, and
-//! reads the output tensor's buffer range with its own kernel. Ranges stay valid (and the
-//! framework will not reuse the memory) while the [`NetBuffer`] is alive; drop it after the
-//! submission that uses it.
+//! The contract is zero-copy on the shared CubeCL client: the caller gets the input tensor's
+//! buffer, fills it with its own kernel, runs the net, and reads the output tensor's buffer
+//! with its own kernel. Launches on the client run in order, so no synchronisation is needed.
+//! The framework will not reuse a buffer while its [`NetBuffer`] is alive.
 
 use std::any::Any;
 
 use anyhow::Result;
+use cubecl::server::Handle;
 
-/// A range of a wgpu buffer owned by the net's framework.
+/// A buffer of `len` f32s owned by the net's framework.
 pub struct NetBuffer {
-    pub buffer: wgpu::Buffer,
-    pub offset: u64,
-    pub size: u64,
-    /// Keeps the framework allocation pinned while this range is in use.
+    pub handle: Handle,
+    pub len: usize,
+    /// Keeps the framework's tensor (and so its allocation) alive while the buffer is in use.
     _pin: Box<dyn Any>,
 }
 
 impl NetBuffer {
-    pub fn new(buffer: wgpu::Buffer, offset: u64, size: u64, pin: Box<dyn Any>) -> NetBuffer {
-        NetBuffer { buffer, offset, size, _pin: pin }
-    }
-
-    pub fn binding(&self) -> wgpu::BindingResource<'_> {
-        wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.buffer, offset: self.offset, size: wgpu::BufferSize::new(self.size) })
+    pub fn new(handle: Handle, len: usize, pin: Box<dyn Any>) -> NetBuffer {
+        NetBuffer { handle, len, _pin: pin }
     }
 }
 
@@ -41,10 +36,9 @@ pub struct NetInput {
 pub trait SegNet {
     /// (w, h) of the input and output planes.
     fn size(&self) -> (u32, u32);
-    /// A fresh input tensor. Its buffer range is flushed and ready for our writes.
+    /// A fresh input tensor.
     fn new_input(&self) -> Result<NetInput>;
-    /// Queues the net on `input` (after everything already submitted to the queue) and returns
-    /// the output's buffer range, with all of the net's work flushed to the queue.
+    /// Queues the net on `input` and returns the output's buffer.
     fn run(&self, input: NetInput) -> Result<NetBuffer>;
     /// The input tensor's values (blocking; for tests).
     fn read_input(&self, input: &NetInput) -> Result<Vec<f32>>;

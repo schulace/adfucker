@@ -224,18 +224,16 @@ pub fn cmd_seg_pack(out: &Path, sets: &[String], want_inst: bool, max_clips: usi
             for l in &loaded {
                 let rgb = ops.upload_rgb(&l.rgb);
                 let pos = ops.upload_gray(&l.pos);
-                let mut enc = ops.encoder();
-                let chw = ops.rgb_chw(&mut enc, &rgb, W, H, 1.0, 0.0);
-                let cov = ops.resample(&mut enc, &pos, 0, 0, pos.w, pos.h, W, H)?;
+                let chw = ops.rgb_chw(&rgb, W, H, 1.0, 0.0);
+                let cov = ops.resample(&pos, 0, 0, pos.w, pos.h, W, H)?;
                 let ign = match &l.ignore {
                     Some(m) => {
                         let g = ops.upload_gray(m);
-                        Some(ops.resample(&mut enc, &g, 0, 0, g.w, g.h, W, H)?)
+                        Some(ops.resample(&g, 0, 0, g.w, g.h, W, H)?)
                     }
                     None => None,
                 };
-                ops.submit(enc);
-                let v: Vec<f32> = ctx.read_back(&chw, (3 * W * H) as usize)?;
+                let v: Vec<f32> = ctx.read(&chw, (3 * W * H) as usize)?;
                 let ign = ign.map(|g| ops.read_gray(&g)).transpose()?;
                 small.push((v, ops.read_gray(&cov)?, ign));
             }

@@ -3,8 +3,6 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/library",
-    "crates/detect",
-    "crates/track",
     "crates/mask",
     "crates/policy",
     "crates/synth",
@@ -24,8 +22,6 @@ publish = false
 [workspace.dependencies]
 brandmask-core = { path = "crates/core" }
 brandmask-library = { path = "crates/library" }
-brandmask-detect = { path = "crates/detect" }
-brandmask-track = { path = "crates/track" }
 brandmask-mask = { path = "crates/mask" }
 brandmask-policy = { path = "crates/policy" }
 brandmask-synth = { path = "crates/synth" }
