@@ -1,7 +1,9 @@
 //! `brandmask` command-line tool.
 
+mod bg_ignore;
 mod calibrate;
 mod classify;
+mod compose;
 mod cue_maps;
 mod npz;
 mod prune;
@@ -45,7 +47,8 @@ use brandmask_policy::Profile;
 use brandmask_segment::SegmentConfig;
 use brandmask_synth::background::{Background, FrameDirBackground, ProceduralBackground};
 use brandmask_synth::proc_logo::{alpha_mask, procedural_logo, write_procedural_sources};
-use brandmask_synth::{run_synth, SynthConfig, SynthTemplate};
+use brandmask_synth::movie::{assign as assign_movie, load_movies};
+use brandmask_synth::{run_synth, ClipBackground, SynthConfig, SynthTemplate};
 
 use crate::classify::ClassifyOptions;
 use crate::run::{make_detector, resolve_inputs, RunOptions, Runner};
@@ -132,6 +135,10 @@ enum Cmd {
         /// Smallest logo (longest template side, px).
         #[arg(long, default_value_t = 20.0)]
         min_px: f64,
+        /// Movie list (TSV name, source, duration_s; brandmask_synth::movie): backgrounds are
+        /// streamed when the clips are used, only the overlay is written (overlay/, no frames/).
+        #[arg(long, conflicts_with = "backgrounds")]
+        movies: Option<PathBuf>,
     },
     /// Detect, track and mask logos in a video, PNG frame dir, y4m / raw frames, or a synth root.
     #[command(after_help = "Raw input examples:\n  \
@@ -337,6 +344,25 @@ enum Cmd {
         /// First n clips only (0 = all).
         #[arg(long, default_value_t = 0)]
         max_clips: usize,
+    },
+    /// One overlay clip (synth --movies) composed in memory with its streamed movie frames,
+    /// as YUV4MPEG2 (4:4:4, BT.709 full range) on stdout; pipe into `run2 --input -`.
+    Compose {
+        /// The clip dir (clip.json, overlay/, labels.jsonl).
+        #[arg(long)]
+        clip: PathBuf,
+        #[arg(long, default_value_t = 30.0)]
+        fps: f64,
+    },
+    /// Real branding in the movie backgrounds of overlay clips (synth --movies): the background
+    /// frames alone go through run2; what it masks becomes gt_ignore/ (seg-pack: "ignore",
+    /// seg-crops: skipped).
+    BgIgnore {
+        /// Synth roots with overlay clips.
+        #[arg(long, num_args = 1.., required = true)]
+        sets: Vec<PathBuf>,
+        #[command(flatten)]
+        cls: ClassifierArgs,
     },
     /// Training packs for the stage-1 segmenter (ml/train_segmenter.py): 640x360 PNGs of frames
     /// and branding coverage, concatenated per set.
@@ -579,7 +605,7 @@ fn background_dirs(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize, width: u32, height: u32, backgrounds: Option<PathBuf>, distractors: usize, distractors_max: usize, primary_only: bool, p_flat: f64, min_px: f64) -> Result<()> {
+fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize, width: u32, height: u32, backgrounds: Option<PathBuf>, movies: Option<PathBuf>, distractors: usize, distractors_max: usize, primary_only: bool, p_flat: f64, min_px: f64) -> Result<()> {
     let lib = Library::load(library)?;
     let templates: Vec<SynthTemplate> = lib
         .entries
@@ -599,11 +625,20 @@ fn cmd_synth(library: &Path, out: &Path, seed: u64, clips: usize, frames: usize,
         .collect();
     let cfg = SynthConfig { seed, clips, frames, width, height, distractors_max, p_flat, min_px, ..Default::default() };
     let bg_dirs = backgrounds.as_deref().map(background_dirs).transpose()?;
-    let bg_for = |clip: usize| -> Result<Box<dyn Background>> {
-        match &bg_dirs {
-            Some(d) => Ok(Box::new(FrameDirBackground::open(&d[clip % d.len()])?)),
-            None => Ok(Box::new(ProceduralBackground::new(seed.wrapping_mul(7919).wrapping_add(clip as u64), width, height))),
+    let movie_list = movies.as_deref().map(load_movies).transpose()?;
+    let list_name = movies.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(m) = &movie_list {
+        stamp(&format!("movie backgrounds: {} movies from {} (streamed at use; only overlays are written)", m.len(), list_name));
+    }
+    let bg_for = |clip: usize| -> Result<ClipBackground> {
+        if let Some(m) = &movie_list {
+            return Ok(ClipBackground::Movie(assign_movie(m, &list_name, seed, clip, frames, cfg.fps)));
         }
+        let b: Box<dyn Background> = match &bg_dirs {
+            Some(d) => Box::new(FrameDirBackground::open(&d[clip % d.len()])?),
+            None => Box::new(ProceduralBackground::new(seed.wrapping_mul(7919).wrapping_add(clip as u64), width, height)),
+        };
+        Ok(ClipBackground::Frames(b))
     };
     stamp(&format!("synth: {} clips x {} frames at {}x{}, {} library templates, {} distractors -> {}", clips, frames, width, height, templates.len(), dist.len(), out.display()));
     run_synth(&cfg, &templates, &dist, &bg_for, out, &mut |m| stamp(m))?;
@@ -850,7 +885,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::BuildLibrary { src, out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot } => cmd_build_library(&src, &out, extractor, no_features, force, max_side, shape_rot_step, shape_max_rot),
-        Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px),
+        Cmd::Synth { library, out, seed, clips, frames, width, height, backgrounds, distractors, distractors_max, primary_only, p_flat, min_px, movies } => cmd_synth(&library, &out, seed, clips, frames, width, height, backgrounds, movies, distractors, distractors_max, primary_only, p_flat, min_px),
         Cmd::Run { library, input, raw, yuv_matrix, yuv_range, ffmpeg_rgb, out, profile, extractor, keyframe_every, proposal, scores, min_confidence, work_side, serial, set, fps, no_occlusion, masks_only, video, force } => {
             let source = SourceOptions { raw, matrix: yuv_matrix, range: yuv_range, ffmpeg_rgb };
             cmd_run(&library, &input, source, &out, profile, extractor, keyframe_every, proposal.as_deref(), scores.as_deref(), min_confidence, work_side, serial, &set, fps, no_occlusion, masks_only, video, force)
@@ -879,6 +914,29 @@ fn main() -> Result<()> {
             let cfg = SegmentConfig { threshold, merge_px, min_area_px: min_area };
             segment::cmd_segment(&input, &out, cfg, maps, !no_full, every, max_clips, &mut |m| stamp(m))
         }
+        Cmd::BgIgnore { sets, cls } => {
+            let mut classify = cls.options();
+            classify.threshold = classify.threshold.or(Some(bg_ignore::IGNORE_THRESHOLD));
+            classify.branding_mass = classify.branding_mass.or(Some(2.0));
+            let opts = two_stage::TwoStageOptions {
+                fps: 30.0,
+                source: SourceOptions::default(),
+                write_frames: false,
+                video_out: false,
+                force: true,
+                segment: brandmask_segment::SegmentConfig::default(),
+                classify,
+                reclassify_every: 15,
+                match_iou: 0.3,
+                max_missing: 5,
+                margin_frac: 0.04,
+                merge_gap_frac: 0.0,
+                max_classify_per_frame: 16,
+            };
+            let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
+            bg_ignore::cmd_bg_ignore(&sets, &models, &opts, &mut |m| stamp(m))
+        }
+        Cmd::Compose { clip, fps } => compose::cmd_compose(&clip, fps, &mut |m| eprintln!("{m}")),
         Cmd::SegPack { out, sets, inst, max_clips, prune } => seg_pack::cmd_seg_pack(&out, &sets, inst, max_clips, prune, &mut |m| stamp(m)),
         Cmd::SegCrops { out, sets, footage, library, frames_train, seg_threshold, merge_gap, footage_every, max_clips, prune } => {
             let opts = seg_crops::SegCropOptions {

@@ -5,11 +5,15 @@
 //! small enough to copy to the Windows ML cache once. Per set, `<out>/<name>/`:
 //! - `x.bin`      concatenated PNGs: RGB, the frame area-downscaled to 640x360 (rounded to u8);
 //! - `y.bin`      concatenated PNGs: gray, branding coverage of each 640x360 pixel * 250
-//!                (0..250; 255 would be "ignore", unused): gt_sil | gt_dist, area-averaged;
+//!                (0..250): gt_sil | gt_dist, area-averaged; 255 = ignore: pixels without
+//!                ground-truth branding that are >= 25% real branding of a movie background
+//!                (gt_ignore, brandmask bg-ignore);
 //! - `inst.bin`   (`--inst`) concatenated PNGs: gray, the largest gt_inst id in each pixel's block;
 //! - `index.json` byte ranges per frame, frame paths, instances [frame, inst, size_px (2560-wide
 //!                units), surface, visible_px] and the positive pixel share.
-//! Sets must have gt_dist (synth from this branch); 16:9 frames of any size.
+//! Sets must have gt_dist (synth from this branch); 16:9 frames of any size. Overlay clips
+//! (`synth --movies`) are composed in memory (movie frames streamed, see
+//! brandmask_synth::compose_clip), a clip at a time; nothing full-size is written.
 //!
 //! With `--prune` (training sets only), once a set's pack is written and verified (sizes, and
 //! the first and last frame decode), its clips' image directories (frames, gt_*) are deleted;
@@ -20,7 +24,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, GrayImage, ImageEncoder, RgbImage};
 use rayon::prelude::*;
@@ -29,7 +33,9 @@ use serde::Serialize;
 use brandmask_core::video::frame_name;
 use brandmask_eval::clip_dirs;
 use brandmask_gpu::{GpuContext, GpuFrameOps};
-use brandmask_synth::read_labels;
+use brandmask_synth::{clip_frames, clip_has_images, read_labels};
+
+use crate::bg_ignore::ignore_mask;
 use brandmask_synth::scene::SurfaceKind;
 
 const W: u32 = 640;
@@ -73,17 +79,19 @@ struct Item {
 struct Loaded {
     rgb: RgbImage,
     pos: GrayImage,
+    /// Real branding in the background (bg-ignore), full size.
+    ignore: Option<GrayImage>,
     inst: Option<Vec<u8>>,
 }
 
-fn load(it: &Item, want_inst: bool) -> Result<Loaded> {
-    let rgb = image::open(&it.frame).with_context(|| format!("reading {}", it.frame.display()))?.to_rgb8();
+fn load(it: &Item, rgb: RgbImage, want_inst: bool) -> Result<Loaded> {
     let name = frame_name(it.idx);
     let sil = image::open(it.clip.join("gt_sil").join(&name))?.to_luma8();
     let dist_p = it.clip.join("gt_dist").join(&name);
     ensure!(dist_p.exists(), "{} has no gt_dist (synth it with this branch)", it.clip.display());
     let dist = image::open(dist_p)?.to_luma8();
     let pos = GrayImage::from_fn(sil.width(), sil.height(), |x, y| image::Luma([if sil.get_pixel(x, y)[0] > 0 || dist.get_pixel(x, y)[0] > 0 { 255 } else { 0 }]));
+    let ignore = ignore_mask(&it.clip, it.idx)?;
     let inst = if want_inst {
         let g = image::open(it.clip.join("gt_inst").join(&name))?.to_luma8();
         let (sx, sy) = (g.width() / W, g.height() / H);
@@ -103,10 +111,46 @@ fn load(it: &Item, want_inst: bool) -> Result<Loaded> {
     } else {
         None
     };
-    Ok(Loaded { rgb, pos, inst })
+    Ok(Loaded { rgb, pos, ignore, inst })
 }
 
-const IMAGE_DIRS: [&str; 5] = ["frames", "gt_sil", "gt_rule", "gt_inst", "gt_dist"];
+const IMAGE_DIRS: [&str; 7] = ["frames", "overlay", "gt_sil", "gt_rule", "gt_inst", "gt_dist", "gt_ignore"];
+
+/// Consecutive whole clips of `items` (which are in clip order) with at least `min` frames.
+fn clip_chunks(items: &[Item], min: usize) -> Vec<&[Item]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..=items.len() {
+        let boundary = i == items.len() || items[i].clip != items[i - 1].clip;
+        if boundary && (i - start >= min || i == items.len()) {
+            out.push(&items[start..i]);
+            start = i;
+        }
+    }
+    out
+}
+
+/// The chunk's frames, in item order: each clip's frames read or composed once.
+fn chunk_frames(chunk: &[Item]) -> Result<Vec<RgbImage>> {
+    let mut clips: Vec<(&Path, usize)> = Vec::new();
+    for it in chunk {
+        match clips.last_mut() {
+            Some((c, n)) if *c == it.clip.as_path() => *n = (*n).max(it.idx + 1),
+            _ => clips.push((&it.clip, it.idx + 1)),
+        }
+    }
+    let per_clip: Vec<Vec<RgbImage>> = clips.par_iter().map(|(c, n)| clip_frames(c, *n)).collect::<Result<_>>()?;
+    let mut out = Vec::with_capacity(chunk.len());
+    let mut k = 0;
+    let mut per_clip = per_clip.into_iter().map(|v| v.into_iter().map(Some).collect::<Vec<_>>()).collect::<Vec<_>>();
+    for (j, it) in chunk.iter().enumerate() {
+        if j > 0 && it.clip != chunk[j - 1].clip {
+            k += 1;
+        }
+        out.push(per_clip[k][it.idx].take().ok_or_else(|| anyhow!("{}: frame {} listed twice", it.clip.display(), it.idx))?);
+    }
+    Ok(out)
+}
 
 /// Checks a written pack: file sizes match the index, and the first and last frames decode.
 fn verify_pack(dir: &Path, index: &Index) -> Result<()> {
@@ -152,6 +196,9 @@ pub fn cmd_seg_pack(out: &Path, sets: &[String], want_inst: bool, max_clips: usi
         }
         fs::create_dir_all(&dir)?;
         let mut clips: Vec<PathBuf> = clip_dirs(Path::new(root))?.into_iter().filter(|c| c.join("DONE").exists()).collect();
+        if let Some(c) = clips.iter().find(|c| !clip_has_images(c)) {
+            bail!("{} has no frames/ or overlay/ (pruned?)", c.display());
+        }
         if max_clips > 0 {
             clips.truncate(max_clips);
         }
@@ -168,8 +215,10 @@ pub fn cmd_seg_pack(out: &Path, sets: &[String], want_inst: bool, max_clips: usi
         let mut fi = if want_inst { Some(BufWriter::new(File::create(dir.join("inst.bin"))?)) } else { None };
         let (mut ox, mut oy, mut oi) = (0u64, 0u64, 0u64);
         let (mut pos_px, mut tot_px) = (0u64, 0u64);
-        for (ci, chunk) in items.chunks(32).enumerate() {
-            let loaded: Vec<Loaded> = chunk.par_iter().map(|it| load(it, want_inst)).collect::<Result<_>>()?;
+        let mut done_frames = 0usize;
+        for chunk in clip_chunks(&items, 64) {
+            let frames = chunk_frames(chunk)?;
+            let loaded: Vec<Loaded> = chunk.par_iter().zip(frames).map(|(it, rgb)| load(it, rgb, want_inst)).collect::<Result<_>>()?;
             // GPU: area downscale of the frame (f32 CHW) and of the positive mask (u8)
             let mut small = Vec::new();
             for l in &loaded {
@@ -178,14 +227,22 @@ pub fn cmd_seg_pack(out: &Path, sets: &[String], want_inst: bool, max_clips: usi
                 let mut enc = ops.encoder();
                 let chw = ops.rgb_chw(&mut enc, &rgb, W, H, 1.0, 0.0);
                 let cov = ops.resample(&mut enc, &pos, 0, 0, pos.w, pos.h, W, H)?;
+                let ign = match &l.ignore {
+                    Some(m) => {
+                        let g = ops.upload_gray(m);
+                        Some(ops.resample(&mut enc, &g, 0, 0, g.w, g.h, W, H)?)
+                    }
+                    None => None,
+                };
                 ops.submit(enc);
                 let v: Vec<f32> = ctx.read_back(&chw, (3 * W * H) as usize)?;
-                small.push((v, ops.read_gray(&cov)?));
+                let ign = ign.map(|g| ops.read_gray(&g)).transpose()?;
+                small.push((v, ops.read_gray(&cov)?, ign));
             }
             let encoded: Vec<(Vec<u8>, Vec<u8>, Option<Vec<u8>>, u64)> = small
                 .par_iter()
                 .zip(&loaded)
-                .map(|((v, cov), l)| -> Result<_> {
+                .map(|((v, cov, ign), l)| -> Result<_> {
                     let n = (W * H) as usize;
                     let mut hwc = vec![0u8; 3 * n];
                     for i in 0..n {
@@ -193,15 +250,22 @@ pub fn cmd_seg_pack(out: &Path, sets: &[String], want_inst: bool, max_clips: usi
                             hwc[3 * i + c] = v[c * n + i].round().clamp(0.0, 255.0) as u8;
                         }
                     }
-                    let y: Vec<u8> = cov.as_raw().iter().map(|c| ((*c as u32 * 250 + 127) / 255) as u8).collect();
-                    let pos = y.iter().filter(|c| **c >= 125).count() as u64;
+                    let mut y: Vec<u8> = cov.as_raw().iter().map(|c| ((*c as u32 * 250 + 127) / 255) as u8).collect();
+                    if let Some(g) = ign {
+                        for (yv, gv) in y.iter_mut().zip(g.as_raw()) {
+                            if *yv == 0 && *gv >= 64 {
+                                *yv = 255;
+                            }
+                        }
+                    }
+                    let pos = y.iter().filter(|c| **c >= 125 && **c <= 250).count() as u64;
                     let xi = png(&hwc, W, H, ExtendedColorType::Rgb8)?;
                     let yi = png(&y, W, H, ExtendedColorType::L8)?;
                     let ii = l.inst.as_ref().map(|i| png(i, W, H, ExtendedColorType::L8)).transpose()?;
                     Ok((xi, yi, ii, pos))
                 })
                 .collect::<Result<_>>()?;
-            for (it, (xi, yi, ii, pos)) in chunk.iter().zip(encoded) {
+            for ((it, (xi, yi, ii, pos)), l) in chunk.iter().zip(encoded).zip(&loaded) {
                 let k = index.frames.len();
                 fx.write_all(&xi)?;
                 fy.write_all(&yi)?;
@@ -220,12 +284,14 @@ pub fn cmd_seg_pack(out: &Path, sets: &[String], want_inst: bool, max_clips: usi
                 pos_px += pos;
                 tot_px += (W * H) as u64;
                 index.frames.push(it.frame.display().to_string());
-                let fw = image::image_dimensions(&it.frame)?.0 as f64;
+                let fw = l.rgb.width() as f64;
                 for l in &it.labels.instances {
                     index.instances.push((k, l.inst, l.size_px * 2560.0 / fw, surface_name(l.surface), l.visible_px));
                 }
             }
-            if (ci + 1) % 25 == 0 {
+            let before = done_frames;
+            done_frames += chunk.len();
+            if done_frames / 800 != before / 800 {
                 log(&format!("  {name}: {}/{} frames", index.frames.len(), items.len()));
             }
         }

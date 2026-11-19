@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use image::{GrayImage, RgbImage};
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -49,7 +49,9 @@ use brandmask_eval::clip_dirs;
 use brandmask_gpu::{GpuContext, GpuFrameOps};
 use brandmask_segment::{merge_fragments, Segment, SegmentConfig, Segmenter, MERGE_MIN_GAP_PX};
 use brandmask_synth::scene::SurfaceKind;
-use brandmask_synth::{read_labels, FrameLabels};
+use brandmask_synth::{clip_frames, clip_has_images, read_labels, FrameLabels};
+
+use crate::bg_ignore::ignore_mask;
 
 use crate::npz::{member_sizes, npy_size, NpzWriter};
 use crate::seg_pack::prune_clip;
@@ -336,6 +338,24 @@ fn cell_span(c: u32, scale: f64, limit: u32) -> (u32, u32) {
     (((c as f64 * scale).round() as u32).min(limit), (((c + 1) as f64 * scale).round() as u32).min(limit))
 }
 
+/// Share of `b`'s pixels (frame px) that are real background branding (bg-ignore).
+fn ignore_frac(ignore: &GrayImage, b: [f32; 4]) -> f64 {
+    let (w, h) = (ignore.width(), ignore.height());
+    let (x0, y0) = ((b[0].floor().max(0.0) as u32).min(w), (b[1].floor().max(0.0) as u32).min(h));
+    let (x1, y1) = ((b[2].ceil().max(0.0) as u32).min(w), (b[3].ceil().max(0.0) as u32).min(h));
+    let (mut on, mut n) = (0u64, 0u64);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            n += 1;
+            on += (ignore.get_pixel(x, y)[0] > 0) as u64;
+        }
+    }
+    on as f64 / n.max(1) as f64
+}
+
+/// A "not branding" segment this much on real background branding is left out (bg-ignore).
+const IGNORE_SKIP_FRAC: f64 = 0.3;
+
 fn not_branding(seg: &Segment) -> Label {
     let b = seg.bbox;
     let vis = (((b[2] - b[0]) * (b[3] - b[1])).max(1.0)).sqrt();
@@ -453,6 +473,11 @@ fn bg_flag(clip: &Path, frames_train: &HashSet<String>) -> i8 {
     if bg.starts_with("procedural") {
         return 2;
     }
+    if bg.starts_with("movie:") {
+        // The movie list's name says the split (movies_train / movies_test).
+        let list = v.get("movie").and_then(|m| m.get("list")).and_then(|l| l.as_str()).unwrap_or("");
+        return if list.contains("train") { 1 } else { 0 };
+    }
     -1
 }
 
@@ -466,32 +491,41 @@ fn shard_counts(s: &Shard) -> [usize; 3] {
 
 fn synth_clip(st: &Stage1, clip: &Path, bg: i8, variant_idx: &HashMap<String, i16>) -> Result<Shard> {
     let labels = read_labels(clip)?;
+    let n = labels.iter().map(|l| l.frame + 1).max().unwrap_or(0);
+    let mut frames: Vec<Option<RgbImage>> = clip_frames(clip, n)?.into_iter().map(Some).collect();
     let mut shard = Shard::default();
     for chunk in labels.chunks(4) {
-        let loaded: Vec<(RgbImage, GtFrame)> = chunk
+        let picked: Vec<RgbImage> = chunk.iter().map(|l| frames[l.frame].take().ok_or_else(|| anyhow!("{}: frame {} labelled twice", clip.display(), l.frame))).collect::<Result<_>>()?;
+        let loaded: Vec<(RgbImage, GtFrame, Option<GrayImage>)> = chunk
             .par_iter()
-            .map(|l| -> Result<_> {
+            .zip(picked)
+            .map(|(l, rgb)| -> Result<_> {
                 let name = frame_name(l.frame);
-                let rgb = image::open(clip.join("frames").join(&name)).with_context(|| format!("reading {}/frames/{name}", clip.display()))?.to_rgb8();
                 let inst = image::open(clip.join("gt_inst").join(&name))?.to_luma8();
                 let dp = clip.join("gt_dist").join(&name);
                 let dist = if dp.exists() { Some(image::open(dp)?.to_luma8()) } else { None };
-                Ok((rgb, GtFrame::new(l.clone(), inst, dist)))
+                Ok((rgb, GtFrame::new(l.clone(), inst, dist), ignore_mask(clip, l.frame)?))
             })
             .collect::<Result<_>>()?;
         let mut segs = Vec::new();
-        for (rgb, _) in &loaded {
+        for (rgb, _, _) in &loaded {
             segs.push(st.segments(rgb)?);
         }
         let rows: Vec<Vec<Row>> = loaded
             .par_iter()
             .zip(&segs)
-            .map(|((rgb, gt), (ss, scale))| {
+            .map(|((rgb, gt, ignore), (ss, scale))| {
                 ss.iter()
-                    .map(|s| -> Result<Row> {
-                        let label = label_segment(s, *scale, gt, variant_idx)?;
+                    .filter_map(|s| -> Option<Result<Row>> {
+                        let label = match label_segment(s, *scale, gt, variant_idx) {
+                            Ok(l) => l,
+                            Err(e) => return Some(Err(e)),
+                        };
+                        if label.kind == KIND_NOT && ignore.as_ref().is_some_and(|m| ignore_frac(m, s.bbox) >= IGNORE_SKIP_FRAC) {
+                            return None;
+                        }
                         let (crop, side) = crop_square(rgb, s.bbox);
-                        Ok(Row { crop, bbox: s.bbox, side, frame: gt.labels.frame, prob: s.mean_prob, label })
+                        Some(Ok(Row { crop, bbox: s.bbox, side, frame: gt.labels.frame, prob: s.mean_prob, label }))
                     })
                     .collect::<Result<Vec<Row>>>()
             })
@@ -603,8 +637,8 @@ pub fn cmd_seg_crops(out: &Path, sets: &[String], footage: &[String], opts: &Seg
                     log(&format!("{name}/clip_{num:04}: not finished (no DONE), skipped"));
                     continue;
                 }
-                if !clip.join("frames").is_dir() {
-                    bail!("{} has no frames (pruned?) and no shard {}", clip.display(), shard_path.display());
+                if !clip_has_images(clip) {
+                    bail!("{} has no frames or overlay (pruned?) and no shard {}", clip.display(), shard_path.display());
                 }
                 let s = synth_clip(&st, clip, bg_flag(clip, &frames_train), &variant_idx)?;
                 (s, (opts.prune && !test).then(|| clip.clone()))

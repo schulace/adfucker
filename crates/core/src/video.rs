@@ -352,6 +352,37 @@ impl VideoSource for FfmpegSource {
     }
 }
 
+/// Frames already in memory (e.g. composed or streamed), as a [`VideoSource`].
+pub struct MemorySource {
+    frames: std::vec::IntoIter<RgbImage>,
+    info: VideoInfo,
+    next: u64,
+}
+
+impl MemorySource {
+    pub fn new(frames: Vec<RgbImage>, fps: f64) -> Result<Self> {
+        let first = frames.first().ok_or_else(|| anyhow!("no frames"))?;
+        let (width, height) = first.dimensions();
+        ensure!(frames.iter().all(|f| f.dimensions() == (width, height)), "frames of different sizes");
+        let info = VideoInfo { width, height, fps, frames: Some(frames.len()) };
+        Ok(MemorySource { frames: frames.into_iter(), info, next: 0 })
+    }
+}
+
+impl VideoSource for MemorySource {
+    fn info(&self) -> VideoInfo {
+        self.info
+    }
+    fn read_frame(&mut self, frame: &mut Frame) -> Result<bool> {
+        let Some(img) = self.frames.next() else { return Ok(false) };
+        *frame = Frame::from_rgb_image(img);
+        frame.index = self.next;
+        frame.pts = pts(self.next, self.info.fps);
+        self.next += 1;
+        Ok(true)
+    }
+}
+
 pub struct FfmpegSink {
     child: Child,
     stdin: Option<ChildStdin>,
