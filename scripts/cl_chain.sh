@@ -29,17 +29,20 @@ free_c() { timeout 30 powershell.exe -NoProfile -Command "[math]::Floor((Get-PSD
 log "waiting for cl-data (train)"
 wait_window cl-data
 tail -n 3 logs/cl-data.log | tee -a "$LOG"
-step cl-data env CL_PREFIX="$P" scripts/cl_data.sh eval
+step cl-data env CL_PREFIX="$P" CL_MOVIE_TEST="${CL_MOVIE_TEST:-}" scripts/cl_data.sh eval
 WINPY="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")/brandmask-ml/venv/Scripts/python.exe"
 log "shard check"
-for s in ${P}_train_fg ${P}_train_foot ${P}_val_fg ${P}_test_fg ${P}_test_foot; do
+mv_train=(); mv_test=()
+[[ -n "${CL_MOVIE_TRAIN:-}" ]] && mv_train=(${P}_train_mv)
+[[ -n "${CL_MOVIE_TEST:-}" ]] && mv_test=(${P}_test_mv)
+for s in ${P}_train_fg ${P}_train_foot ${P}_val_fg ${P}_test_fg ${P}_test_foot "${mv_train[@]}" "${mv_test[@]}"; do
     "$WINPY" "$(wslpath -w ml/seg_crops_check.py)" --shards "C:\\Users\\schulace\\brandmask-ml\\cls_cache\\$s" 2>&1 | tr -d '\r' | tail -n 6 | tee -a "$LOG"
 done
 f=$(free_c); log "C: ${f} GB free before packing"
 if [[ ${f:-0} -lt 25 ]]; then log "less than 25 GB free on C:; not packing"; exit 1; fi
-step cl-pack env BM_WIN_PREFIX=cl scripts/cls_distill.sh pack --name "$PACK" --sets "${P}_train_fg ${P}_train_foot"
+step cl-pack env BM_WIN_PREFIX=cl scripts/cls_distill.sh pack --name "$PACK" --sets "${P}_train_fg ${P}_train_foot ${mv_train[*]}"
 step cl-student env BM_WIN_PREFIX=cl scripts/cls_distill.sh student --pack "r2 $PACK" --teacher dino_r2 --run "$RUN:s_plain:1:4:teacher:30" --extra "--seg-ambig 0.25 --seg-min-frac 0.1 --seg-val-set ${P}_val_fg"
 step cl-eval env BM_WIN_PREFIX=cl scripts/cls_distill.sh eval --results results3 "$RUN"
-step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot" --gt-results "$OLD_RESULTS" "$OLD"
-step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot" --gt-results results3 "$RUN"
+step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --gt-results "$OLD_RESULTS" "$OLD"
+step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --gt-results results3 "$RUN"
 log "chain done (steps 1-5); next: export with the segment-fitted threshold, cl_e2e.sh new"
