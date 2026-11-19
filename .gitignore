@@ -17,6 +17,9 @@
 !/data/models/stage2_c4/
 /data/models/stage2_c4/*
 !/data/models/stage2_c4/*.json
+!/data/models/stage2_c5/
+/data/models/stage2_c5/*
+!/data/models/stage2_c5/*.json
 !/data/brand_groups.toml
 /target-*/
 __pycache__/
