@@ -21,7 +21,7 @@ use std::time::Duration;
 use criterion::{criterion_group, criterion_main, Criterion};
 use image::RgbImage;
 
-use brandmask_gpu::{wgpu, GpuContext, GpuFrameOps, GpuMaskUpsampler, UpsampleConfig};
+use brandmask_gpu::{GpuContext, GpuFrameOps, GpuMaskUpsampler, UpsampleConfig};
 use brandmask_segment::{find_segments, BurnSegNet, SegNet, SegmentConfig, Segmenter};
 
 fn frame() -> RgbImage {
@@ -34,7 +34,7 @@ fn frame() -> RgbImage {
 }
 
 fn wait(ctx: &GpuContext) {
-    ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    ctx.sync().unwrap();
 }
 
 fn bench_segmenter(c: &mut Criterion) {
@@ -60,9 +60,7 @@ fn bench_segmenter(c: &mut Criterion) {
             let rgb = ops.upload_rgb(&img);
             let o = seg.segment(&rgb).unwrap();
             let low = ops.upload_gray(&o.mask);
-            let mut enc = ops.encoder();
-            let a = up.upsample(&mut enc, &rgb, &low).unwrap();
-            ops.submit(enc);
+            let a = up.upsample(&rgb, &low).unwrap();
             wait(&ctx);
             black_box((o.segments, a))
         })

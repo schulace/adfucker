@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Stage-1 segmenter: per-pixel 'this is branding' probability (Burn on our wgpu device), mask and segments."
+description = "Stage-1 segmenter: per-pixel 'this is branding' probability (Burn on our CubeCL device), mask and segments."
 
 [dependencies]
 brandmask-gpu.workspace = true
@@ -13,10 +13,9 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
-wgpu = "30"
 burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence", "fusion"] }
 burn-store = { version = "=0.22.1", default-features = false, features = ["std", "safetensors"] }
-cubecl-wgpu = "=0.11.4"
+cubecl = { version = "=0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
 
 [build-dependencies]
 burn-onnx = "=0.22.0"

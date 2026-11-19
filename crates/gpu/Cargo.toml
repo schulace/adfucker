@@ -4,13 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "GPU compute (wgpu + WGSL): Hamming k-NN over the shared index, orientation response maps and shape matching."
+description = "GPU compute on CubeCL: frame ops, masks and fills, motion, mask upsampling."
 
 [dependencies]
 brandmask-core.workspace = true
-brandmask-library.workspace = true
 anyhow.workspace = true
 image.workspace = true
 wgpu = "30"
+# Our kernels: CubeCL, same version as Burn uses (crates/segment, crates/classify).
+cubecl = { version = "=0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
+cubecl-runtime = "=0.11.4"
+cubecl-common = "=0.11.4"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }

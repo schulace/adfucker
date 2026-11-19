@@ -125,9 +125,7 @@ pub fn cmd_segment(input: &Path, out: &Path, cfg: SegmentConfig, maps: bool, ful
                 nseg += o.segments.len();
                 let full = if full_masks {
                     let low = ops.upload_gray(&o.mask);
-                    let mut enc = ops.encoder();
-                    let a = up.upsample(&mut enc, &rgb, &low)?;
-                    ops.submit(enc);
+                    let a = up.upsample(&rgb, &low)?;
                     let mut m = ops.read_gray(&a)?;
                     for p in m.pixels_mut() {
                         *p = Luma([if p[0] >= 128 { 255 } else { 0 }]);

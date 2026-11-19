@@ -349,8 +349,13 @@ impl TwoStageModels {
         let mut cls = Classifier::load(&gpu, &opts.classify.model)?;
         cls.set_level(&opts.classify.level_config(opts.classify.level))?;
         let masker = GpuMasker::new(ctx.clone(), FEATHER_PX);
-        // Warm-up: compile / autotune the networks for every batch size before any clock runs.
+        let motion = GpuBlockMatcher::new(ctx.clone());
+        // Warm-up before any clock runs: compile / autotune the networks for every batch size,
+        // and compile our kernels (CubeCL compiles a kernel at its first launch).
         let t_warm = Instant::now();
+        ops.warm_up()?;
+        motion.warm_up()?;
+        masker.warm_up()?;
         let probe = ops.upload_rgb(&RgbImage::new(256, 256));
         let b = BBox { x0: 64.0, y0: 64.0, x1: 160.0, y1: 160.0 };
         for &n in &BATCHES {
@@ -358,7 +363,6 @@ impl TwoStageModels {
         }
         segmenter.segment(&probe)?;
         log(&format!("warm-up {:.0} ms", t_warm.elapsed().as_secs_f64() * 1000.0));
-        let motion = GpuBlockMatcher::new(ctx.clone());
         Ok(TwoStageModels { ops, motion, segmenter, _gpu: gpu, cls, masker, load_ms: t_load.elapsed().as_secs_f64() * 1000.0 })
     }
 }
@@ -408,11 +412,8 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
         let rgb = timer.time("upload", || ops.upload_frame(&frame.view()?))?;
         // A quarter-size gray copy for block matching (carry-forward).
         let small = timer.time("motion.prep", || -> Result<GpuGray> {
-            let mut enc = ops.encoder();
-            let g = ops.gray(&mut enc, &rgb);
-            let s = ops.downscale(&mut enc, &g, (w as f64 / MOTION_W as f64).max(1.0))?;
-            ops.submit(enc);
-            Ok(s)
+            let g = ops.gray(&rgb);
+            ops.downscale(&g, (w as f64 / MOTION_W as f64).max(1.0))
         })?;
         let mut seg = timer.time("segment", || segmenter.segment(&rgb))?;
         if opts.merge_gap_frac > 0.0 {

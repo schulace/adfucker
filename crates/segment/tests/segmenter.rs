@@ -79,10 +79,9 @@ fn burn_net_matches_pytorch_reference_on_hash_input() {
     assert_eq!(net.size(), (rf.w, rf.h));
     let n = (rf.w * rf.h) as usize;
     let input = net.new_input().unwrap();
-    ctx.queue.write_buffer(&input.buffer.buffer, input.buffer.offset, bytemuck::cast_slice(&hash_input(3 * n)));
-    ctx.queue.submit([]);
+    ctx.write(&input.buffer.handle, &hash_input(3 * n));
     let out = net.run(input).unwrap();
-    let got: Vec<f32> = ctx.read_back_at(&out.buffer, (out.offset / 4) as usize, n).unwrap();
+    let got: Vec<f32> = ctx.read(&out.handle, n).unwrap();
     let sampled: Vec<f32> = got.iter().step_by(rf.stride).copied().collect();
     let d = max_diff(&sampled, &rf.hash);
     eprintln!("hash input: max |burn - pytorch| = {d:.2e} over {} values", sampled.len());

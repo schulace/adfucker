@@ -21,7 +21,7 @@ use image::{Rgb, RgbImage};
 
 use brandmask_classify::{BurnGpu, Classifier, ConvMode, EmbedModel, Level, LevelConfig, StudentNet, DEFAULT_MODEL_DIR};
 use brandmask_core::geom::BBox;
-use brandmask_gpu::{wgpu, GpuContext, GpuFrameOps, GpuRgb};
+use brandmask_gpu::{GpuContext, GpuFrameOps, GpuRgb};
 
 const SIZES: [usize; 3] = [1, 8, 32];
 
@@ -44,7 +44,7 @@ fn boxes(n: usize, w: u32, h: u32) -> Vec<BBox> {
 }
 
 fn sync(ctx: &GpuContext) {
-    ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("device poll");
+    ctx.sync().expect("GPU sync");
 }
 
 struct Setup {

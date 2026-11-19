@@ -1,30 +1,44 @@
 //! Device setup and small buffer helpers shared by every kernel.
 //!
-//! One wgpu device serves our kernels and Burn (the stage-2 classifier, brandmask-classify).
-//! The device is created with the adapter's limits and features: Burn's runtime reads the
-//! *adapter's* features and limits (SHADER_FLOAT32_ATOMIC for reductions, workgroup sizes up
-//! to the adapter's maximum) and relies on the device having them. Our own kernels are
-//! written against [`GpuContext::limits`], the WebGPU baseline (`Limits::defaults()`), and
-//! use no optional features, so every kernel here also runs under a browser's WebGPU.
+//! One device serves our kernels and Burn (the segmenter and the stage-2 classifier). Our
+//! kernels are CubeCL kernels launched on [`GpuContext::client`], the same CubeCL client Burn
+//! runs on ([`GpuContext::cube_device`]), so both share one queue and run in launch order.
+//! Buffers are CubeCL [`Handle`]s.
+//!
+//! The runtime is named only here ([`Rt`], [`GpuContext::new`], the frame upload fast path):
+//! kernels, launches and buffers are runtime-agnostic, so another CubeCL runtime (CUDA, HIP,
+//! Metal, Vulkan) is a change to this file. Today it is wgpu (DX12 / Vulkan / Metal), set up on a device we create ourselves
+//! with the adapter's limits and features: Burn reads the *adapter's* features and limits and
+//! relies on the device having them.
 
 use std::env;
-use std::sync::mpsc;
 
 use anyhow::{anyhow, Context, Result};
 use bytemuck::Pod;
-use wgpu::util::DeviceExt;
+use cubecl::client::Client;
+use cubecl::prelude::*;
+use cubecl::server::Handle;
+use cubecl::wgpu::{init_device, AutoCompiler, RuntimeOptions, WgpuDevice, WgpuResource, WgpuRuntime, WgpuServer, WgpuSetup};
+use cubecl_runtime::runtime::Runtime;
+
+/// The CubeCL runtime our kernels and Burn run on.
+pub type Rt = WgpuRuntime;
+/// The runtime's device id (also Burn's device).
+pub type RtDevice = WgpuDevice;
 
 pub struct GpuContext {
-    /// Kept (with `adapter`) so another runtime (Burn) can be set up on this same device.
-    pub instance: wgpu::Instance,
-    pub adapter: wgpu::Adapter,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-    pub info: wgpu::AdapterInfo,
-    /// The limits our kernels are written against: the WebGPU baseline. The device itself
-    /// has the adapter's limits (`device.limits()`).
-    pub limits: wgpu::Limits,
+    /// Adapter name, backend and type (for logs).
+    info: String,
+    /// CubeCL client of the runtime on our device (shared with Burn).
+    pub client: Client,
+    /// The runtime's device: build Burn's device from this (registered once, here).
+    pub cube_device: RtDevice,
+    /// The device's queue, for [`GpuContext::upload_bytes`]'s fast path (wgpu only).
+    queue: wgpu::Queue,
 }
+
+/// Uploads at least this large take the queue's write path (see [`GpuContext::upload_bytes`]).
+const FAST_UPLOAD_BYTES: usize = 1 << 20;
 
 /// Features requested on the shared device: everything the adapter offers except
 /// MAPPABLE_PRIMARY_BUFFERS (slow on discrete GPUs), as Burn's own device setup does.
@@ -76,7 +90,6 @@ impl GpuContext {
             }
         };
         let info = adapter.get_info();
-        let limits = wgpu::Limits::defaults();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor { label: Some("brandmask"), required_features: device_features(&adapter), required_limits: adapter.limits(), ..Default::default() })
             .await
@@ -90,87 +103,90 @@ impl GpuContext {
         if info.device_type == wgpu::DeviceType::Cpu {
             eprintln!("warning: GPU adapter '{}' is a software rasteriser; expect far-from-real-time speed", info.name);
         }
-        Ok(GpuContext { instance, adapter, device, queue, info, limits })
+        let describe = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let cube_device = init_device(WgpuSetup { instance, adapter, device, queue: queue.clone(), backend: info.backend }, RuntimeOptions::default());
+        let client = Rt::client(&cube_device);
+        Ok(GpuContext { info: describe, client, cube_device, queue })
     }
 
     pub fn describe(&self) -> String {
-        format!("{} ({:?}, {:?})", self.info.name, self.info.backend, self.info.device_type)
+        self.info.clone()
     }
 
-    pub fn pipeline(&self, label: &str, wgsl: &str) -> wgpu::ComputePipeline {
-        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
-        self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(label),
-            layout: None,
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        })
+    /// Uninitialised device buffer of at least `bytes` (4-byte multiple, at least 4).
+    pub fn alloc(&self, bytes: u64) -> Handle {
+        self.client.empty(bytes.max(4).next_multiple_of(4) as usize)
     }
 
-    /// Read-only (to shaders) storage buffer initialised from `data`. Empty data gets one
-    /// zero word, since zero-sized bindings are invalid.
-    pub fn storage_init<T: Pod>(&self, label: &str, data: &[T]) -> wgpu::Buffer {
-        let bytes: &[u8] = bytemuck::cast_slice(data);
-        let pad = [0u8; 4];
-        let contents = if bytes.is_empty() { &pad[..] } else { bytes };
-        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC })
+    /// Device buffer initialised from `data` (one zero word if empty).
+    pub fn upload<T: Pod>(&self, data: &[T]) -> Handle {
+        self.upload_bytes(bytemuck::cast_slice(data))
     }
 
-    /// Zeroed read-write storage buffer that can be copied out.
-    pub fn storage_rw(&self, label: &str, bytes: u64) -> wgpu::Buffer {
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: bytes.max(4).next_multiple_of(4),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
-    }
-
-    pub fn uniform<T: Pod>(&self, label: &str, value: &T) -> wgpu::Buffer {
-        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::bytes_of(value), usage: wgpu::BufferUsages::UNIFORM })
-    }
-
-    pub fn bind_group(&self, pipeline: &wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]) -> wgpu::BindGroup {
-        let entries: Vec<wgpu::BindGroupEntry> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &entries })
-    }
-
-    /// Copy `count` elements of `T` from the start of `src` back to the host (blocking).
-    pub fn read_back<T: Pod>(&self, src: &wgpu::Buffer, count: usize) -> Result<Vec<T>> {
-        self.read_back_at(src, 0, count)
-    }
-
-    /// Copy `count` elements of `T` starting at element `offset` of `src` back to the host
-    /// (blocking).
+    /// Device buffer holding `bytes`, zero-padded to a whole number of u32 words (the kernels
+    /// read packed bytes as words).
     ///
-    /// Safe to call from several threads at once: each waits for its own copy's submission
-    /// only (not for work other threads submitted after it), and its map callback may be
-    /// fired by another thread's poll, which the blocking `recv` covers.
-    pub fn read_back_at<T: Pod>(&self, src: &wgpu::Buffer, offset: usize, count: usize) -> Result<Vec<T>> {
-        let bytes = (count * size_of::<T>()) as u64;
-        if bytes == 0 {
+    /// Large uploads (frames) go through wgpu's queue: CubeCL's own upload path costs ~4 ms per
+    /// 11 MB frame on the host (a staging copy per call), the queue's write ~0.4 ms. CubeCL's
+    /// queued work is flushed first: a queue write runs before any command buffer submitted
+    /// after it, so a recycled allocation's previous readers must already be submitted.
+    pub fn upload_bytes(&self, bytes: &[u8]) -> Handle {
+        let padded = bytes.len().next_multiple_of(4).max(4);
+        if bytes.len() >= FAST_UPLOAD_BYTES {
+            if let Ok(h) = self.upload_queued(bytes, padded) {
+                return h;
+            }
+        }
+        if bytes.len() == padded {
+            return self.client.create_from_slice(bytes);
+        }
+        let mut v = bytes.to_vec();
+        v.resize(padded, 0);
+        self.client.create_from_slice(&v)
+    }
+
+    /// [`GpuContext::upload_bytes`]'s fast path: a fresh allocation written by the wgpu queue.
+    fn upload_queued(&self, bytes: &[u8], padded: usize) -> Result<Handle> {
+        let h = self.alloc(padded as u64);
+        self.client.flush().map_err(|e| anyhow!("flushing the GPU queue: {e:?}"))?;
+        let res = self.client.get_resource::<WgpuServer<AutoCompiler>>(h.clone()).map_err(|e| anyhow!("GPU buffer resource: {e:?}"))?;
+        let r: &WgpuResource = res.resource();
+        let whole = bytes.len() / 4 * 4;
+        self.queue.write_buffer(&r.buffer, r.offset, &bytes[..whole]);
+        if whole < bytes.len() {
+            let mut tail = [0u8; 4];
+            tail[..bytes.len() - whole].copy_from_slice(&bytes[whole..]);
+            self.queue.write_buffer(&r.buffer, r.offset + whole as u64, &tail);
+        }
+        Ok(h)
+    }
+
+    /// Kernel argument for `len` elements of `h`. `len` must not exceed the buffer.
+    pub fn arg(&self, h: &Handle, len: usize) -> BufferArg {
+        // SAFETY: callers pass lengths of buffers they allocated with at least that many elements.
+        unsafe { BufferArg::from_raw_parts(h.clone(), len) }
+    }
+
+    /// Queues a write of `data` over `h` (ordered with the kernels on the client). Write the
+    /// whole buffer: bytes of `h` past `data` are not preserved.
+    pub fn write<T: Pod>(&self, h: &Handle, data: &[T]) {
+        self.client.write(h, cubecl_common::bytes::Bytes::from_bytes_vec(bytemuck::cast_slice(data).to_vec()));
+    }
+
+    /// Blocks until everything queued on the client has run (benchmarks).
+    pub fn sync(&self) -> Result<()> {
+        pollster::block_on(self.client.sync()).map_err(|e| anyhow!("GPU sync: {e:?}"))
+    }
+
+    /// The first `count` elements of `T` of `h` (blocking; waits for the work writing it).
+    pub fn read<T: Pod>(&self, h: &Handle, count: usize) -> Result<Vec<T>> {
+        if count == 0 {
             return Ok(Vec::new());
         }
-        let size = bytes.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
-        enc.copy_buffer_to_buffer(src, (offset * size_of::<T>()) as u64, &staging, 0, size);
-        let index = self.queue.submit([enc.finish()]);
-        let slice = staging.slice(..);
-        let (tx, rx) = mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map_err(|e| anyhow!("device poll: {e}"))?;
-        rx.recv().context("map callback dropped")?.map_err(|e| anyhow!("map failed: {e}"))?;
-        let out = {
-            let view = slice.get_mapped_range().map_err(|e| anyhow!("mapped range: {e:?}"))?;
-            bytemuck::cast_slice::<u8, T>(&view[..bytes as usize]).to_vec()
-        };
-        staging.unmap();
-        Ok(out)
+        let bytes = self.client.read_one(h.clone()).map_err(|e| anyhow!("reading a GPU buffer: {e:?}"))?;
+        let n = count * size_of::<T>();
+        anyhow::ensure!(bytes.len() >= n, "GPU buffer holds {} bytes, {n} requested", bytes.len());
+        Ok(bytemuck::pod_collect_to_vec(&bytes[..n]))
     }
 }
 
@@ -179,14 +195,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn creates_device_with_webgpu_baseline_limits() {
+    fn buffers_round_trip_through_the_device() {
         let ctx = GpuContext::new().expect("GPU adapter");
         eprintln!("adapter: {}", ctx.describe());
-        assert_eq!(ctx.limits.max_storage_buffer_binding_size, 128 << 20);
-        // The device carries the adapter's features (Burn needs them) and at least the baseline limits.
-        assert_eq!(ctx.device.features(), device_features(&ctx.adapter));
-        assert!(ctx.device.limits().max_storage_buffer_binding_size >= ctx.limits.max_storage_buffer_binding_size);
-        let buf = ctx.storage_init("t", &[1u32, 2, 3, 4]);
-        assert_eq!(ctx.read_back::<u32>(&buf, 4).unwrap(), vec![1, 2, 3, 4]);
+        let buf = ctx.upload(&[1u32, 2, 3, 4]);
+        assert_eq!(ctx.read::<u32>(&buf, 4).unwrap(), vec![1, 2, 3, 4]);
+        // Ragged byte uploads are zero-padded to whole words.
+        let b = ctx.upload_bytes(&[9u8, 8, 7]);
+        assert_eq!(ctx.read::<u32>(&b, 1).unwrap(), vec![0x0007_0809]);
+        ctx.write(&buf, &[5u32, 6, 7, 8]);
+        assert_eq!(ctx.read::<u32>(&buf, 4).unwrap(), vec![5, 6, 7, 8]);
+        // Frame-sized uploads take the queue path; they must read back exactly too.
+        let big: Vec<u8> = (0..(FAST_UPLOAD_BYTES + 3)).map(|i| (i * 7 % 251) as u8).collect();
+        let h = ctx.upload_bytes(&big);
+        let back: Vec<u8> = ctx.read(&h, big.len()).unwrap();
+        assert!(back == big, "queued upload differs");
     }
 }
+

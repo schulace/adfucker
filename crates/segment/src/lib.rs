@@ -2,12 +2,12 @@
 //! and tuned for recall (look-alike text and signs may fire; stage 2 rejects them).
 //!
 //! Per frame, all on the GPU until the small maps are read back:
-//! 1. `seg_input.wgsl`: the GPU-resident RGB frame is area-downscaled to 640 px wide (640x360
-//!    for 16:9) and normalised (u8 / 255 - 0.5) straight into the net's input tensor
-//!    (zero-padded to 640x384; no host round trip).
+//! 1. The GPU-resident RGB frame is area-downscaled to 640 px wide (640x360 for 16:9) and
+//!    normalised (u8 / 255 - 0.5) straight into the net's input tensor (zero-padded to 640x384;
+//!    no host round trip; brandmask_gpu::GpuFrameOps::rgb_chw_into).
 //! 2. The net ([`SegNet`]; Burn, see [`burn_net`]): a small U-Net (ml/seg_model.py), output
 //!    sigmoid probability at input resolution (1/4 of 2560x1440).
-//! 3. `seg_post.wgsl`: probability -> packed 8-bit probability map + thresholded mask.
+//! 3. [`kernel::post`]: probability -> packed 8-bit probability map + thresholded mask.
 //! 4. Read back (2 x 230 KB), connected components on the CPU ([`segments`]): segments with
 //!    full-frame bounding boxes, plus the kept-segment mask at net resolution for the
 //!    edge-aware upsampler (brandmask_gpu::GpuMaskUpsampler).
@@ -18,11 +18,12 @@ pub mod segments;
 
 use std::sync::Arc;
 
-use anyhow::{ensure, Result};
-use bytemuck::{Pod, Zeroable};
+use anyhow::Result;
+use cubecl::prelude::*;
+use cubecl::server::Handle;
 use image::GrayImage;
 
-use brandmask_gpu::{GpuContext, GpuRgb};
+use brandmask_gpu::{GpuContext, GpuFrameOps, GpuRgb};
 
 pub use burn_net::BurnSegNet;
 pub use net::{NetBuffer, NetInput, SegNet};
@@ -31,28 +32,38 @@ pub use segments::{find_segments, merge_fragments, Segment, SegmentConfig, MERGE
 /// Width of the net's frame region (the frame is scaled to this width).
 pub const NET_FRAME_W: u32 = 640;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct InputParams {
-    sw: u32,
-    sh: u32,
-    dw: u32,
-    dh: u32,
-    pw: u32,
-    ph: u32,
-    scale: f32,
-    shift: f32,
-}
+/// The post-processing kernel (CubeCL).
+mod kernel {
+    use cubecl::prelude::*;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PostParams {
-    w: u32,
-    h: u32,
-    pw: u32,
-    nw: u32,
-    threshold: f32,
-    _pad: [u32; 3],
+    /// Net output (f32 probability, `pw` columns per row) -> two packed 8-bit maps over the
+    /// frame's `w` x `h` net pixels, 4 px per u32 word (the GpuGray layout): words [0, nw) the
+    /// probability (round(p * 255)), words [nw, 2 nw) the mask (255 where p >= threshold). One
+    /// unit per word.
+    #[cube(launch)]
+    pub fn post(prob: &[f32], dst: &mut [u32], w: u32, h: u32, pw: u32, nw: u32, threshold: f32) {
+        let word = ABSOLUTE_POS as u32;
+        if word >= nw {
+            terminate!();
+        }
+        let mut pv = 0u32;
+        let mut mv = 0u32;
+        let n = w * h;
+        for k in 0..4u32 {
+            let i = word * 4 + k;
+            if i < n {
+                let y = i / w;
+                let x = i - y * w;
+                let p = f32::clamp(prob[(y * pw + x) as usize], 0.0, 1.0);
+                pv |= u32::cast_from(f32::round(p * 255.0)) << (8 * k);
+                if p >= threshold {
+                    mv |= 255u32 << (8 * k);
+                }
+            }
+        }
+        dst[word as usize] = pv;
+        dst[(nw + word) as usize] = mv;
+    }
 }
 
 /// Net-resolution maps and segments of one frame.
@@ -70,9 +81,8 @@ pub struct SegOutput {
 
 pub struct Segmenter {
     ctx: Arc<GpuContext>,
+    ops: GpuFrameOps,
     net: Box<dyn SegNet>,
-    input: wgpu::ComputePipeline,
-    post: wgpu::ComputePipeline,
     pub cfg: SegmentConfig,
 }
 
@@ -84,13 +94,7 @@ impl Segmenter {
     }
 
     pub fn with_net(ctx: Arc<GpuContext>, net: Box<dyn SegNet>, cfg: SegmentConfig) -> Segmenter {
-        Segmenter {
-            input: ctx.pipeline("seg-input", include_str!("shaders/seg_input.wgsl")),
-            post: ctx.pipeline("seg-post", include_str!("shaders/seg_post.wgsl")),
-            ctx,
-            net,
-            cfg,
-        }
+        Segmenter { ops: GpuFrameOps::new(ctx.clone()), ctx, net, cfg }
     }
 
     pub fn ctx(&self) -> &Arc<GpuContext> {
@@ -104,31 +108,12 @@ impl Segmenter {
         (NET_FRAME_W, ((NET_FRAME_W as f64 * h as f64 / w as f64).round() as u32).clamp(1, ph))
     }
 
-    /// Fills a fresh net input from `rgb` (one submission).
+    /// Fills a fresh net input from `rgb`.
     pub fn prepare_input(&self, rgb: &GpuRgb) -> Result<NetInput> {
         let (pw, ph) = self.net.size();
         let (dw, dh) = self.net_dims(rgb.w, rgb.h);
         let input = self.net.new_input()?;
-        let align = self.ctx.device.limits().min_storage_buffer_offset_alignment as u64;
-        ensure!(input.buffer.offset % align == 0, "net input at offset {} (storage binding alignment {align})", input.buffer.offset);
-        let p = self.ctx.uniform("seg-input-params", &InputParams { sw: rgb.w, sh: rgb.h, dw, dh, pw, ph, scale: 1.0 / 255.0, shift: -0.5 });
-        let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("seg-input"),
-            layout: &self.input.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: p.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: rgb.buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: input.buffer.binding() },
-            ],
-        });
-        let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("seg-input") });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("seg-input"), timestamp_writes: None });
-            pass.set_pipeline(&self.input);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(pw.div_ceil(16), ph.div_ceil(16), 1);
-        }
-        self.ctx.queue.submit([enc.finish()]);
+        self.ops.rgb_chw_into(rgb, &input.buffer.handle, dw, dh, pw, ph, 1.0 / 255.0, -0.5);
         Ok(input)
     }
 
@@ -138,33 +123,18 @@ impl Segmenter {
         self.net.read_input(&input)
     }
 
-    /// Runs input, net and post-processing kernels; returns the packed maps buffer (`nw` words
-    /// of probability, then `nw` words of mask; see shaders/seg_post.wgsl), net dims and nw.
-    pub fn infer(&self, rgb: &GpuRgb) -> Result<(wgpu::Buffer, (u32, u32), u32)> {
+    /// Queues input, net and post-processing kernels; returns the packed maps buffer (`nw`
+    /// words of probability, then `nw` words of mask; see [`kernel::post`]), net dims and nw.
+    pub fn infer(&self, rgb: &GpuRgb) -> Result<(Handle, (u32, u32), u32)> {
         let (pw, _) = self.net.size();
         let (w, h) = self.net_dims(rgb.w, rgb.h);
         let input = self.prepare_input(rgb)?;
         let out = self.net.run(input)?;
         let nw = (w * h).div_ceil(4);
-        let maps = self.ctx.storage_rw("seg-maps", 2 * nw as u64 * 4);
-        let p = self.ctx.uniform("seg-post-params", &PostParams { w, h, pw, nw, threshold: self.cfg.threshold, _pad: [0; 3] });
-        let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("seg-post"),
-            layout: &self.post.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: p.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: out.binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: maps.as_entire_binding() },
-            ],
-        });
-        let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("seg-post") });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("seg-post"), timestamp_writes: None });
-            pass.set_pipeline(&self.post);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(nw.div_ceil(256), 1, 1);
-        }
-        self.ctx.queue.submit([enc.finish()]);
+        let maps = self.ctx.alloc(2 * nw as u64 * 4);
+        let dim = CubeDim::new_1d(256);
+        let count = cubecl::calculate_cube_count_elemwise(&self.ctx.client, nw as usize, dim);
+        kernel::post::launch(&self.ctx.client, count, dim, self.ctx.arg(&out.handle, out.len), self.ctx.arg(&maps, 2 * nw as usize), w, h, pw, nw, self.cfg.threshold);
         drop(out);
         Ok((maps, (w, h), nw))
     }
@@ -172,8 +142,7 @@ impl Segmenter {
     /// Probability map and thresholded mask at net resolution (blocking read-back).
     pub fn maps(&self, rgb: &GpuRgb) -> Result<(GrayImage, GrayImage)> {
         let (buf, (w, h), nw) = self.infer(rgb)?;
-        let words: Vec<u32> = self.ctx.read_back(&buf, 2 * nw as usize)?;
-        let bytes: &[u8] = bytemuck::cast_slice(&words);
+        let bytes: Vec<u8> = self.ctx.read(&buf, 8 * nw as usize)?;
         let n = (w * h) as usize;
         let prob = GrayImage::from_raw(w, h, bytes[..n].to_vec()).expect("prob map size");
         let mask = GrayImage::from_raw(w, h, bytes[nw as usize * 4..nw as usize * 4 + n].to_vec()).expect("mask size");

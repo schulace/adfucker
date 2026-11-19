@@ -2,12 +2,12 @@
 //! resolution, guided by the full-resolution RGB frame.
 //!
 //! Detection, tracking and region drawing can run at a working resolution (e.g. 640x360 or
-//! 1280x720); this turns the low-res alpha into a full-res alpha in three passes recorded into
-//! the caller's encoder (no host round trips):
+//! 1280x720); this turns the low-res alpha into a full-res alpha in three GPU passes (no host
+//! round trips):
 //!
-//! 1. `upsample_prep` (per low-res cell): the cell's area-average guide colour, and a flag for
+//! 1. [`kernel::prep`] (per low-res cell): the cell's area-average guide colour, and a flag for
 //!    "the 5x5 cells around this one have one alpha value".
-//! 2. `upsample_edge` (per full-res pixel): flagged cells are copied (almost the whole frame).
+//! 2. [`kernel::edge`] (per full-res pixel): flagged cells are copied (almost the whole frame).
 //!    In the band around the low-res boundary:
 //!    - *base*: bilinear over the pixel's cell between corner values that are each the max of
 //!      the 4 cells sharing the corner. Fully covered cells stay 255; a step gets a smooth,
@@ -21,7 +21,7 @@
 //!      next), so colour-alike background further out is not swallowed.
 //!    - *floor*: 255 wherever the pixel overlaps a fully covered low-res cell: a pixel whose
 //!      parent cell was inside the mask is never uncovered.
-//! 3. `upsample_grow` (optional, default 1 px): max filter, so the anti-aliased edge pixels
+//! 3. [`kernel::grow`] (optional, default 1 px): max filter, so the anti-aliased edge pixels
 //!    the snap left partly covered become fully covered (errors fall on covering too much).
 //!
 //! Any scale factor works (integer or not, different in x and y); the low-res alpha must not
@@ -30,14 +30,10 @@
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
-use bytemuck::{Pod, Zeroable};
+use cubecl::prelude::*;
 
 use crate::context::GpuContext;
 use crate::frame::{GpuGray, GpuRgb};
-
-/// Per-word kernels: 256 invocations per group, folded into y past this many groups.
-const WORDS_PER_GROUP: u32 = 256;
-const MAX_GROUPS_X: u32 = 65535;
 
 #[derive(Clone, Debug)]
 pub struct UpsampleConfig {
@@ -60,154 +56,353 @@ impl Default for UpsampleConfig {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PrepParams {
-    gw: u32,
-    gh: u32,
-    lw: u32,
-    lh: u32,
-    fx: f32,
-    fy: f32,
-    _pad: [u32; 2],
+/// The kernels (CubeCL); see the module docs for what each step does.
+mod kernel {
+    use cubecl::prelude::*;
+
+    use crate::frame::kernel::byte_at;
+
+    /// Snap window reach (cells) of the tent weights.
+    const REACH: f32 = 2.5;
+
+    #[cube]
+    fn low_at(low: &[u32], lw: u32, lh: u32, x: i32, y: i32) -> u32 {
+        let cx = u32::cast_from(i32::clamp(x, 0, i32::cast_from(lw) - 1));
+        let cy = u32::cast_from(i32::clamp(y, 0, i32::cast_from(lh) - 1));
+        byte_at(low, cy * lw + cx)
+    }
+
+    /// Step 1, one unit per low-res cell (2-D): the cell's area-average guide colour (bits
+    /// 0..23) and bit 24 = its 5x5 neighbourhood (clamped) has one alpha value.
+    #[cube(launch)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn prep(guide: &[u32], low: &[u32], cells: &mut [u32], gw: u32, gh: u32, lw: u32, lh: u32, fx: f32, fy: f32) {
+        let gx = ABSOLUTE_POS_X;
+        let gy = ABSOLUTE_POS_Y;
+        if gx >= lw || gy >= lh {
+            terminate!();
+        }
+        let ax = f32::cast_from(gx) * fx;
+        let bx = f32::min(f32::cast_from(gx + 1) * fx, f32::cast_from(gw));
+        let ay = f32::cast_from(gy) * fy;
+        let by = f32::min(f32::cast_from(gy + 1) * fy, f32::cast_from(gh));
+        let x_first = u32::min(u32::cast_from(f32::floor(ax)), gw - 1);
+        let x_last = u32::max(u32::min(u32::cast_from(f32::ceil(bx)), gw), x_first + 1);
+        let y_first = u32::min(u32::cast_from(f32::floor(ay)), gh - 1);
+        let y_last = u32::max(u32::min(u32::cast_from(f32::ceil(by)), gh), y_first + 1);
+        let mut r = 0.0f32;
+        let mut g = 0.0f32;
+        let mut b = 0.0f32;
+        let mut area = 0.0f32;
+        for y in y_first..y_last {
+            let wy = f32::max(f32::min(by, f32::cast_from(y + 1)) - f32::max(ay, f32::cast_from(y)), 0.0);
+            for x in x_first..x_last {
+                let w = wy * f32::max(f32::min(bx, f32::cast_from(x + 1)) - f32::max(ax, f32::cast_from(x)), 0.0);
+                let k = 3 * (y * gw + x);
+                r += w * f32::cast_from(byte_at(guide, k));
+                g += w * f32::cast_from(byte_at(guide, k + 1));
+                b += w * f32::cast_from(byte_at(guide, k + 2));
+                area += w;
+            }
+        }
+        let den = f32::max(area, 0.000001);
+        let cr = u32::cast_from(f32::clamp(f32::floor(r / den + 0.5), 0.0, 255.0));
+        let cg = u32::cast_from(f32::clamp(f32::floor(g / den + 0.5), 0.0, 255.0));
+        let cb = u32::cast_from(f32::clamp(f32::floor(b / den + 0.5), 0.0, 255.0));
+        let x = i32::cast_from(gx);
+        let y = i32::cast_from(gy);
+        let a0 = low_at(low, lw, lh, x, y);
+        let mut same = 1u32;
+        for dy in -2..3i32 {
+            for dx in -2..3i32 {
+                if low_at(low, lw, lh, x + dx, y + dy) != a0 {
+                    same = 0;
+                }
+            }
+        }
+        cells[(gy * lw + gx) as usize] = cr | (cg << 8) | (cb << 16) | (same << 24);
+    }
+
+    /// Step 2 parameters.
+    #[derive(CubeLaunch, CubeType)]
+    pub struct EdgeParams {
+        pub gw: u32,
+        pub gh: u32,
+        pub lw: u32,
+        pub lh: u32,
+        /// cells per guide px
+        pub sx: f32,
+        pub sy: f32,
+        pub noise2: f32,
+        pub contrast_lo: f32,
+        pub contrast_hi: f32,
+        pub fisher_lo: f32,
+        pub fisher_hi: f32,
+    }
+
+    #[cube]
+    fn cell_index(p: &EdgeParams, x: i32, y: i32) -> u32 {
+        let cx = u32::cast_from(i32::clamp(x, 0, i32::cast_from(p.lw) - 1));
+        let cy = u32::cast_from(i32::clamp(y, 0, i32::cast_from(p.lh) - 1));
+        cy * p.lw + cx
+    }
+
+    /// WGSL / HLSL mix (lerp): x + t (y - x).
+    #[cube]
+    fn mix(x: f32, y: f32, t: f32) -> f32 {
+        x + t * (y - x)
+    }
+
+    #[cube]
+    fn bilerp(c00: f32, c10: f32, c01: f32, c11: f32, fx: f32, fy: f32) -> f32 {
+        mix(mix(c00, c10, fx), mix(c01, c11, fx), fy)
+    }
+
+    /// Hermite smoothstep: t = clamp((x - lo) / (hi - lo)), t^2 (3 - 2t).
+    #[cube]
+    fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+        let t = f32::clamp((x - lo) / (hi - lo), 0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    #[cube]
+    fn dist3(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> f32 {
+        let dx = ax - bx;
+        let dy = ay - by;
+        let dz = az - bz;
+        f32::sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+    /// The upsampled alpha (0..255) of full-res pixel (px, py).
+    #[cube]
+    fn pixel(guide: &[u32], low: &[u32], cells: &[u32], p: &EdgeParams, px: u32, py: u32) -> u32 {
+        let ux = (f32::cast_from(px) + 0.5) * p.sx;
+        let uy = (f32::cast_from(py) + 0.5) * p.sy;
+        let kx = i32::cast_from(u32::min(u32::cast_from(f32::floor(ux)), p.lw - 1));
+        let ky = i32::cast_from(u32::min(u32::cast_from(f32::floor(uy)), p.lh - 1));
+        let ki = cell_index(p, kx, ky);
+        if (cells[ki as usize] & (1u32 << 24)) != 0 {
+            byte_at(low, ki)
+        } else {
+            let fx = f32::clamp(ux - f32::cast_from(kx), 0.0, 1.0);
+            let fy = f32::clamp(uy - f32::cast_from(ky), 0.0, 1.0);
+            // The 5x5 alphas and the window's two-colour model.
+            let mut a = Array::<f32>::new(25usize);
+            let mut w_in = 0.0f32;
+            let mut w_out = 0.0f32;
+            let mut si_r = 0.0f32;
+            let mut si_g = 0.0f32;
+            let mut si_b = 0.0f32;
+            let mut so_r = 0.0f32;
+            let mut so_g = 0.0f32;
+            let mut so_b = 0.0f32;
+            let mut q_in = 0.0f32;
+            let mut q_out = 0.0f32;
+            for j in 0..5i32 {
+                let wy = f32::max(0.0, 1.0 - f32::abs(f32::cast_from(j - 2) + 0.5 - fy) / REACH);
+                for i in 0..5i32 {
+                    let ci = cell_index(p, kx + i - 2, ky + j - 2);
+                    let v = f32::cast_from(byte_at(low, ci)) / 255.0;
+                    a[(j * 5 + i) as usize] = v;
+                    let w = wy * f32::max(0.0, 1.0 - f32::abs(f32::cast_from(i - 2) + 0.5 - fx) / REACH);
+                    // Partial cells (feather, area coverage) count less towards either side.
+                    let wi = w * f32::clamp(2.0 * v - 1.0, 0.0, 1.0);
+                    let wo = w * f32::clamp(1.0 - 2.0 * v, 0.0, 1.0);
+                    let cv = cells[ci as usize];
+                    let cr = f32::cast_from(cv & 0xff);
+                    let cg = f32::cast_from((cv >> 8) & 0xff);
+                    let cb = f32::cast_from((cv >> 16) & 0xff);
+                    let cc = cr * cr + cg * cg + cb * cb;
+                    w_in += wi;
+                    w_out += wo;
+                    si_r += wi * cr;
+                    si_g += wi * cg;
+                    si_b += wi * cb;
+                    so_r += wo * cr;
+                    so_g += wo * cg;
+                    so_b += wo * cb;
+                    q_in += wi * cc;
+                    q_out += wo * cc;
+                }
+            }
+            // Corner maxima: base over the 2x2 cells sharing each corner of cell k, cap 4x4.
+            let mut base_c = Array::<f32>::new(4usize);
+            let mut cap_c = Array::<f32>::new(4usize);
+            for cy in 0..2i32 {
+                for cx in 0..2i32 {
+                    let mut b = 0.0f32;
+                    let mut c = 0.0f32;
+                    for dy in cy - 2..cy + 2 {
+                        for dx in cx - 2..cx + 2 {
+                            let v = a[((dy + 2) * 5 + dx + 2) as usize];
+                            c = f32::max(c, v);
+                            if dx >= cx - 1 && dx <= cx && dy >= cy - 1 && dy <= cy {
+                                b = f32::max(b, v);
+                            }
+                        }
+                    }
+                    base_c[(cy * 2 + cx) as usize] = b;
+                    cap_c[(cy * 2 + cx) as usize] = c;
+                }
+            }
+            let base = bilerp(base_c[0], base_c[1], base_c[2], base_c[3], fx, fy);
+            let cap = bilerp(cap_c[0], cap_c[1], cap_c[2], cap_c[3], fx, fy);
+            // Floor: any fully covered cell under the pixel's footprint.
+            let x0 = i32::clamp(i32::cast_from(f32::floor(f32::cast_from(px) * p.sx)) - kx, -2, 2);
+            let x1 = i32::clamp(i32::cast_from(f32::ceil(f32::cast_from(px + 1) * p.sx)) - 1 - kx, x0, 2);
+            let y0 = i32::clamp(i32::cast_from(f32::floor(f32::cast_from(py) * p.sy)) - ky, -2, 2);
+            let y1 = i32::clamp(i32::cast_from(f32::ceil(f32::cast_from(py + 1) * p.sy)) - 1 - ky, y0, 2);
+            let mut floor_v = 0.0f32;
+            for dy in y0..y1 + 1 {
+                for dx in x0..x1 + 1 {
+                    if a[((dy + 2) * 5 + dx + 2) as usize] > 0.999 {
+                        floor_v = 1.0;
+                    }
+                }
+            }
+            let mut v = base;
+            if w_in > 0.001 && w_out > 0.001 {
+                let mi_r = si_r / w_in;
+                let mi_g = si_g / w_in;
+                let mi_b = si_b / w_in;
+                let mo_r = so_r / w_out;
+                let mo_g = so_g / w_out;
+                let mo_b = so_b / w_out;
+                let var_in = f32::max(q_in / w_in - (mi_r * mi_r + mi_g * mi_g + mi_b * mi_b), 0.0);
+                let var_out = f32::max(q_out / w_out - (mo_r * mo_r + mo_g * mo_g + mo_b * mo_b), 0.0);
+                let sep = dist3(mi_r, mi_g, mi_b, mo_r, mo_g, mo_b);
+                let fisher = sep * sep / (var_in + var_out + p.noise2);
+                let conf = smoothstep(p.contrast_lo, p.contrast_hi, sep) * smoothstep(p.fisher_lo, p.fisher_hi, fisher);
+                if conf > 0.0 {
+                    let g = 3 * (py * p.gw + px);
+                    let c_r = f32::cast_from(byte_at(guide, g));
+                    let c_g = f32::cast_from(byte_at(guide, g + 1));
+                    let c_b = f32::cast_from(byte_at(guide, g + 2));
+                    let t = f32::clamp(0.5 + 0.5 * (dist3(c_r, c_g, c_b, mo_r, mo_g, mo_b) - dist3(c_r, c_g, c_b, mi_r, mi_g, mi_b)) / sep, 0.0, 1.0);
+                    v = mix(base, t, conf);
+                }
+            }
+            v = f32::max(f32::min(v, cap), floor_v);
+            u32::cast_from(f32::clamp(f32::floor(v * 255.0 + 0.5), 0.0, 255.0))
+        }
+    }
+
+    /// Step 2, one unit per output word (4 packed px).
+    #[cube(launch)]
+    pub fn edge(guide: &[u32], low: &[u32], cells: &[u32], dst: &mut [u32], p: &EdgeParams) {
+        let word = ABSOLUTE_POS as u32;
+        let n = p.gw * p.gh;
+        if word * 4 >= n {
+            terminate!();
+        }
+        let mut out = 0u32;
+        for j in 0..4u32 {
+            let q = word * 4 + j;
+            if q < n {
+                out |= pixel(guide, low, cells, p, q % p.gw, q / p.gw) << (8 * j);
+            }
+        }
+        dst[word as usize] = out;
+    }
+
+    /// Step 3: max filter over the (2r + 1)^2 neighbourhood (clamped) of a packed alpha. One
+    /// unit per output word.
+    #[cube(launch)]
+    pub fn grow(src: &[u32], dst: &mut [u32], w: u32, h: u32, r: i32) {
+        let word = ABSOLUTE_POS as u32;
+        let n = w * h;
+        if word * 4 >= n {
+            terminate!();
+        }
+        let mut out = 0u32;
+        for j in 0..4u32 {
+            let q = word * 4 + j;
+            if q < n {
+                let x = i32::cast_from(q % w);
+                let y = i32::cast_from(q / w);
+                let mut m = 0u32;
+                for dy in -r..r + 1 {
+                    for dx in -r..r + 1 {
+                        m = u32::max(m, low_at(src, w, h, x + dx, y + dy));
+                    }
+                }
+                out |= m << (8 * j);
+            }
+        }
+        dst[word as usize] = out;
+    }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct EdgeParams {
-    gw: u32,
-    gh: u32,
-    lw: u32,
-    lh: u32,
-    sx: f32,
-    sy: f32,
-    noise2: f32,
-    _pad: f32,
-    contrast_lo: f32,
-    contrast_hi: f32,
-    fisher_lo: f32,
-    fisher_hi: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct GrowParams {
-    w: u32,
-    h: u32,
-    r: i32,
-    _pad: u32,
-}
-
-fn word_groups(words: u64) -> (u32, u32) {
-    let groups = words.div_ceil(WORDS_PER_GROUP as u64) as u32;
-    (groups.min(MAX_GROUPS_X), groups.div_ceil(MAX_GROUPS_X).max(1))
-}
+/// Units per cube of the per-word kernels.
+const UNITS: u32 = 256;
 
 /// Edge-aware low-res -> full-res mask alpha upsampler (see the module docs).
-///
-/// Bench body for `crates/cli/benches/pipeline.rs` (uses its `gpu()` / `frame_ops()`
-/// helpers; add `bench_mask_upsample` to `criterion_group!`). It waits for the GPU instead of
-/// reading back, so it times the three dispatches (plus per-call buffer allocation):
-///
-/// ```ignore
-/// fn bench_mask_upsample(c: &mut Criterion) {
-///     use brandmask_gpu::{wgpu, GpuMaskUpsampler, UpsampleConfig};
-///     use image::{GrayImage, Luma, Rgb, RgbImage};
-///     let ops = frame_ops();
-///     let up = GpuMaskUpsampler::new(gpu(), UpsampleConfig::default());
-///     // 1440p guide with a 600x300 px logo-coloured block; low-res alpha covering it.
-///     let logo = |x: u32, y: u32| (800..1400).contains(&x) && (500..800).contains(&y);
-///     let guide = RgbImage::from_fn(2560, 1440, |x, y| if logo(x, y) { Rgb([220, 30, 30]) } else { Rgb([60, 90, 140]) });
-///     let g = ops.upload_rgb(&guide);
-///     let mut grp = c.benchmark_group("mask_upsample_to_1440p");
-///     for (lw, lh) in [(640u32, 360u32), (1280, 720)] {
-///         let s = 2560 / lw;
-///         let low = GrayImage::from_fn(lw, lh, |x, y| Luma([if logo(x * s + s / 2, y * s + s / 2) { 255 } else { 0 }]));
-///         let l = ops.upload_gray(&low);
-///         grp.bench_function(format!("from_{lw}x{lh}"), |b| {
-///             b.iter(|| {
-///                 let mut enc = ops.encoder();
-///                 let out = up.upsample(&mut enc, &g, &l).unwrap();
-///                 ops.submit(enc);
-///                 ops.ctx().device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-///                 black_box(out)
-///             })
-///         });
-///     }
-///     grp.finish();
-/// }
-/// ```
 pub struct GpuMaskUpsampler {
     ctx: Arc<GpuContext>,
     cfg: UpsampleConfig,
-    prep: wgpu::ComputePipeline,
-    edge: wgpu::ComputePipeline,
-    grow: wgpu::ComputePipeline,
 }
 
 impl GpuMaskUpsampler {
     pub fn new(ctx: Arc<GpuContext>, cfg: UpsampleConfig) -> GpuMaskUpsampler {
-        GpuMaskUpsampler {
-            prep: ctx.pipeline("upsample-prep", include_str!("shaders/upsample_prep.wgsl")),
-            edge: ctx.pipeline("upsample-edge", include_str!("shaders/upsample_edge.wgsl")),
-            grow: ctx.pipeline("upsample-grow", include_str!("shaders/upsample_grow.wgsl")),
-            cfg,
-            ctx,
-        }
+        GpuMaskUpsampler { cfg, ctx }
     }
 
     pub fn config(&self) -> &UpsampleConfig {
         &self.cfg
     }
 
-    fn dispatch(&self, enc: &mut wgpu::CommandEncoder, pipe: &wgpu::ComputePipeline, buffers: &[&wgpu::Buffer], groups: (u32, u32)) {
-        let bg = self.ctx.bind_group(pipe, buffers);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("upsample"), timestamp_writes: None });
-        pass.set_pipeline(pipe);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(groups.0, groups.1, 1);
+    fn grid1(&self, units: u64) -> (CubeCount, CubeDim) {
+        let dim = CubeDim::new_1d(UNITS);
+        (cubecl::calculate_cube_count_elemwise(&self.ctx.client, units as usize, dim), dim)
     }
 
-    /// Records the upsampling of `low` (alpha 0..255, any size up to the guide's) to the
-    /// guide's resolution into `enc`; returns the full-res alpha (valid once `enc` is
-    /// submitted).
-    pub fn upsample(&self, enc: &mut wgpu::CommandEncoder, guide: &GpuRgb, low: &GpuGray) -> Result<GpuGray> {
+    /// Queues the upsampling of `low` (alpha 0..255, any size up to the guide's) to the
+    /// guide's resolution; returns the full-res alpha.
+    pub fn upsample(&self, guide: &GpuRgb, low: &GpuGray) -> Result<GpuGray> {
         let (gw, gh, lw, lh) = (guide.w, guide.h, low.w, low.h);
         if lw == 0 || lh == 0 || lw > gw || lh > gh {
             bail!("upsample: low-res alpha {lw}x{lh} for a {gw}x{gh} guide");
         }
         let ctx = &self.ctx;
-        let cells = ctx.storage_rw("upsample-cells", lw as u64 * lh as u64 * 4);
-        let pp = ctx.uniform("upsample-prep-params", &PrepParams { gw, gh, lw, lh, fx: gw as f32 / lw as f32, fy: gh as f32 / lh as f32, _pad: [0; 2] });
-        self.dispatch(enc, &self.prep, &[&pp, &guide.buf, &low.buf, &cells], (lw.div_ceil(16), lh.div_ceil(16)));
-
+        let n_cells = lw as u64 * lh as u64;
+        let cells = ctx.alloc(n_cells * 4);
+        kernel::prep::launch(
+            &ctx.client,
+            CubeCount::Static(lw.div_ceil(16), lh.div_ceil(16), 1),
+            CubeDim::new_2d(16, 16),
+            ctx.arg(&guide.buf, guide.words() as usize),
+            ctx.arg(&low.buf, low.words() as usize),
+            ctx.arg(&cells, n_cells as usize),
+            gw,
+            gh,
+            lw,
+            lh,
+            gw as f32 / lw as f32,
+            gh as f32 / lh as f32,
+        );
         let words = (gw as u64 * gh as u64).div_ceil(4);
         let c = &self.cfg;
-        let ep = ctx.uniform(
-            "upsample-edge-params",
-            &EdgeParams {
-                gw,
-                gh,
-                lw,
-                lh,
-                sx: lw as f32 / gw as f32,
-                sy: lh as f32 / gh as f32,
-                noise2: c.noise * c.noise,
-                _pad: 0.0,
-                contrast_lo: c.contrast[0],
-                contrast_hi: c.contrast[1].max(c.contrast[0] + 1e-3),
-                fisher_lo: c.fisher[0],
-                fisher_hi: c.fisher[1].max(c.fisher[0] + 1e-3),
-            },
+        let params = kernel::EdgeParamsLaunch::new(
+            gw,
+            gh,
+            lw,
+            lh,
+            lw as f32 / gw as f32,
+            lh as f32 / gh as f32,
+            c.noise * c.noise,
+            c.contrast[0],
+            c.contrast[1].max(c.contrast[0] + 1e-3),
+            c.fisher[0],
+            c.fisher[1].max(c.fisher[0] + 1e-3),
         );
-        let edge = GpuGray { w: gw, h: gh, buf: ctx.storage_rw("upsample-alpha", words * 4) };
-        self.dispatch(enc, &self.edge, &[&ep, &guide.buf, &low.buf, &cells, &edge.buf], word_groups(words));
+        let edge = GpuGray { w: gw, h: gh, buf: ctx.alloc(words * 4) };
+        let (count, dim) = self.grid1(words);
+        kernel::edge::launch(&ctx.client, count.clone(), dim, ctx.arg(&guide.buf, guide.words() as usize), ctx.arg(&low.buf, low.words() as usize), ctx.arg(&cells, n_cells as usize), ctx.arg(&edge.buf, words as usize), params);
         if c.grow_px == 0 {
             return Ok(edge);
         }
-        let out = GpuGray { w: gw, h: gh, buf: ctx.storage_rw("upsample-grown", words * 4) };
-        let gp = ctx.uniform("upsample-grow-params", &GrowParams { w: gw, h: gh, r: c.grow_px as i32, _pad: 0 });
-        self.dispatch(enc, &self.grow, &[&gp, &edge.buf, &out.buf], word_groups(words));
+        let out = GpuGray { w: gw, h: gh, buf: ctx.alloc(words * 4) };
+        kernel::grow::launch(&ctx.client, count, dim, ctx.arg(&edge.buf, words as usize), ctx.arg(&out.buf, words as usize), gw, gh, c.grow_px as i32);
         Ok(out)
     }
 }
@@ -234,9 +429,7 @@ mod tests {
             let up = GpuMaskUpsampler::new(self.ops.ctx().clone(), cfg);
             let g = self.ops.upload_rgb(guide);
             let l = self.ops.upload_gray(low);
-            let mut enc = self.ops.encoder();
-            let out = up.upsample(&mut enc, &g, &l).unwrap();
-            self.ops.submit(enc);
+            let out = up.upsample(&g, &l).unwrap();
             self.ops.read_gray(&out).unwrap()
         }
     }
@@ -468,7 +661,6 @@ mod tests {
         let up = GpuMaskUpsampler::new(rig.ops.ctx().clone(), UpsampleConfig::default());
         let g = rig.ops.upload_rgb(&RgbImage::new(8, 8));
         let l = rig.ops.upload_gray(&GrayImage::new(9, 4));
-        let mut enc = rig.ops.encoder();
-        assert!(up.upsample(&mut enc, &g, &l).is_err());
+        assert!(up.upsample(&g, &l).is_err());
     }
 }
