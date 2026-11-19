@@ -932,6 +932,13 @@ fn main() -> Result<()> {
                 margin_frac: 0.04,
                 merge_gap_frac: 0.0,
                 max_classify_per_frame: 16,
+                // run2's mask shapes; no carry-forward or decision hold (single short clips)
+                group_gap_frac: 0.6,
+                hull_fill_frac: 0.35,
+                carry_frames: 0,
+                carry_max_mad: 20.0,
+                mask_hold: 0,
+                carry_min_streak: 3,
             };
             let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
             bg_ignore::cmd_bg_ignore(&sets, &models, &opts, &mut |m| stamp(m))
