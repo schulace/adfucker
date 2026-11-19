@@ -8,6 +8,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 LOG=logs/cl-chain.log
 # CL_PREFIX: set prefix (as cl_data.sh), PACK: segment-crop pack, RUN: new student, OLD: student to compare
+# GT_PACK: ground-truth crop pack (r2_80: r2 at the student's 80 px store size, ml/pack_resize.py)
+GT_PACK=${GT_PACK:-r2_80}
 P=${CL_PREFIX:-cl}; PACK=${PACK:-r3s}; RUN=${RUN:-cl_plain_emb4}; OLD=${OLD:-r2t_plain_emb4}; OLD_RESULTS=${OLD_RESULTS:-results2}
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"; }
 wait_window() {
@@ -41,7 +43,7 @@ done
 f=$(free_c); log "C: ${f} GB free before packing"
 if [[ ${f:-0} -lt 25 ]]; then log "less than 25 GB free on C:; not packing"; exit 1; fi
 step cl-pack env BM_WIN_PREFIX=cl scripts/cls_distill.sh pack --name "$PACK" --sets "${P}_train_fg ${P}_train_foot ${mv_train[*]}"
-step cl-student env BM_WIN_PREFIX=cl scripts/cls_distill.sh student --pack "r2 $PACK" --teacher dino_r2 --run "$RUN:s_plain:1:4:teacher:30" --extra "--seg-ambig 0.25 --seg-min-frac 0.1 --seg-val-set ${P}_val_fg"
+step cl-student env BM_WIN_PREFIX=cl scripts/cls_distill.sh student --pack "$GT_PACK $PACK" --teacher dino_r2 --run "$RUN:s_plain:1:4:teacher:30" --extra "--seg-ambig 0.25 --seg-min-frac 0.1 --seg-val-set ${P}_val_fg"
 step cl-eval env BM_WIN_PREFIX=cl scripts/cls_distill.sh eval --results results3 "$RUN"
 step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --gt-results "$OLD_RESULTS" "$OLD"
 step cl-segeval env BM_WIN_PREFIX=cl scripts/cls_distill.sh segeval --sets "test=${P}_test_fg foot=${P}_test_foot${mv_test:+ mv=${P}_test_mv}" --gt-results results3 "$RUN"
