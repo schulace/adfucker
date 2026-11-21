@@ -115,3 +115,10 @@ r20_s1w	996 videos	10 of 10 masked frames missing (rebuild it)
   skip wechat__OnBnwZ9UsdM: 5 of 5 masked frames missing (rebuild it)
   skip xfinity__Kqqo4XheSzE: 7 of 7 masked frames missing (rebuild it)
 real_train_r20: 5828 frames, 6687 instances, positive 2.27%, ignored 4.98%	best ep 24/30	P 57.6%	R 76.5%	IoU 48.9%	inst50 77.9%	inst90 42.5%	0-40:0% 40-80:56% 80-200:72% >=200:89%
+r21	1075 videos	4 of 4 masked frames missing (rebuild it)
+  skip doordash__bVgzhHj6CDM: 7 of 7 masked frames missing (rebuild it)
+  skip kayak__8_oC2UlRfhc: 6 of 6 masked frames missing (rebuild it)
+  skip sky-bet__dcvqYdvo5FM: 5 of 5 masked frames missing (rebuild it)
+  skip telekom__BRsfXj5l9GY: 5 of 5 masked frames missing (rebuild it)
+  skip volkswagen__RYDrq24Xnbc: 8 of 8 masked frames missing (rebuild it)
+real_train_r21: 6799 frames, 7933 instances, positive 2.26%, ignored 4.85%	best ep 25/30	P 60.3%	R 76.6%	IoU 51.0%	inst50 73.5%	inst90 50.4%	0-40:0% 40-80:11% 80-200:71% >=200:89%
