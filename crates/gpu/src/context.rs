@@ -46,8 +46,14 @@ const FAST_UPLOAD_BYTES: usize = 1 << 20;
 /// (plane) operations: with DXC (shader model 6, which exposes subgroups) those kernels gave
 /// wrong stage-2 embeddings on an RTX 3080 Ti while the subgroup-free ones match PyTorch.
 /// BRANDMASK_SUBGROUPS=1 keeps them on DX12; BRANDMASK_SUBGROUPS=0 drops them on every backend.
+///
+/// On Metal the experimental PASSTHROUGH_SHADERS feature is kept (see [`metal_msl`]).
 fn device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let mut drop = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | wgpu::Features::all_experimental_mask();
+    let mut experimental = wgpu::Features::all_experimental_mask();
+    if metal_msl(adapter) {
+        experimental.remove(wgpu::Features::PASSTHROUGH_SHADERS);
+    }
+    let mut drop = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | experimental;
     let subgroups = match env::var("BRANDMASK_SUBGROUPS").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
@@ -57,6 +63,19 @@ fn device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
         drop |= wgpu::Features::SUBGROUP | wgpu::Features::SUBGROUP_BARRIER | wgpu::Features::SUBGROUP_VERTEX;
     }
     adapter.features().difference(drop)
+}
+
+/// Metal adapters run CubeCL's MSL compiler (cubecl `metal` feature, enabled for Apple targets in
+/// Cargo.toml) instead of WGSL: MSL exposes simdgroup matrices, so Burn's implicit-GEMM
+/// convolutions (CMMA tiles) can run; under WGSL every 3x3 convolution falls back to the naive
+/// direct kernel (about half the segmenter's speed on an M2). MSL kernels are passthrough
+/// shaders, an experimental wgpu feature the device must be created with.
+/// BRANDMASK_MSL=0 keeps Metal on WGSL.
+fn metal_msl(adapter: &wgpu::Adapter) -> bool {
+    cfg!(target_vendor = "apple")
+        && adapter.get_info().backend == wgpu::Backend::Metal
+        && adapter.features().contains(wgpu::Features::PASSTHROUGH_SHADERS)
+        && env::var("BRANDMASK_MSL").as_deref() != Ok("0")
 }
 
 impl GpuContext {
@@ -90,8 +109,21 @@ impl GpuContext {
             }
         };
         let info = adapter.get_info();
+        let experimental_features = if metal_msl(&adapter) {
+            // SAFETY: only passthrough (MSL) shaders are used from the experimental set, as
+            // CubeCL's own Metal device setup does.
+            unsafe { wgpu::ExperimentalFeatures::enabled() }
+        } else {
+            wgpu::ExperimentalFeatures::disabled()
+        };
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor { label: Some("brandmask"), required_features: device_features(&adapter), required_limits: adapter.limits(), ..Default::default() })
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("brandmask"),
+                required_features: device_features(&adapter),
+                required_limits: adapter.limits(),
+                experimental_features,
+                ..Default::default()
+            })
             .await
             .with_context(|| format!("creating a device on {} ({:?})", info.name, info.backend))?;
         let name = info.name.clone();

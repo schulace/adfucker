@@ -26,3 +26,7 @@ criterion = "0.8"
 [[bench]]
 name = "seg_bench"
 harness = false
+
+# Apple: Burn's wgpu backend with the MSL compiler (crates/gpu/src/context.rs `metal_msl`).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "metal", "autotune", "persistence", "fusion"] }
