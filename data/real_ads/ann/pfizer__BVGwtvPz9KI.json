@@ -25,7 +25,7 @@
      265
     ]
    ]
-  ]
+  ], "brand_names": ["pfizer"]
  },
  "t0385": {
   "brand": [
@@ -35,7 +35,7 @@
     388,
     318
    ]
-  ]
+  ], "brand_names": ["pfizer"]
  },
  "t0865": {
   "brand": [
@@ -45,7 +45,7 @@
     388,
     265
    ]
-  ],
+  ], "brand_names": ["pfizer"],
   "ignore": [
    [
     143,
@@ -69,7 +69,7 @@
     388,
     256
    ]
-  ],
+  ], "brand_names": ["pfizer"],
   "ignore": [
    [
     143,

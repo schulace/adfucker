@@ -7,7 +7,7 @@
     122,
     62
    ]
-  ],
+  ], "brand_names": ["cctv"],
   "ignore": [
    [
     552,
@@ -37,7 +37,7 @@
     122,
     62
    ]
-  ],
+  ], "brand_names": ["cctv"],
   "ignore": [
    [
     552,
@@ -101,7 +101,7 @@
      192
     ]
    ]
-  ],
+  ], "brand_names": ["cctv", "pinduoduo"],
   "ignore": [
    [
     552,
@@ -131,7 +131,7 @@
     202,
     258
    ]
-  ],
+  ], "brand_names": ["cctv", "pinduoduo", "pinduoduo"],
   "ignore": [
    [
     552,
