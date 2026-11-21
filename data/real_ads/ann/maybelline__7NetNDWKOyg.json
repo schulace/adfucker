@@ -1,0 +1,12 @@
+{"t0005": {"brand": []},
+ "t0185": {"brand": []},
+ "t0065": {"brand": [[122,295,514,324]], "brand_names": ["maybelline-new-york"]},
+ "t0085": {"brand": [[175,118,302,136], [353,118,481,136], [82,118,128,134]],
+  "brand_names": ["maybelline-new-york", "maybelline-new-york", "maybelline-new-york"],
+  "ignore": [[176,142,301,186], [354,142,477,186], [82,140,123,184], [527,116,553,186], [133,292,501,317]]},
+ "t0245": {"brand": [[200,197,313,211], [397,197,510,211], [83,192,123,206]],
+  "brand_names": ["maybelline-new-york", "maybelline-new-york", "maybelline-new-york"],
+  "ignore": [[178,28,450,92], [201,214,312,262], [398,214,507,262], [84,210,120,256]]},
+ "t0273": {"brand": [[119,29,507,61]], "brand_names": ["maybelline-new-york"], "ignore": [[138,292,502,324]]},
+ "t0293": {"brand": [[119,29,507,61]], "brand_names": ["maybelline-new-york"], "ignore": [[138,292,502,324]]}
+}
