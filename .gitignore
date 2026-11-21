@@ -24,3 +24,15 @@
 /target-*/
 __pycache__/
 /.claude/worktrees/
+# Real-ad masks (ml/real_ads.py): labels, trained segmenter weights and the files to reproduce
+# them are tracked; videos, frames, packs and preview images are not.
+!/data/real_ads/
+/data/real_ads/*
+!/data/real_ads/ann/
+!/data/real_ads/models/
+!/data/real_ads/val_videos.txt
+!/data/real_ads/rounds.tsv
+!/data/real_ads/manifest.tsv
+!/data/real_ads/archive.txt
+!/data/real_ads/dl_round.sh
+!/data/real_ads/ANNOTATING.md

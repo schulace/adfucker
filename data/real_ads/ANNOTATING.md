@@ -1,0 +1,43 @@
+# Hand-masking real ad frames (brief for annotators)
+
+Goal: ground-truth masks of **branding** for the stage-1 segmenter of this repo (class-agnostic:
+"is this pixel branding of any company"). Frames are 640x360 PNGs under
+`data/real_ads/frames/<video>/tNNNN.png` (NNNN = time in 1/10 s). Tool: `ml/real_ads.py`; below, `ra` stands for
+`python -I ml/real_ads.py` run from the repo root (paths below are relative to it). Frames,
+sheets, grids and checks are not in git: `ra extract` and `ra sheet` rebuild them from the videos
+listed in manifest.tsv.
+
+## Per video
+1. Read `data/real_ads/sheets/<video>.png` (contact sheet, frame names in yellow) to triage.
+2. Pick ~5-9 frames: every frame with clearly visible branding (logos, wordmarks, emblems, end
+   cards, packaging, vehicle badges, jersey/kit logos, app icons, store badges, brand channel bugs),
+   plus 1-2 negatives you are confident contain no branding. Skip near-duplicates.
+3. `ra grid <video> <frame>` -> read `data/real_ads/grids/<video>__<frame>.png`: the frame at 2x with a
+   20 px grid labelled in frame units (640x360). For small logos: `ra grid <video> <frame> --crop x0,y0,x1,y1`
+   (4x zoom, 10 px grid, labels still in frame units).
+4. Write `data/real_ads/ann/<video>.json`:
+   ```json
+   {"t0105": {"brand": [[309,218,341,231]]},
+    "t0592": {"brand": [[[290,165],[283,176],[278,188],[364,165]]], "ignore": [[30,25,640,160]]},
+    "t0025": {"brand": []}}
+   ```
+   shape = `[x0,y0,x1,y1]` box or `[[x,y],...]` polygon in frame units. Tight; one polygon per logo
+   preferred, overlapping shapes are fine. A frame with `"brand": []` is a checked negative. Frames not
+   listed are unused.
+5. `ra check <video>` -> read `data/real_ads/checks/<video>.png` (brand red, ignore yellow; a 2-3 px
+   ignore ring is added automatically around brand shapes). Fix misaligned shapes and re-check until good.
+
+## Policy
+- **brand**: any logo / wordmark / emblem of any company, incl. vehicle badges and grille emblems,
+  packaging logos, app icons, store badges, brand channel bugs, sponsor boards, kit logos.
+- **ignore** (`"ignore"` shapes): slogans/taglines, URLs, phone numbers, legal text, brand names in plain
+  body font (captions/subtitles), team wordmarks, product names, uploader/third-party watermarks
+  (e.g. "COLORIBUS.COM", "Best Cars Web Site"), marks too small or blurry to outline, packaging/bottle
+  bodies around a logo, fictional in-ad brands you are unsure of.
+- **not marked**: ordinary text, numbers, prices, UI icons.
+- Wrong download (content not the named brand): still annotate whatever branding is there, and say so.
+
+## Rules
+Only write under `data/real_ads/ann/` (plus the grids/checks the tool makes). Don't edit code,
+other videos, or anything else; don't commit. Report briefly per video: frames, brand shapes,
+doubtful calls.

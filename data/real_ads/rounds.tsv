@@ -1,0 +1,5 @@
+r2	111 videos	649 frames, 761 instances, positive 2.62%, ignored 4.85%	best ep 22/25	P 45.1%	R 65.9%	IoU 36.6%	inst50 69.0%	inst90 34.5%	0-40:0% 40-80:44% 80-200:69% >=200:74%
+r3	348 videos	2199 frames, 2652 instances, positive 2.33%, ignored 5.36%	best ep 24/25	P 65.4%	R 68.5%	IoU 50.3%	inst50 72.6%	inst90 33.6%	0-40:0% 40-80:22% 80-200:71% >=200:85%
+r4	488 videos	3034 frames, 3492 instances, positive 2.27%, ignored 5.34%	best ep 23/30	P 58.6%	R 72.0%	IoU 47.7%	inst50 71.7%	inst90 45.1%	0-40:0% 40-80:33% 80-200:66% >=200:87%
+r4_s1w	488 videos	3034 frames, 3492 instances, positive 2.27%, ignored 5.34%	best ep 27/30	P 67.5%	R 70.4%	IoU 52.6%	inst50 69.0%	inst90 36.3%	0-40:0% 40-80:33% 80-200:62% >=200:85%
+r6	741 videos	4586 frames, 5170 instances, positive 2.36%, ignored 5.32%	best ep 26/30	P 61.0%	R 71.9%	IoU 49.3%	inst50 75.2%	inst90 41.6%	0-40:0% 40-80:56% 80-200:69% >=200:87%
