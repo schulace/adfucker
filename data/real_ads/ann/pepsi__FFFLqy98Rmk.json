@@ -13,7 +13,7 @@
     515,
     242
    ]
-  ],
+  ], "brand_names": ["pepsi", "pepsi"],
   "ignore": [
    [
     196,
@@ -55,7 +55,7 @@
     365,
     229
    ]
-  ],
+  ], "brand_names": ["pepsi"],
   "ignore": [
    [
     255,
@@ -73,7 +73,7 @@
     368,
     229
    ]
-  ],
+  ], "brand_names": ["pepsi"],
   "ignore": [
    [
     272,
@@ -97,7 +97,7 @@
     220,
     300
    ]
-  ],
+  ], "brand_names": ["pepsi", "pepsi"],
   "ignore": [
    [
     232,
@@ -153,7 +153,7 @@
      150
     ]
    ]
-  ]
+  ], "brand_names": ["pepsi"]
  },
  "t0225": {
   "brand": [
@@ -163,7 +163,7 @@
     386,
     250
    ]
-  ],
+  ], "brand_names": ["pepsi"],
   "ignore": [
    [
     248,
@@ -181,7 +181,7 @@
     404,
     266
    ]
-  ],
+  ], "brand_names": ["pepsi"],
   "ignore": [
    [
     190,
@@ -205,7 +205,7 @@
     562,
     252
    ]
-  ],
+  ], "brand_names": ["pepsi", "pepsi"],
   "ignore": [
    [
     60,
