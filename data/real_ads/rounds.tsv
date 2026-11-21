@@ -122,3 +122,10 @@ r21	1075 videos	4 of 4 masked frames missing (rebuild it)
   skip telekom__BRsfXj5l9GY: 5 of 5 masked frames missing (rebuild it)
   skip volkswagen__RYDrq24Xnbc: 8 of 8 masked frames missing (rebuild it)
 real_train_r21: 6799 frames, 7933 instances, positive 2.26%, ignored 4.85%	best ep 25/30	P 60.3%	R 76.6%	IoU 51.0%	inst50 73.5%	inst90 50.4%	0-40:0% 40-80:11% 80-200:71% >=200:89%
+r21_s1w	1175 videos	4 of 4 masked frames missing (rebuild it)
+  skip doordash__bVgzhHj6CDM: 7 of 7 masked frames missing (rebuild it)
+  skip kayak__8_oC2UlRfhc: 6 of 6 masked frames missing (rebuild it)
+  skip sky-bet__dcvqYdvo5FM: 5 of 5 masked frames missing (rebuild it)
+  skip telekom__BRsfXj5l9GY: 5 of 5 masked frames missing (rebuild it)
+  skip volkswagen__RYDrq24Xnbc: 8 of 8 masked frames missing (rebuild it)
+real_train_r21: 6799 frames, 7933 instances, positive 2.26%, ignored 4.85%	best ep 23/30	P 62.7%	R 72.5%	IoU 50.7%	inst50 70.8%	inst90 41.6%	0-40:0% 40-80:22% 80-200:67% >=200:85%
