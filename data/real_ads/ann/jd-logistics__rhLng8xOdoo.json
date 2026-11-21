@@ -7,7 +7,7 @@
     327,
     237
    ]
-  ],
+  ], "brand_names": ["jd-logistics"],
   "ignore": [
    [
     600,
@@ -39,7 +39,7 @@
     550,
     104
    ]
-  ]
+  ], "brand_names": ["jd-logistics"]
  },
  "t0525": {
   "brand": [
@@ -49,7 +49,7 @@
     266,
     168
    ]
-  ],
+  ], "brand_names": ["jd-logistics"],
   "ignore": [
    [
     130,

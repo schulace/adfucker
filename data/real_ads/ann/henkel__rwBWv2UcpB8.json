@@ -99,7 +99,7 @@
 164.5
 ]
 ]
-]
+], "brand_names": ["henkel"]
 },
 "t0025": {
 "brand": []
@@ -118,7 +118,7 @@
 378,
 332
 ]
-],
+], "brand_names": ["loctite", "loctite"],
 "ignore": [
 [
 304,
@@ -231,7 +231,7 @@
 156.8
 ]
 ]
-],
+], "brand_names": ["henkel"],
 "ignore": [
 [
 172,
@@ -347,7 +347,7 @@
 156.8
 ]
 ]
-],
+], "brand_names": ["henkel"],
 "ignore": [
 [
 172,

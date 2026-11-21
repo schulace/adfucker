@@ -10,7 +10,7 @@
     404,
     209
    ]
-  ],
+  ], "brand_names": ["nba"],
   "ignore": [
    [
     300,
@@ -31,7 +31,7 @@
     378,
     205
    ]
-  ],
+  ], "brand_names": ["gatorade"],
   "ignore": [
    [
     270,
@@ -116,6 +116,6 @@
      180
     ]
    ]
-  ]
+  ], "brand_names": ["gatorade", "gatorade"]
  }
 }
