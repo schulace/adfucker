@@ -15,6 +15,8 @@ Subcommands:
   check VIDEO [FRAME]  overlay of the masks (brand red, ignore yellow) on frames, for review
   pack NAME VIDEO...   writes <packs>/NAME/{x.bin,y.bin,inst.bin,index.json}
   registry             writes registry.tsv: source url -> mask file for every masked video
+  fetch SLUG QUERY [TAG]  downloads one ad not seen before (archive.txt), extracts frames, sheet
+  clean VIDEO...       deletes the video, its frames, sheet, grids and checks (the mask stays)
 
 Labels: y = 250 inside a brand shape, 255 (ignore) in a ring around each shape's edge (2 px in,
 3 px out: hand masks are not pixel-exact) and inside ignore shapes, 0 elsewhere.
@@ -213,8 +215,8 @@ REGISTRY_HEADER = """\
 #   2. python -I ml/real_ads.py extract          (frames every 2 s + the last 3 s every 0.5 s, 640x360 letterboxed;
 #                                                 frame tNNNN = time NNNN/10 s, the key used in ann/<video>.json)
 #   3. scripts/real_ads_round.sh ROUND           (packs train / val by split, trains, appends rounds.tsv)
-# split: val = data/real_ads/val_videos.txt. annotator: main = masked in the main session,
-# subagent = masked by a delegated annotator following ANNOTATING.md (every video but the first).
+# split: val = data/real_ads/val_videos.txt. annotator: main = masked in the main session
+# (main_masked.txt), subagent = masked by a delegated annotator following ANNOTATING.md.
 # Regenerate: python -I ml/real_ads.py registry
 """
 REGISTRY_COLS = ["video", "youtube_id", "url", "title", "duration_s", "split", "annotator", "frames", "negatives", "brand_shapes", "ignore_shapes", "ann"]
@@ -229,6 +231,7 @@ def registry(root):
         if len(f) >= 5:
             meta[f[1]] = (f[2], f[3], f[4])
     val = set((root / "val_videos.txt").read_text().split())
+    main_masked = set((root / "main_masked.txt").read_text().split())
     rows = []
     for p in sorted((root / "ann").glob("*.json")):
         v = p.stem
@@ -239,12 +242,45 @@ def registry(root):
         ni = sum(len(e.get("ignore", [])) for e in a.values())
         neg = sum(1 for e in a.values() if not e.get("brand"))
         rows.append([v, yid, url, title.replace("\t", " "), dur, "val" if v in val else "train",
-                     "main" if v == "nike__FjwAk30N4I8" else "subagent", len(a), neg, nb, ni, f"ann/{p.name}"])
+                     "main" if v in main_masked else "subagent", len(a), neg, nb, ni, f"ann/{p.name}"])
     out = root / "registry.tsv"
     out.write_text(REGISTRY_HEADER + "\t".join(REGISTRY_COLS) + "\n" + "".join("\t".join(map(str, r)) + "\n" for r in rows))
     missing = [r[0] for r in rows if not r[3]]
     print(f"{out}: {len(rows)} videos ({sum(r[5] == 'val' for r in rows)} val), {sum(r[7] for r in rows)} frames, "
           f"{sum(r[9] for r in rows)} brand shapes; {len(missing)} without manifest metadata {missing[:5]}")
+
+
+YTDLP_FORMAT = "bv*[height<=720][ext=mp4]/b[height<=720]"
+
+
+def fetch(root, slug, query, tag):
+    """One new ad for `slug` from a YouTube search (archive.txt skips every video seen before),
+    then its frames and contact sheet. Prints the video name."""
+    raw = root / "raw"
+    raw.mkdir(exist_ok=True)
+    before = set(raw.glob("*.mp4"))
+    subprocess.run(["yt-dlp", "-q", "--no-warnings", "--no-playlist", "--download-archive", str(root / "archive.txt"),
+                    "-f", YTDLP_FORMAT, "--match-filter", "duration<100 & duration>10", "--max-downloads", "1",
+                    "-o", str(raw / f"{slug}__%(id)s.%(ext)s"),
+                    "--print-to-file", f"{slug}\t%(id)s\t%(title)s\t%(duration)s\t%(webpage_url)s\t{tag}", str(root / "manifest.tsv"),
+                    f"ytsearch8:{query}"], capture_output=True)
+    new = sorted(set(raw.glob("*.mp4")) - before)
+    if not new:
+        sys.exit(f"no new video for {query!r}")
+    extract(root, 2.0)
+    for v in new:
+        sheet(root, v.stem)
+
+
+def clean(root, video):
+    """Deletes a video and everything derived from it; the mask (ann/<video>.json) stays."""
+    import shutil
+    for p in [root / "raw" / f"{video}.mp4", root / "frames" / video, root / "sheets" / f"{video}.png",
+              *(root / "grids").glob(f"{video}__*"), *(root / "checks").glob(f"{video}*")]:
+        if p.is_dir():
+            shutil.rmtree(p)
+        elif p.exists():
+            p.unlink()
 
 
 def main():
@@ -274,6 +310,11 @@ def main():
         pack(root, a.packs, a.args[0], a.args[1:])
     elif a.cmd == "registry":
         registry(root)
+    elif a.cmd == "fetch":
+        fetch(root, a.args[0], a.args[1], a.args[2] if len(a.args) > 2 else "")
+    elif a.cmd == "clean":
+        for v in a.args:
+            clean(root, v)
     else:
         sys.exit(f"unknown command {a.cmd}")
 

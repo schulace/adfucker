@@ -5,8 +5,8 @@
 #   2. python -I ml/real_ads.py extract          (frames every 2 s + the last 3 s every 0.5 s, 640x360 letterboxed;
 #                                                 frame tNNNN = time NNNN/10 s, the key used in ann/<video>.json)
 #   3. scripts/real_ads_round.sh ROUND           (packs train / val by split, trains, appends rounds.tsv)
-# split: val = data/real_ads/val_videos.txt. annotator: main = masked in the main session,
-# subagent = masked by a delegated annotator following ANNOTATING.md (every video but the first).
+# split: val = data/real_ads/val_videos.txt. annotator: main = masked in the main session
+# (main_masked.txt), subagent = masked by a delegated annotator following ANNOTATING.md.
 # Regenerate: python -I ml/real_ads.py registry
 video	youtube_id	url	title	duration_s	split	annotator	frames	negatives	brand_shapes	ignore_shapes	ann
 ab-inbev__D7gzE843ZJs	D7gzE843ZJs	https://www.youtube.com/watch?v=D7gzE843ZJs	ABinBev - Cheers to Bars	84	train	subagent	7	2	13	5	ann/ab-inbev__D7gzE843ZJs.json
@@ -152,6 +152,7 @@ clinique__sbpWbX3jlf4	sbpWbX3jlf4	https://www.youtube.com/watch?v=sbpWbX3jlf4	Ba
 clinique__x0mJovQGUc8	x0mJovQGUc8	https://www.youtube.com/watch?v=x0mJovQGUc8	Clinique Moisture Surge Active Glow Serum Commercial (2025)	15	train	subagent	7	3	6	7	ann/clinique__x0mJovQGUc8.json
 coca-cola__1VM2eLhvsSM	1VM2eLhvsSM	https://www.youtube.com/watch?v=1VM2eLhvsSM	Coca-Cola, 1971 - 'Hilltop' | "I'd like to buy the world a Coke"	60	val	subagent	8	3	7	10	ann/coca-cola__1VM2eLhvsSM.json
 coca-cola__Yy6fByUmPuE	Yy6fByUmPuE	https://www.youtube.com/watch?v=Yy6fByUmPuE	Coca-Cola | Holidays Are Coming	60	train	subagent	8	2	10	6	ann/coca-cola__Yy6fByUmPuE.json
+coca-cola___8BJUrUPm-U	_8BJUrUPm-U	https://www.youtube.com/watch?v=_8BJUrUPm-U	Coca-Cola Christmas 2020	60	train	main	8	2	7	3	ann/coca-cola___8BJUrUPm-U.json
 coca-cola__fNGSHrQDuA8	fNGSHrQDuA8	https://www.youtube.com/watch?v=fNGSHrQDuA8	Coca-Cola Super Bowl 50 Commercial: Hulk vs. Ant Man vs. Coke Mini	62	train	subagent	8	4	4	11	ann/coca-cola__fNGSHrQDuA8.json
 coca-cola__gI0mj2zATLA	gI0mj2zATLA	https://www.youtube.com/watch?v=gI0mj2zATLA	Coca-Cola vs Pepsi - comercial (Coca-Cola combat)	46	train	subagent	5	2	4	4	ann/coca-cola__gI0mj2zATLA.json
 coca-cola__gx-zPheFnHo	gx-zPheFnHo	https://www.youtube.com/watch?v=gx-zPheFnHo	Coca-Cola - Happiness Factory (2006, Netherlands)	90	train	subagent	10	2	8	9	ann/coca-cola__gx-zPheFnHo.json
@@ -448,6 +449,7 @@ mcdonald-s__6333iiSkHLQ	6333iiSkHLQ	https://www.youtube.com/watch?v=6333iiSkHLQ	
 mcdonald-s__A4c6TvOxSko	A4c6TvOxSko	https://www.youtube.com/watch?v=A4c6TvOxSko	The Home Alone Meal	60	train	subagent	9	2	14	18	ann/mcdonald-s__A4c6TvOxSko.json
 mcdonald-s__C5z_UTFCZko	C5z_UTFCZko	https://www.youtube.com/watch?v=C5z_UTFCZko	McDonald’s: Famous Orders - 2020 Super Bowl Commercial	30	train	subagent	10	2	13	11	ann/mcdonald-s__C5z_UTFCZko.json
 mcdonald-s__FZF1Gs0WciM	FZF1Gs0WciM	https://www.youtube.com/watch?v=FZF1Gs0WciM	McDonald's "GOAT"	32	train	subagent	7	3	9	11	ann/mcdonald-s__FZF1Gs0WciM.json
+mcdonald-s__IsbG5B6dy8I	IsbG5B6dy8I	https://www.youtube.com/watch?v=IsbG5B6dy8I	McDonald's Commercial 2021	15	train	main	6	2	4	1	ann/mcdonald-s__IsbG5B6dy8I.json
 mcdonald-s__RX79mn5DCYQ	RX79mn5DCYQ	https://www.youtube.com/watch?v=RX79mn5DCYQ	McDonald's Big Mac Commercial (2025)	15	train	subagent	7	2	8	5	ann/mcdonald-s__RX79mn5DCYQ.json
 mcdonald-s__zaReS1fu124	zaReS1fu124	https://www.youtube.com/watch?v=zaReS1fu124	McDonald's Commercial 2018 - (USA) : Fresh Beef Quarter Pounders.	15	train	subagent	4	3	1	3	ann/mcdonald-s__zaReS1fu124.json
 nbc__3e8mfBChdmc	3e8mfBChdmc	https://www.youtube.com/watch?v=3e8mfBChdmc	NBC Super Bowl commercial 2018	90	train	subagent	8	3	7	2	ann/nbc__3e8mfBChdmc.json
@@ -481,6 +483,7 @@ netflix__lfaW74zJlmk	lfaW74zJlmk	https://www.youtube.com/watch?v=lfaW74zJlmk	You
 nike__7eYeC0IEqDY	7eYeC0IEqDY	https://www.youtube.com/watch?v=7eYeC0IEqDY	Nike "Leave Nothing" Commercial	61	train	subagent	5	2	3	8	ann/nike__7eYeC0IEqDY.json
 nike__8rHK18Jdysc	8rHK18Jdysc	https://www.youtube.com/watch?v=8rHK18Jdysc	We Run it Now | Nike	30	train	subagent	4	2	2	1	ann/nike__8rHK18Jdysc.json
 nike__FjwAk30N4I8	FjwAk30N4I8	https://www.youtube.com/watch?v=FjwAk30N4I8	Nike / So Win. - 2025 Super Bowl Commercial	60	train	main	8	2	15	4	ann/nike__FjwAk30N4I8.json
+nike__b8PUpLsGSN8	b8PUpLsGSN8	https://www.youtube.com/watch?v=b8PUpLsGSN8	30 Second Nike Commercial	30	train	main	7	1	6	2	ann/nike__b8PUpLsGSN8.json
 nike__kydKkwNjb80	kydKkwNjb80	https://www.youtube.com/watch?v=kydKkwNjb80	Nike Find Your Greatness  - 2012 London Olympics Commercial	62	train	subagent	7	3	6	6	ann/nike__kydKkwNjb80.json
 nike__ozYo9gcGuAM	ozYo9gcGuAM	https://www.youtube.com/watch?v=ozYo9gcGuAM	Nike Commercial (2025)	30	train	subagent	8	3	11	9	ann/nike__ozYo9gcGuAM.json
 nike__zWfX5jeF6k4	zWfX5jeF6k4	https://www.youtube.com/watch?v=zWfX5jeF6k4	Nike - Dream Crazier | #JustDoIt	90	train	subagent	10	2	15	15	ann/nike__zWfX5jeF6k4.json
@@ -710,6 +713,7 @@ toyota__FGAWSCb8GhU	FGAWSCb8GhU	https://www.youtube.com/watch?v=FGAWSCb8GhU	Toyo
 toyota__Pr3jR2keirk	Pr3jR2keirk	https://www.youtube.com/watch?v=Pr3jR2keirk	Toyota Super Bowl Commercial 2021 Jessica Long Upstream	71	train	subagent	4	3	4	1	ann/toyota__Pr3jR2keirk.json
 toyota___ih-MiUX2oQ	_ih-MiUX2oQ	https://www.youtube.com/watch?v=_ih-MiUX2oQ	2018 Toyota Camry: Thrill	69	train	subagent	6	1	8	6	ann/toyota___ih-MiUX2oQ.json
 toyota__f0L1qVTcba4	f0L1qVTcba4	https://www.youtube.com/watch?v=f0L1qVTcba4	Your World | Toyota Trucks | Toyota	30	train	subagent	7	2	8	6	ann/toyota__f0L1qVTcba4.json
+toyota__rtJ98KAfmbU	rtJ98KAfmbU	https://www.youtube.com/watch?v=rtJ98KAfmbU	2020 Highlander Hybrid: “Rocket” | Toyota	30	train	main	9	4	5	9	ann/toyota__rtJ98KAfmbU.json
 toyota__wwhTGJuf-ds	wwhTGJuf-ds	https://www.youtube.com/watch?v=wwhTGJuf-ds	2012 Toyota Camry Commercial	30	train	subagent	7	4	4	10	ann/toyota__wwhTGJuf-ds.json
 toyota__ykdg3eXjn2A	ykdg3eXjn2A	https://www.youtube.com/watch?v=ykdg3eXjn2A	Toyota Commercial 2025 - (USA)	30	train	subagent	7	1	17	14	ann/toyota__ykdg3eXjn2A.json
 unilever__6DZfZEvIIc8	6DZfZEvIIc8	https://www.youtube.com/watch?v=6DZfZEvIIc8	Desire at Scale and SASSY brands | Unilever	81	train	subagent	12	1	26	17	ann/unilever__6DZfZEvIIc8.json
