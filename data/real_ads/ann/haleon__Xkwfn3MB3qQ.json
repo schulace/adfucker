@@ -27,7 +27,7 @@
      180
     ]
    ]
-  ]
+  ], "brand_names": ["sonridor"]
  },
  "t0025": {
   "brand": [
@@ -59,7 +59,7 @@
     530,
     236
    ]
-  ],
+  ], "brand_names": ["sonridor", "sonridor"],
   "ignore": [
    [
     400,
@@ -93,7 +93,7 @@
      58
     ]
    ]
-  ]
+  ], "brand_names": ["sonridor"]
  },
  "t0125": {
   "brand": [
@@ -147,7 +147,7 @@
     384,
     25
    ]
-  ],
+  ], "brand_names": ["sonridor", "sonridor", "haleon"],
   "ignore": [
    [
     190,
@@ -223,7 +223,7 @@
     628,
     252
    ]
-  ],
+  ], "brand_names": ["sonridor", "sonridor", "sonridor", "sonridor", "sonridor", "sonridor", "sonridor", "sonridor"],
   "ignore": [
    [
     0,
@@ -253,7 +253,7 @@
     322,
     178
    ]
-  ],
+  ], "brand_names": ["sonridor", "sonridor", "sonridor"],
   "ignore": [
    [
     45,
