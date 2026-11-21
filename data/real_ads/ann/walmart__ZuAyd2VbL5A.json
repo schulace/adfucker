@@ -8,6 +8,7 @@
     250
    ]
   ],
+  "brand_names": ["walmart"],
   "ignore": [
    [
     154,
@@ -32,6 +33,7 @@
     202
    ]
   ],
+  "brand_names": ["walmart"],
   "ignore": [
    [
     100,
@@ -99,7 +101,8 @@
      69
     ]
    ]
-  ]
+  ],
+  "brand_names": ["walmart"]
  },
  "t0285": {
   "brand": [
@@ -109,7 +112,8 @@
     242,
     56
    ]
-  ]
+  ],
+  "brand_names": ["walmart"]
  },
  "t0245": {
   "brand": [
@@ -132,6 +136,7 @@
     ]
    ]
   ],
+  "brand_names": ["walmart"],
   "ignore": [
    [
     110,
@@ -165,6 +170,7 @@
     ]
    ]
   ],
+  "brand_names": ["walmart"],
   "ignore": [
    [
     110,
@@ -194,6 +200,7 @@
     196
    ]
   ],
+  "brand_names": ["walmart"],
   "ignore": [
    [
     110,
