@@ -11,6 +11,7 @@
 83
 ]
 ],
+"brand_names": ["temu"],
 "ignore": [
 [
 100,
@@ -28,7 +29,8 @@
 105,
 94
 ]
-]
+],
+"brand_names": ["temu"]
 },
 "t0205": {
 "brand": [
@@ -74,7 +76,8 @@
 588,
 242
 ]
-]
+],
+"brand_names": ["temu", "temu", "temu", "temu", "temu", "temu", "temu"]
 },
 "t0225": {
 "brand": []
@@ -115,7 +118,8 @@
 90
 ]
 ]
-]
+],
+"brand_names": ["temu"]
 },
 "t0292": {
 "brand": [
@@ -166,6 +170,7 @@
 297
 ]
 ],
+"brand_names": ["temu", "app-store", "google-play"],
 "ignore": [
 [
 244,

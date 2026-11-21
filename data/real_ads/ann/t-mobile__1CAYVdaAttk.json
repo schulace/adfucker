@@ -25,6 +25,7 @@
     108
    ]
   ],
+  "brand_names": ["t-mobile"],
   "ignore": [
    [
     112,
@@ -58,6 +59,7 @@
     296
    ]
   ],
+  "brand_names": ["t-mobile"],
   "ignore": [
    [
     92,
@@ -82,6 +84,7 @@
     212
    ]
   ],
+  "brand_names": ["t-mobile", "fire-tv"],
   "ignore": [
    [
     294,

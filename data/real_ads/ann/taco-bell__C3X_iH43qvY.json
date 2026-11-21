@@ -48,6 +48,7 @@
     218
    ]
   ],
+  "brand_names": ["brisk", "taco-bell"],
   "ignore": [
    [
     100,
@@ -81,6 +82,7 @@
     215
    ]
   ],
+  "brand_names": ["taco-bell"],
   "ignore": [
    [
     400,
@@ -111,6 +113,7 @@
     190
    ]
   ],
+  "brand_names": ["taco-bell", "taco-bell", "brisk"],
   "ignore": [
    [
     178,
