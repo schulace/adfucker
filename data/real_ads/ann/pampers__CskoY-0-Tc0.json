@@ -59,7 +59,7 @@
      180
     ]
    ]
-  ]
+  ], "brand_names": ["pampers"]
  },
  "t0045": {
   "brand": []
@@ -75,7 +75,7 @@
     196,
     335
    ]
-  ],
+  ], "brand_names": ["pampers"],
   "ignore": [
    [
     150,
@@ -116,7 +116,7 @@
     396,
     240
    ]
-  ],
+  ], "brand_names": ["pampers", "pampers", "pampers"],
   "ignore": [
    [
     216,
@@ -208,7 +208,7 @@
      47
     ]
    ]
-  ],
+  ], "brand_names": ["pampers", "pampers", "pampers", "british-skin-foundation"],
   "ignore": [
    [
     216,
