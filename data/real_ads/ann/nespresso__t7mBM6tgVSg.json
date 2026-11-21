@@ -7,7 +7,7 @@
     430,
     203
    ]
-  ]
+  ], "brand_names": ["nespresso"]
  },
  "t0105": {
   "brand": [
@@ -29,7 +29,7 @@
      52
     ]
    ]
-  ],
+  ], "brand_names": ["nespresso"],
   "ignore": [
    [
     250,
@@ -65,7 +65,7 @@
      230
     ]
    ]
-  ],
+  ], "brand_names": ["nespresso"],
   "ignore": [
    [
     218,
@@ -101,7 +101,7 @@
      271
     ]
    ]
-  ],
+  ], "brand_names": ["nespresso", "nespresso"],
   "ignore": [
    [
     370,

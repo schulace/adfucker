@@ -7,7 +7,7 @@
     460,
     196
    ]
-  ]
+  ], "brand_names": ["louis-vuitton"]
  },
  "t0085": {
   "brand": [
@@ -17,7 +17,7 @@
     497,
     95
    ]
-  ]
+  ], "brand_names": ["louis-vuitton"]
  },
  "t0105": {
   "brand": [],
@@ -58,7 +58,7 @@
     460,
     196
    ]
-  ],
+  ], "brand_names": ["louis-vuitton"],
   "ignore": [
    [
     370,

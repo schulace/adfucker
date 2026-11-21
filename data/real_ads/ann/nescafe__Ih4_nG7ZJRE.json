@@ -7,7 +7,7 @@
     507,
     225
    ]
-  ]
+  ], "brand_names": ["nescafe"]
  },
  "t0025": {
   "brand": []
@@ -26,7 +26,7 @@
     448,
     168
    ]
-  ],
+  ], "brand_names": ["nescafe", "nescafe"],
   "ignore": [
    [
     246,
@@ -53,7 +53,7 @@
     400,
     137
    ]
-  ],
+  ], "brand_names": ["nescafe"],
   "ignore": [
    [
     190,
@@ -71,7 +71,7 @@
     420,
     132
    ]
-  ],
+  ], "brand_names": ["nescafe"],
   "ignore": [
    [
     180,
@@ -95,7 +95,7 @@
     364,
     153
    ]
-  ],
+  ], "brand_names": ["nescafe", "nescafe"],
   "ignore": [
    [
     130,
