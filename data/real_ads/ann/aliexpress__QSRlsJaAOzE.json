@@ -16,7 +16,7 @@
     236
    ]
   ]
- },
+ , "brand_names": ["aliexpress"]},
  "t0145": {
   "brand": [],
   "ignore": [
@@ -63,7 +63,7 @@
     360
    ]
   ]
- },
+ , "brand_names": ["aliexpress", "aliexpress"]},
  "t0225": {
   "brand": [
    [
@@ -91,7 +91,7 @@
     180
    ]
   ]
- },
+ , "brand_names": ["aliexpress", "aliexpress", "aliexpress", "aliexpress"]},
  "t0285": {
   "brand": [
    [
@@ -139,5 +139,5 @@
     352
    ]
   ]
- }
+ , "brand_names": ["aliexpress", "aliexpress", "klarna", "google-play", "app-store"]}
 }

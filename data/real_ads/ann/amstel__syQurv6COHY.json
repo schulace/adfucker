@@ -90,7 +90,7 @@
     38
    ]
   ]
- },
+ , "brand_names": ["amstel", "amstel", "amstel", "amstel", "amstel"]},
  "t0025": {
   "brand": [
    [
@@ -142,7 +142,7 @@
     38
    ]
   ]
- },
+ , "brand_names": ["amstel"]},
  "t0065": {
   "brand": [
    [
@@ -166,7 +166,7 @@
     38
    ]
   ]
- },
+ , "brand_names": ["amstel", "amstel"]},
  "t0125": {
   "brand": [
    [
@@ -246,7 +246,7 @@
     38
    ]
   ]
- },
+ , "brand_names": ["amstel", "amstel"]},
  "t0225": {
   "brand": [
    [
@@ -264,7 +264,7 @@
     38
    ]
   ]
- },
+ , "brand_names": ["amstel"]},
  "t0245": {
   "brand": [],
   "ignore": [
@@ -354,7 +354,7 @@
     38
    ]
   ]
- },
+ , "brand_names": ["amstel", "amstel"]},
  "t0505": {
   "brand": [
    [
@@ -422,7 +422,7 @@
     38
    ]
   ]
- },
+ , "brand_names": ["amstel", "amstel"]},
  "t0661": {
   "brand": [
    [
@@ -496,5 +496,5 @@
     38
    ]
   ]
- }
+ , "brand_names": ["amstel"]}
 }
