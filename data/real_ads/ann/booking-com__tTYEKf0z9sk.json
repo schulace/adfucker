@@ -1,0 +1,7 @@
+{"t0005": {"brand": [[195,160,391,199]], "brand_names": ["booking-com"]},
+ "t0105": {"brand": [[268,45,363,62]], "brand_names": ["booking-com"]},
+ "t0121": {"brand": [[268,45,363,62]], "brand_names": ["booking-com"]},
+ "t0131": {"brand": [[191,158,441,200]], "brand_names": ["booking-com"], "ignore": [[248,332,382,345]]},
+ "t0136": {"brand": [[191,158,480,200]], "brand_names": ["booking-com"], "ignore": [[248,332,382,345]]},
+ "t0145": {"brand": [[191,158,448,200]], "brand_names": ["booking-com"], "ignore": [[248,332,382,345]]},
+ "t0085": {"brand": []}}
