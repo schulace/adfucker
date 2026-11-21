@@ -10,7 +10,7 @@
     479,
     298
    ]
-  ],
+  ], "brand_names": ["colgate"],
   "ignore": [
    [
     361,
@@ -34,7 +34,7 @@
     219,
     252
    ]
-  ],
+  ], "brand_names": ["colgate"],
   "ignore": [
    [
     130,
@@ -105,7 +105,7 @@
      262
     ]
    ]
-  ],
+  ], "brand_names": ["colgate", "colgate-total"],
   "ignore": [
    [
     158,
@@ -129,7 +129,7 @@
     478,
     300
    ]
-  ],
+  ], "brand_names": ["colgate"],
   "ignore": [
    [
     360,
@@ -203,7 +203,7 @@
      201
     ]
    ]
-  ],
+  ], "brand_names": ["colgate", "colgate-total"],
   "ignore": [
    [
     158,
@@ -277,7 +277,7 @@
      201
     ]
    ]
-  ],
+  ], "brand_names": ["colgate", "colgate-total"],
   "ignore": [
    [
     158,
