@@ -16,6 +16,7 @@ Subcommands:
   pack NAME VIDEO...   writes <packs>/NAME/{x.bin,y.bin,inst.bin,index.json}
   registry             writes registry.tsv: source url -> mask file for every masked video
   fetch SLUG QUERY [TAG]  downloads one ad not seen before (archive.txt), extracts frames, sheet
+  rebuild VIDEO...     re-downloads a masked video, extracts only its masked frames, deletes the video
   clean VIDEO...       deletes the video, its frames, sheet, grids and checks (the mask stays)
 
 Labels: y = 250 inside a brand shape, 255 (ignore) in a ring around each shape's edge (2 px in,
@@ -184,6 +185,10 @@ def pack(root, packs, name, videos):
     with open(d / "x.bin", "wb") as fx, open(d / "y.bin", "wb") as fy, open(d / "inst.bin", "wb") as fi:
         for v in videos:
             ann = json.loads((root / "ann" / f"{v}.json").read_text())
+            missing = [n for n in ann if not (root / "frames" / v / f"{n}.png").exists()]
+            if missing:
+                print(f"  skip {v}: {len(missing)} of {len(ann)} masked frames missing (rebuild it)")
+                continue
             for n in sorted(ann):
                 x = np.asarray(Image.open(root / "frames" / v / f"{n}.png").convert("RGB"))
                 y, inst, insts = labels(ann[n])
@@ -272,6 +277,31 @@ def fetch(root, slug, query, tag):
         sheet(root, v.stem)
 
 
+def rebuild(root, video):
+    """Re-downloads a masked video and extracts only its masked frames (same format and frame
+    rule as `extract`), then deletes the video. Skips videos whose frames are all present."""
+    ann = json.loads((root / "ann" / f"{video}.json").read_text())
+    out = root / "frames" / video
+    todo = [n for n in sorted(ann) if not (out / f"{n}.png").exists()]
+    if not todo:
+        return "ok"
+    raw = root / "raw" / f"{video}.mp4"
+    if not raw.exists():
+        raw.parent.mkdir(exist_ok=True)
+        r = subprocess.run(["yt-dlp", "-q", "--no-warnings", "--no-playlist", "-f", YTDLP_FORMAT, "-o", str(raw),
+                            f"https://www.youtube.com/watch?v={video[-11:]}"], capture_output=True, text=True)
+        if not raw.exists():
+            return f"download failed: {r.stderr.strip()[-120:]}"
+    out.mkdir(parents=True, exist_ok=True)
+    vf = f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=area,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2"
+    for n in todo:
+        t = int(n[1:]) / 10
+        subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.2f}", "-i", str(raw), "-frames:v", "1", "-vf", vf, "-y", str(out / f"{n}.png")])
+    raw.unlink()
+    miss = [n for n in todo if not (out / f"{n}.png").exists()]
+    return f"rebuilt {len(todo) - len(miss)}" + (f", {len(miss)} frames failed" if miss else "")
+
+
 def clean(root, video):
     """Deletes a video and everything derived from it; the mask (ann/<video>.json) stays."""
     import shutil
@@ -312,6 +342,9 @@ def main():
         registry(root)
     elif a.cmd == "fetch":
         fetch(root, a.args[0], a.args[1], a.args[2] if len(a.args) > 2 else "")
+    elif a.cmd == "rebuild":
+        for v in a.args:
+            print(v, rebuild(root, v), flush=True)
     elif a.cmd == "clean":
         for v in a.args:
             clean(root, v)

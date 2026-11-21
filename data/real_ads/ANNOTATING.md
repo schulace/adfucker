@@ -21,6 +21,10 @@ listed in manifest.tsv.
     "t0592": {"brand": [[[290,165],[283,176],[278,188],[364,165]]], "ignore": [[30,25,640,160]]},
     "t0025": {"brand": []}}
    ```
+   Also add `"brand_names": [...]`, one entry per `"brand"` shape in the same order: the brand
+   whose logo it is, lower-case slug (`"nike"`, `"coca-cola"`, `"mcdonald-s"`, `"t-mobile"`),
+   or `"unknown"` if you cannot tell. (For the stage-2 brand classifier.) Example:
+   `{"t0105": {"brand": [[309,218,341,231], [[290,165],[283,176],[278,188]]], "brand_names": ["nike", "gatorade"]}}`
    shape = `[x0,y0,x1,y1]` box or `[[x,y],...]` polygon in frame units. Tight; one polygon per logo
    preferred, overlapping shapes are fine. A frame with `"brand": []` is a checked negative. Frames not
    listed are unused.
