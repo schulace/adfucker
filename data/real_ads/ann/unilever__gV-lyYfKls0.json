@@ -17,6 +17,7 @@
     214
    ]
   ],
+  "brand_names": ["unilever", "unilever"],
   "ignore": [
    [
     320,
@@ -35,6 +36,7 @@
     302
    ]
   ],
+  "brand_names": ["horlicks"],
   "ignore": [
    [
     235,
@@ -71,6 +73,7 @@
     360
    ]
   ],
+  "brand_names": ["sunlight", "sunlight", "sunlight", "sunlight"],
   "ignore": [
    [
     75,
@@ -121,7 +124,8 @@
      177
     ]
    ]
-  ]
+  ],
+  "brand_names": ["lifebuoy"]
  },
  "t0245": {
   "brand": [
@@ -144,6 +148,7 @@
     ]
    ]
   ],
+  "brand_names": ["signal"],
   "ignore": [
    [
     380,
@@ -167,7 +172,8 @@
     500,
     184
    ]
-  ]
+  ],
+  "brand_names": ["unilever", "unilever"]
  },
  "t0290": {
   "brand": [
@@ -183,6 +189,7 @@
     400,
     270
    ]
-  ]
+  ],
+  "brand_names": ["unilever", "unilever"]
  }
 }
