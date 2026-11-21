@@ -24,7 +24,8 @@
     550,
     320
    ]
-  ]
+  ],
+  "brand_names": ["riot-games", "riot-games"]
  },
  "t0105": {
   "brand": []
@@ -37,7 +38,8 @@
     353,
     179
    ]
-  ]
+  ],
+  "brand_names": ["riot-games"]
  },
  "t0385": {
   "brand": []
@@ -51,6 +53,7 @@
     212
    ]
   ],
+  "brand_names": ["riot-games"],
   "ignore": [
    [
     166,
