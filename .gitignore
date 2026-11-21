@@ -31,6 +31,7 @@ __pycache__/
 !/data/real_ads/ann/
 !/data/real_ads/models/
 !/data/real_ads/val_videos.txt
+!/data/real_ads/registry.tsv
 !/data/real_ads/rounds.tsv
 !/data/real_ads/manifest.tsv
 !/data/real_ads/archive.txt

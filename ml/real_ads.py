@@ -14,6 +14,7 @@ Subcommands:
   grid VIDEO FRAME     frame upscaled 2x with a labelled 20 px grid, for reading coordinates
   check VIDEO [FRAME]  overlay of the masks (brand red, ignore yellow) on frames, for review
   pack NAME VIDEO...   writes <packs>/NAME/{x.bin,y.bin,inst.bin,index.json}
+  registry             writes registry.tsv: source url -> mask file for every masked video
 
 Labels: y = 250 inside a brand shape, 255 (ignore) in a ring around each shape's edge (2 px in,
 3 px out: hand masks are not pixel-exact) and inside ignore shapes, 0 elsewhere.
@@ -204,6 +205,48 @@ def pack(root, packs, name, videos):
     print(f"{name}: {len(idx['frames'])} frames, {len(idx['instances'])} instances, positive {idx['positive_frac']:.2%}, ignored {idx['ignore_frac']:.2%}")
 
 
+REGISTRY_HEADER = """\
+# Registry of the hand-masked real ads: source video -> mask file (ann/<video>.json).
+# Rebuild the training data from this file alone:
+#   1. download each url into raw/<video>.mp4 with
+#        yt-dlp -f "bv*[height<=720][ext=mp4]/b[height<=720]" -o "raw/<video>.%(ext)s" <url>
+#   2. python -I ml/real_ads.py extract          (frames every 2 s + the last 3 s every 0.5 s, 640x360 letterboxed;
+#                                                 frame tNNNN = time NNNN/10 s, the key used in ann/<video>.json)
+#   3. scripts/real_ads_round.sh ROUND           (packs train / val by split, trains, appends rounds.tsv)
+# split: val = data/real_ads/val_videos.txt. annotator: main = masked in the main session,
+# subagent = masked by a delegated annotator following ANNOTATING.md (every video but the first).
+# Regenerate: python -I ml/real_ads.py registry
+"""
+REGISTRY_COLS = ["video", "youtube_id", "url", "title", "duration_s", "split", "annotator", "frames", "negatives", "brand_shapes", "ignore_shapes", "ann"]
+
+
+def registry(root):
+    meta = {}
+    for line in (root / "manifest.tsv").read_text().splitlines():
+        f = line.split("\t")
+        if len(f) == 4:  # first download, before the slug column
+            f = ["nike"] + f
+        if len(f) >= 5:
+            meta[f[1]] = (f[2], f[3], f[4])
+    val = set((root / "val_videos.txt").read_text().split())
+    rows = []
+    for p in sorted((root / "ann").glob("*.json")):
+        v = p.stem
+        yid = v[-11:]
+        title, dur, url = meta.get(yid, ("", "", f"https://www.youtube.com/watch?v={yid}"))
+        a = json.loads(p.read_text())
+        nb = sum(len(e.get("brand", [])) for e in a.values())
+        ni = sum(len(e.get("ignore", [])) for e in a.values())
+        neg = sum(1 for e in a.values() if not e.get("brand"))
+        rows.append([v, yid, url, title.replace("\t", " "), dur, "val" if v in val else "train",
+                     "main" if v == "nike__FjwAk30N4I8" else "subagent", len(a), neg, nb, ni, f"ann/{p.name}"])
+    out = root / "registry.tsv"
+    out.write_text(REGISTRY_HEADER + "\t".join(REGISTRY_COLS) + "\n" + "".join("\t".join(map(str, r)) + "\n" for r in rows))
+    missing = [r[0] for r in rows if not r[3]]
+    print(f"{out}: {len(rows)} videos ({sum(r[5] == 'val' for r in rows)} val), {sum(r[7] for r in rows)} frames, "
+          f"{sum(r[9] for r in rows)} brand shapes; {len(missing)} without manifest metadata {missing[:5]}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="data/real_ads")
@@ -229,6 +272,8 @@ def main():
         check(root, a.args[0], a.args[1] if len(a.args) > 1 else None)
     elif a.cmd == "pack":
         pack(root, a.packs, a.args[0], a.args[1:])
+    elif a.cmd == "registry":
+        registry(root)
     else:
         sys.exit(f"unknown command {a.cmd}")
 
