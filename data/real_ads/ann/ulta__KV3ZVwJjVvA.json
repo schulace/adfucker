@@ -1,0 +1,9 @@
+{
+ "t0005": {"brand": [[429,75,495,108]], "brand_names": ["ulta-beauty"]},
+ "t0025": {"brand": [[379,67,483,116]], "brand_names": ["ulta-beauty"]},
+ "t0045": {"brand": []},
+ "t0065": {"brand": [[89,75,188,123]], "brand_names": ["ulta-beauty"], "ignore": [[42,124,236,166]]},
+ "t0105": {"brand": [[340,34,418,69]], "brand_names": ["ulta-beauty"]},
+ "t0131": {"brand": [[300,25,380,61]], "brand_names": ["ulta-beauty"], "ignore": [[160,212,482,268]]},
+ "t0145": {"brand": [[335,27,405,65]], "brand_names": ["ulta-beauty"], "ignore": [[160,212,482,268], [425,258,516,312]]}
+}
