@@ -86,7 +86,7 @@
 185.6
 ]
 ]
-]
+], "brand_names": ["converse"]
 },
 "t0125": {
 "brand": [
@@ -142,7 +142,7 @@
 496,
 54
 ]
-],
+], "brand_names": ["miami-heat", "unknown"],
 "ignore": [
 [
 [
@@ -238,7 +238,7 @@
 370.0
 ]
 ]
-]
+], "brand_names": ["converse"]
 },
 "t0505": {
 "brand": []
@@ -333,7 +333,7 @@
 369,
 236
 ]
-],
+], "brand_names": ["converse-wade", "converse-wade"],
 "ignore": [
 [
 266,
@@ -439,7 +439,7 @@
 345,
 277
 ]
-],
+], "brand_names": ["converse", "converse", "converse"],
 "ignore": [
 [
 266,

@@ -7,7 +7,7 @@
 580,
 46
 ]
-],
+], "brand_names": ["espn"],
 "ignore": [
 [
 218,
@@ -25,7 +25,7 @@
 640,
 63
 ]
-]
+], "brand_names": ["espn"]
 },
 "t0085": {
 "brand": [
@@ -41,7 +41,7 @@
 598,
 145
 ]
-],
+], "brand_names": ["sportscenter", "espn"],
 "ignore": [
 [
 110,
@@ -62,7 +62,7 @@
 420,
 158
 ]
-],
+], "brand_names": ["riddell"],
 "ignore": [
 [
 0,
@@ -86,7 +86,7 @@
 252,
 175
 ]
-]
+], "brand_names": ["espn"]
 },
 "t0245": {
 "brand": [
@@ -96,7 +96,7 @@
 545,
 160
 ]
-]
+], "brand_names": ["pat-mcafee-show"]
 },
 "t0270": {
 "brand": [
@@ -118,7 +118,7 @@
 353,
 253
 ]
-],
+], "brand_names": ["super-bowl", "espn", "abc"],
 "ignore": [
 [
 553,
@@ -148,7 +148,7 @@
 549,
 226
 ]
-],
+], "brand_names": ["espn", "abc"],
 "ignore": [
 [
 207,

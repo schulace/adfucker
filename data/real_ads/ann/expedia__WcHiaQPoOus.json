@@ -7,7 +7,7 @@
     360,
     102
    ]
-  ],
+  ], "brand_names": ["expedia"],
   "ignore": [
    [
     364,
@@ -37,7 +37,7 @@
     133,
     44
    ]
-  ],
+  ], "brand_names": ["expedia"],
   "ignore": [
    [
     448,
@@ -55,7 +55,7 @@
     133,
     44
    ]
-  ]
+  ], "brand_names": ["expedia"]
  },
  "t0185": {
   "brand": [
@@ -71,7 +71,7 @@
     350,
     76
    ]
-  ],
+  ], "brand_names": ["expedia", "expedia"],
   "ignore": [
    [
     275,
@@ -89,7 +89,7 @@
     133,
     44
    ]
-  ]
+  ], "brand_names": ["expedia"]
  },
  "t0276": {
   "brand": [
@@ -99,7 +99,7 @@
     442,
     206
    ]
-  ],
+  ], "brand_names": ["expedia"],
   "ignore": [
    [
     206,
@@ -117,7 +117,7 @@
     396,
     121
    ]
-  ],
+  ], "brand_names": ["expedia"],
   "ignore": [
    [
     128,
