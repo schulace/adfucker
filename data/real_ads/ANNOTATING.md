@@ -45,6 +45,15 @@ listed in manifest.tsv.
 - Round or irregular logos: polygons (8-16 points), not rectangles; a box over a round logo labels
   background as branding.
 - Ignore boxes must not cover brand shapes (split them around the logo).
+- Trademark design marks count as logos when clearly visible: adidas three stripes (on shoes, sleeves,
+  trousers), the Nike swoosh, the Levi's Red Tab, the Burberry check is NOT (pattern -> ignore). Blurry or
+  partial stripes -> ignore, never unmarked.
+- Where a person/object occludes a logo, outline only the visible part of the logo, not the occluder.
+- Responsible-drinking/gambling badges (GambleAware, "take time to think") and rating marks (ESRB) are
+  **brand**; uploader/third-party video watermarks (iSpot.tv, CapCut, TikTok handles) are **ignore**.
+- Model / trim badges and product names ("1500 SST", "Q6 e-tron", "BRAVIA") are **ignore**; sub-brands
+  with their own logotype (Mustang pony, Bronco, Jumpman) are **brand**.
+- Procter & Gamble slug: `p-and-g`.
 
 ## Rules
 Only write under `data/real_ads/ann/` (plus the grids/checks the tool makes). Don't edit code,
