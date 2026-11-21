@@ -44,6 +44,7 @@
 ]
 ]
 ],
+"brand_names": ["gatorade"],
 "ignore": [
 [
 392,
@@ -118,6 +119,7 @@
 ]
 ]
 ],
+"brand_names": ["bibigo"],
 "ignore": [
 [
 172,
@@ -200,6 +202,7 @@
 ]
 ]
 ],
+"brand_names": ["gatorade", "nike"],
 "ignore": [
 [
 372,
@@ -302,6 +305,7 @@
 ]
 ]
 ],
+"brand_names": ["bibigo", "nike"],
 "ignore": [
 [
 340,
@@ -357,6 +361,7 @@
 181
 ]
 ],
+"brand_names": ["buffalo-bills", "nfl"],
 "ignore": [
 [
 377,
@@ -413,6 +418,7 @@
 ]
 ]
 ],
+"brand_names": ["gatorade"],
 "ignore": [
 [
 151,
@@ -543,6 +549,7 @@
 242
 ]
 ],
+"brand_names": ["gatorade", "gatorade", "gatorade", "gatorade", "gatorade", "gatorade", "gatorade", "gatorade"],
 "ignore": [
 [
 178,
@@ -655,6 +662,7 @@
 ]
 ]
 ],
+"brand_names": ["gatorade"],
 "ignore": [
 [
 380,

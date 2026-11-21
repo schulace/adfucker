@@ -8,6 +8,7 @@
     64
    ]
   ],
+  "brand_names": ["gatorade"],
   "ignore": [
    [
     566,
@@ -34,7 +35,8 @@
     426,
     336
    ]
-  ]
+  ],
+  "brand_names": ["unknown"]
  },
  "t0265": {
   "brand": [
@@ -45,6 +47,7 @@
     165
    ]
   ],
+  "brand_names": ["gatorade"],
   "ignore": [
    [
     418,
@@ -69,6 +72,7 @@
     108
    ]
   ],
+  "brand_names": ["gatorade"],
   "ignore": [
    [
     192,
@@ -145,6 +149,7 @@
     ]
    ]
   ],
+  "brand_names": ["gatorade", "gatorade"],
   "ignore": [
    [
     130,
@@ -205,6 +210,7 @@
      198
     ]
    ]
-  ]
+  ],
+  "brand_names": ["gatorade"]
  }
 }

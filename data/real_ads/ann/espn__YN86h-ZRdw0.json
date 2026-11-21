@@ -14,6 +14,10 @@
     332
    ]
   ],
+  "brand_names": [
+   "espn",
+   "unknown"
+  ],
   "ignore": [
    [
     136,
@@ -61,6 +65,11 @@
      81
     ]
    ]
+  ],
+  "brand_names": [
+   "espn",
+   "unknown",
+   "nba"
   ],
   "ignore": [
    [
@@ -172,6 +181,14 @@
     ]
    ]
   ],
+  "brand_names": [
+   "espn",
+   "unknown",
+   "inside-the-nba",
+   "espn",
+   "abc",
+   "nba"
+  ],
   "ignore": [
    [
     296,
@@ -219,6 +236,13 @@
     445,
     332
    ]
+  ],
+  "brand_names": [
+   "inside-the-nba",
+   "espn",
+   "espn",
+   "espn",
+   "unknown"
   ],
   "ignore": [
    [
@@ -273,6 +297,12 @@
     444,
     332
    ]
+  ],
+  "brand_names": [
+   "espn",
+   "espn",
+   "espn",
+   "unknown"
   ],
   "ignore": [
    [
