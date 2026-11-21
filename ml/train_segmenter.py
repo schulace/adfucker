@@ -12,6 +12,7 @@ recall / IoU against coverage >= 50 %, instance recall (>= 50 % / >= 90 % of an 
 blocks at prob >= 0.5) by size; the best epoch by inst recall@90 + IoU is kept.
 
 Usage: python train_segmenter.py --packs DIR --train NAME [NAME ...] --val NAME --out CKPT.pt
+           [--device cuda|mps|cpu] [--init CKPT.pt] [--train-weights W ...] [--select inst90+iou|iou*inst50]
            [--arch s1] [--epochs 30] [--batch 16] [--lr 3e-3]
 """
 import argparse
@@ -97,9 +98,10 @@ def load_pack(root, name, inst=False):
 class Batches:
     """Background thread: random batches from host arrays, copied to the GPU."""
 
-    def __init__(self, xs, ys, batch, device, depth=6):
+    def __init__(self, xs, ys, batch, device, depth=6, weights=None):
         self.xs, self.ys = xs, ys
         self.sizes = np.array([len(x) for x in xs])
+        self.weights = np.array(weights, dtype=float) if weights else self.sizes.astype(float)
         self.batch, self.device = batch, device
         self.q = queue.Queue(depth)
         self.stop = threading.Event()
@@ -107,8 +109,9 @@ class Batches:
         self.thread.start()
 
     def run(self):
-        p = self.sizes / self.sizes.sum()
-        stream = torch.cuda.Stream()
+        p = self.weights / self.weights.sum()
+        cuda = str(self.device).startswith("cuda")
+        stream = torch.cuda.Stream() if cuda else None
         while not self.stop.is_set():
             sets = np.random.choice(len(self.xs), self.batch, p=p)
             xb = np.empty((self.batch,) + self.xs[0].shape[1:], np.uint8)
@@ -117,6 +120,9 @@ class Batches:
                 j = np.random.randint(self.sizes[s])
                 xb[k] = self.xs[s][j]
                 yb[k] = self.ys[s][j]
+            if not cuda:  # MPS / CPU: the main thread copies (MPS is not thread-safe)
+                self.q.put((torch.from_numpy(xb), torch.from_numpy(yb), None))
+                continue
             with torch.cuda.stream(stream):
                 xg = torch.from_numpy(xb).pin_memory().to(self.device, non_blocking=True)
                 yg = torch.from_numpy(yb).pin_memory().to(self.device, non_blocking=True)
@@ -126,6 +132,8 @@ class Batches:
 
     def next(self):
         xg, yg, ev = self.q.get()
+        if ev is None:
+            return xg.to(self.device), yg.to(self.device)
         torch.cuda.current_stream().wait_event(ev)
         return xg, yg
 
@@ -218,7 +226,7 @@ def validate(model, x, y, inst, meta, device, thr=0.5):
     cov = {}
     for i in range(0, len(x), 16):
         xb = torch.from_numpy(x[i : i + 16]).to(device)
-        with torch.autocast("cuda", dtype=torch.float16):
+        with torch.autocast(device.split(":")[0], dtype=torch.float16, enabled=device.startswith("cuda")):
             p = torch.sigmoid(model(to_input(xb)).float())[:, 0, : x.shape[1]]
         yb = torch.from_numpy(y[i : i + 16]).to(device)
         on = p >= thr
@@ -227,11 +235,13 @@ def validate(model, x, y, inst, meta, device, thr=0.5):
         tp += int((on & pos).sum())
         fp += int((on & ~pos & valid).sum())
         fn += int((~on & pos).sum())
-        ib = torch.from_numpy(inst[i : i + 16]).to(device).long()
+        # per-instance coverage on the CPU: many tiny indexed kernels (an MPS hang on Apple M2)
+        ib = torch.from_numpy(inst[i : i + 16]).long()
+        onc = on.cpu()
         for k in range(len(xb)):
             ids = ib[k]
             tot = torch.bincount(ids.flatten(), minlength=256)
-            hit = torch.bincount(ids[on[k]].flatten(), minlength=256)
+            hit = torch.bincount(ids[onc[k]].flatten(), minlength=256)
             for j in torch.nonzero(tot[1:]).flatten().tolist():
                 cov[(i + k, j + 1)] = hit[j + 1].item() / tot[j + 1].item()
     model.train()
@@ -272,27 +282,38 @@ def main():
     ap.add_argument("--scale-min", type=float, default=0.55)
     ap.add_argument("--scale-max", type=float, default=1.3)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    ap.add_argument("--select", default="inst90+iou", choices=["inst90+iou", "iou*inst50"],
+                    help="best-epoch score; iou*inst50 does not reward marking everything (small real-ad val sets)")
+    ap.add_argument("--init", help="checkpoint to start from (fine-tuning, e.g. on real-ad packs)")
+    ap.add_argument("--train-weights", nargs="+", type=float, help="sampling weight per --train pack (default: by size)")
     a = ap.parse_args()
     random.seed(a.seed)
     np.random.seed(a.seed)
     torch.manual_seed(a.seed)
     torch.backends.cudnn.benchmark = True
-    device = "cuda"
-    log(f"device {torch.cuda.get_device_name(0)}; args {vars(a)}")
+    device = a.device
+    cuda = device.startswith("cuda")
+    log(f"device {torch.cuda.get_device_name(0) if cuda else device}; args {vars(a)}")
     xs, ys = [], []
     for n in a.train:
         x, y, _, _ = load_pack(a.packs, n)
         xs.append(x)
         ys.append(y)
     xv, yv, iv, mv = load_pack(a.packs, a.val, inst=True)
-    model = Segmenter(a.arch).to(device).to(memory_format=torch.channels_last)
+    model = Segmenter(a.arch)
+    if a.init:
+        ck = torch.load(a.init, map_location="cpu")
+        model.load_state_dict(ck["model"])
+        log(f"initialised from {a.init} (epoch {ck.get('epoch')})")
+    model = model.to(device).to(memory_format=torch.channels_last)
     log(f"model {a.arch}: {sum(p.numel() for p in model.parameters())} parameters")
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     total = a.epochs * a.steps_per_epoch
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total, pct_start=0.1)
-    scaler = torch.amp.GradScaler()
+    scaler = torch.amp.GradScaler(enabled=cuda)
     pos_weight = torch.tensor(a.pos_weight, device=device)
-    batches = Batches(xs, ys, a.batch, device)
+    batches = Batches(xs, ys, a.batch, device, weights=a.train_weights)
     util = GpuUtil()
     util.thread.start()
     best = None
@@ -305,7 +326,7 @@ def main():
             xb, yb = batches.next()
             x, cover, valid = augment(xb, yb, a)
             x = x.contiguous(memory_format=torch.channels_last)
-            with torch.autocast("cuda", dtype=torch.float16):
+            with torch.autocast(device.split(":")[0], dtype=torch.float16, enabled=cuda):
                 logits = model(x)
             loss, bce, tv = loss_fn(logits.float(), cover, valid, pos_weight)
             opt.zero_grad(set_to_none=True)
@@ -317,7 +338,7 @@ def main():
         sums /= a.steps_per_epoch
         u, nu = util.take()
         v = validate(model, xv, yv, iv, mv, device)
-        score = v["inst90"] + v["iou"]
+        score = v["inst90"] + v["iou"] if a.select == "inst90+iou" else v["iou"] * v["inst50"]
         history.append({"epoch": ep + 1, "loss": sums.tolist(), "val": v, "gpu_util": u})
         bs = " ".join(f"{k} {r50:.0%}/{r90:.0%}" for k, (r50, r90, n) in v["by_size"].items())
         log(f"epoch {ep + 1}/{a.epochs} loss {sums[0]:.4f} (bce {sums[1]:.4f} tversky {sums[2]:.4f}) "
