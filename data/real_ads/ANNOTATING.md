@@ -36,6 +36,11 @@ listed in manifest.tsv.
   bodies around a logo, fictional in-ad brands you are unsure of.
 - **not marked**: ordinary text, numbers, prices, UI icons.
 - Wrong download (content not the named brand): still annotate whatever branding is there, and say so.
+- Parody / misspelled wordmarks set in a real brand's logotype (with its emblem) are **brand**;
+  logo-like badges of the advertiser (e.g. a responsible-drinking "e" badge) are **brand**.
+- Round or irregular logos: polygons (8-16 points), not rectangles; a box over a round logo labels
+  background as branding.
+- Ignore boxes must not cover brand shapes (split them around the logo).
 
 ## Rules
 Only write under `data/real_ads/ann/` (plus the grids/checks the tool makes). Don't edit code,
