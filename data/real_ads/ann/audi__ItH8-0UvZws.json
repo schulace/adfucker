@@ -41,7 +41,8 @@
     500,
     295
    ]
-  ]
+  ],
+  "brand_names": ["audi"]
  },
  "t0185": {
   "brand": [
@@ -51,7 +52,8 @@
     423,
     191
    ]
-  ]
+  ],
+  "brand_names": ["audi"]
  },
  "t0245": {
   "brand": [
@@ -69,7 +71,8 @@
     240,
     210
    ]
-  ]
+  ],
+  "brand_names": ["audi"]
  },
  "t0290": {
   "brand": [
@@ -337,7 +340,8 @@
      155
     ]
    ]
-  ]
+  ],
+  "brand_names": ["audi", "audi", "audi", "audi"]
  },
  "t0295": {
   "brand": [
@@ -605,6 +609,7 @@
      155
     ]
    ]
-  ]
+  ],
+  "brand_names": ["audi", "audi", "audi", "audi"]
  }
 }

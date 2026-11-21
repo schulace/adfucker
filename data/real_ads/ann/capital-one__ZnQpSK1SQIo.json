@@ -26,6 +26,12 @@
     71
    ]
   ],
+  "brand_names": [
+   "capital-one",
+   "capital-one",
+   "capital-one",
+   "capital-one"
+  ],
   "ignore": [
    [
     353,
@@ -67,6 +73,9 @@
      113
     ]
    ]
+  ],
+  "brand_names": [
+   "capital-one"
   ]
  },
  "t0105": {
@@ -122,6 +131,13 @@
     225
    ]
   ],
+  "brand_names": [
+   "capital-one",
+   "capital-one",
+   "capital-one",
+   "capital-one",
+   "capital-one"
+  ],
   "ignore": [
    [
     193,
@@ -157,6 +173,10 @@
     472,
     118
    ]
+  ],
+  "brand_names": [
+   "capital-one",
+   "capital-one"
   ],
   "ignore": [
    [
@@ -230,6 +250,10 @@
     ]
    ]
   ],
+  "brand_names": [
+   "capital-one",
+   "capital-one"
+  ],
   "ignore": [
    [
     230,
@@ -287,6 +311,9 @@
      199
     ]
    ]
+  ],
+  "brand_names": [
+   "capital-one"
   ],
   "ignore": [
    [

@@ -341,7 +341,7 @@ def main():
         score = v["inst90"] + v["iou"] if a.select == "inst90+iou" else v["iou"] * v["inst50"]
         history.append({"epoch": ep + 1, "loss": sums.tolist(), "val": v, "gpu_util": u})
         bs = " ".join(f"{k} {r50:.0%}/{r90:.0%}" for k, (r50, r90, n) in v["by_size"].items())
-        log(f"epoch {ep + 1}/{a.epochs} loss {sums[0]:.4f} (bce {sums[1]:.4f} tversky {sums[2]:.4f}) "
+        log(f"epoch {ep + 1}/{a.epochs} lr {sched.get_last_lr()[0]:.2e} loss {sums[0]:.4f} (bce {sums[1]:.4f} tversky {sums[2]:.4f}) "
             f"val P {v['p']:.1%} R {v['r']:.1%} IoU {v['iou']:.1%} inst@50 {v['inst50']:.1%} inst@90 {v['inst90']:.1%} "
             f"[{bs}] ; {time.time() - te:.0f} s, GPU util {u:.0f}% ({nu} samples)")
         if best is None or score >= best:

@@ -7,6 +7,9 @@
     463,
     115
    ]
+  ],
+  "brand_names": [
+   "budweiser"
   ]
  },
  "t0065": {
@@ -17,6 +20,9 @@
     335,
     68
    ]
+  ],
+  "brand_names": [
+   "budweiser"
   ]
  },
  "t0125": {
@@ -77,6 +83,15 @@
     545,
     260
    ]
+  ],
+  "brand_names": [
+   "budweiser",
+   "budweiser",
+   "budweiser",
+   "budweiser",
+   "budweiser",
+   "budweiser",
+   "budweiser"
   ],
   "ignore": [
    [
@@ -144,6 +159,9 @@
     ]
    ]
   ],
+  "brand_names": [
+   "budweiser"
+  ],
   "ignore": [
    [
     215,
@@ -210,6 +228,10 @@
     ]
    ]
   ],
+  "brand_names": [
+   "budweiser",
+   "budweiser"
+  ],
   "ignore": [
    [
     215,
@@ -251,6 +273,9 @@
      152
     ]
    ]
+  ],
+  "brand_names": [
+   "budweiser"
   ]
  }
 }
