@@ -54,6 +54,9 @@ listed in manifest.tsv.
 - Model / trim badges and product names ("1500 SST", "Q6 e-tron", "BRAVIA") are **ignore**; sub-brands
   with their own logotype (Mustang pony, Bronco, Jumpman) are **brand**.
 - Procter & Gamble slug: `p-and-g`.
+- Brand mascots / characters (Michelin Man, GEICO gecko, Tony the Tiger, Duo owl) are not logos: **ignore**
+  when prominent (don't leave them unmarked, don't use the frame as a negative). A mascot printed as the
+  logo graphic itself (Michelin end-card Bibendum inside the logo box, Little Caesar emblem) is brand.
 
 ## Rules
 Only write under `data/real_ads/ann/` (plus the grids/checks the tool makes). Don't edit code,
