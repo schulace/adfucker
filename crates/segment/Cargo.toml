@@ -27,6 +27,10 @@ criterion = "0.8"
 name = "seg_bench"
 harness = false
 
+# Browser (crates/web): Burn's wgpu backend on WebGPU.
+[target.'cfg(target_family = "wasm")'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "webgpu", "autotune", "persistence", "fusion"] }
+
 # Apple: Burn's wgpu backend with the MSL compiler (crates/gpu/src/context.rs `metal_msl`).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "metal", "autotune", "persistence", "fusion"] }

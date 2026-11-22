@@ -15,8 +15,11 @@ wgpu = "30"
 cubecl = { version = "=0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
 cubecl-runtime = "=0.11.4"
 cubecl-common = "=0.11.4"
-pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
+
+# Blocking waits (GpuContext::new / sync): native only; wasm uses the async variants.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+pollster = "1"
 
 # Apple: CubeCL compiles kernels to MSL on Metal (simdgroup matrices for Burn's GEMM convolutions;
 # see context.rs `metal_msl`). Same wgpu runtime; other targets keep WGSL.

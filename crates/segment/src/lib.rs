@@ -27,7 +27,7 @@ use brandmask_gpu::{GpuContext, GpuFrameOps, GpuRgb};
 
 pub use burn_net::BurnSegNet;
 pub use net::{NetBuffer, NetInput, SegNet};
-pub use segments::{find_segments, merge_fragments, Segment, SegmentConfig, MERGE_MIN_GAP_PX};
+pub use segments::{find_segments, merge_fragments, segments_mask, top_by_peak, Segment, SegmentConfig, MERGE_MIN_GAP_PX};
 
 /// Width of the net's frame region (the frame is scaled to this width).
 pub const NET_FRAME_W: u32 = 640;
@@ -64,6 +64,15 @@ mod kernel {
         dst[word as usize] = pv;
         dst[(nw + word) as usize] = mv;
     }
+}
+
+/// The packed maps of [`Segmenter::infer`] (2 `nw` words) -> probability and mask images.
+fn unpack_maps(words: &[u32], (w, h): (u32, u32), nw: u32) -> (GrayImage, GrayImage) {
+    let bytes: &[u8] = bytemuck::cast_slice(words);
+    let n = (w * h) as usize;
+    let prob = GrayImage::from_raw(w, h, bytes[..n].to_vec()).expect("prob map size");
+    let mask = GrayImage::from_raw(w, h, bytes[nw as usize * 4..nw as usize * 4 + n].to_vec()).expect("mask size");
+    (prob, mask)
 }
 
 /// Net-resolution maps and segments of one frame.
@@ -141,19 +150,34 @@ impl Segmenter {
 
     /// Probability map and thresholded mask at net resolution (blocking read-back).
     pub fn maps(&self, rgb: &GpuRgb) -> Result<(GrayImage, GrayImage)> {
-        let (buf, (w, h), nw) = self.infer(rgb)?;
-        let bytes: Vec<u8> = self.ctx.read(&buf, 8 * nw as usize)?;
-        let n = (w * h) as usize;
-        let prob = GrayImage::from_raw(w, h, bytes[..n].to_vec()).expect("prob map size");
-        let mask = GrayImage::from_raw(w, h, bytes[nw as usize * 4..nw as usize * 4 + n].to_vec()).expect("mask size");
-        Ok((prob, mask))
+        let (buf, dims, nw) = self.infer(rgb)?;
+        let words: Vec<u32> = self.ctx.read(&buf, 2 * nw as usize)?;
+        Ok(unpack_maps(&words, dims, nw))
+    }
+
+    /// [`Segmenter::maps`] without blocking the thread (wasm: the browser's event loop).
+    pub async fn maps_async(&self, rgb: &GpuRgb) -> Result<(GrayImage, GrayImage)> {
+        let (buf, dims, nw) = self.infer(rgb)?;
+        let words: Vec<u32> = self.ctx.read_async(&buf, 2 * nw as usize).await?;
+        Ok(unpack_maps(&words, dims, nw))
     }
 
     /// Maps and segments of one frame.
     pub fn segment(&self, rgb: &GpuRgb) -> Result<SegOutput> {
         let (prob, raw_mask) = self.maps(rgb)?;
-        let scale = [rgb.w as f64 / prob.width() as f64, rgb.h as f64 / prob.height() as f64];
+        Ok(self.segments_of(rgb.w, rgb.h, prob, raw_mask))
+    }
+
+    /// [`Segmenter::segment`] without blocking the thread.
+    pub async fn segment_async(&self, rgb: &GpuRgb) -> Result<SegOutput> {
+        let (prob, raw_mask) = self.maps_async(rgb).await?;
+        Ok(self.segments_of(rgb.w, rgb.h, prob, raw_mask))
+    }
+
+    /// Segments (CPU) of a `w` x `h` frame's maps.
+    pub fn segments_of(&self, w: u32, h: u32, prob: GrayImage, raw_mask: GrayImage) -> SegOutput {
+        let scale = [w as f64 / prob.width() as f64, h as f64 / prob.height() as f64];
         let (segments, mask) = find_segments(&raw_mask, &prob, scale, &self.cfg);
-        Ok(SegOutput { prob, raw_mask, mask, segments, scale })
+        SegOutput { prob, raw_mask, mask, segments, scale }
     }
 }

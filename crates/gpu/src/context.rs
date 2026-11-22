@@ -79,7 +79,9 @@ fn metal_msl(adapter: &wgpu::Adapter) -> bool {
 }
 
 impl GpuContext {
-    /// Blocking constructor for native callers.
+    /// Blocking constructor for native callers (browsers forbid blocking: use
+    /// [`GpuContext::new_async`] on wasm).
+    #[cfg(not(target_family = "wasm"))]
     pub fn new() -> Result<GpuContext> {
         pollster::block_on(GpuContext::new_async())
     }
@@ -205,21 +207,37 @@ impl GpuContext {
         self.client.write(h, cubecl_common::bytes::Bytes::from_bytes_vec(bytemuck::cast_slice(data).to_vec()));
     }
 
-    /// Blocks until everything queued on the client has run (benchmarks).
+    /// Blocks until everything queued on the client has run (benchmarks; native only).
+    #[cfg(not(target_family = "wasm"))]
     pub fn sync(&self) -> Result<()> {
         pollster::block_on(self.client.sync()).map_err(|e| anyhow!("GPU sync: {e:?}"))
     }
 
     /// The first `count` elements of `T` of `h` (blocking; waits for the work writing it).
+    /// Blocking reads fail on wasm (CubeCL cannot block there): use [`GpuContext::read_async`].
     pub fn read<T: Pod>(&self, h: &Handle, count: usize) -> Result<Vec<T>> {
         if count == 0 {
             return Ok(Vec::new());
         }
         let bytes = self.client.read_one(h.clone()).map_err(|e| anyhow!("reading a GPU buffer: {e:?}"))?;
-        let n = count * size_of::<T>();
-        anyhow::ensure!(bytes.len() >= n, "GPU buffer holds {} bytes, {n} requested", bytes.len());
-        Ok(bytemuck::pod_collect_to_vec(&bytes[..n]))
+        first_elements(&bytes, count)
     }
+
+    /// [`GpuContext::read`] without blocking the thread (the browser's event loop).
+    pub async fn read_async<T: Pod>(&self, h: &Handle, count: usize) -> Result<Vec<T>> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut all = self.client.read_async(vec![h.clone()]).await.map_err(|e| anyhow!("reading a GPU buffer: {e:?}"))?;
+        first_elements(&all.remove(0), count)
+    }
+}
+
+/// The first `count` elements of `T` of a read-back buffer.
+fn first_elements<T: Pod>(bytes: &[u8], count: usize) -> Result<Vec<T>> {
+    let n = count * size_of::<T>();
+    anyhow::ensure!(bytes.len() >= n, "GPU buffer holds {} bytes, {n} requested", bytes.len());
+    Ok(bytemuck::pod_collect_to_vec(&bytes[..n]))
 }
 
 #[cfg(test)]
