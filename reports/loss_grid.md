@@ -63,4 +63,56 @@ The following were dropped:
 
 ## Results
 
-(filled in when the grid finishes)
+Score: solo@4 / solo@8 = share of val logos alone in one of the top-4 / top-8 segments of their frame
+(best threshold per run), `ml/eval_budget.py`, 147 val ads, 1,288 logos.
+
+### Loss grid (seed 2 trimmed to the L6 cells + the best rival after seed 1)
+
+| cell | solo@4 | solo@8 | seeds |
+|---|---|---|---|
+| L6_p0.5 | 54.0% | 63.2% | 2 |
+| L6_p0.5_sep | 53.6% | 63.3% | 2 |
+| L6_p0 | 53.2% | 62.6% | 2 |
+| L4_p1 | 48.9% | 54.5% | 2 |
+| L1_p1 | 48.3% | 53.0% | 1 |
+| L1_p0.5 | 47.0% | 50.6% | 1 |
+| L4_p0.5 | 46.6% | 51.1% | 1 |
+| L1_p0.75 | 46.6% | 50.9% | 1 |
+| L5_p0.5 | 46.3% | 50.5% | 1 |
+| L1_p0.5_sep | 45.4% | 49.3% | 1 |
+
+- **Per-logo focal Tversky (L6) wins.** It leads by about 5 points at K=4 and 8–10 at K=8. The seed gap
+  on solo@4 is ≤ 1 point for every reseeded cell. A paired bootstrap over val ads (seed 1) excludes zero:
+  K=4 +5.1 [+2.2, +8.2], K=8 +9.4 [+6.4, +12.7].
+- **The L6 variants tie.** p = 0, p = 0.5 and p = 0.5 + sep are within one seed gap of each other. Once
+  logos are averaged per instance, size weights and separation weights add nothing to solo recall. Size
+  weights add only plain recall (logos found inside shared or low-ranked segments).
+- **Everything else sits in one 3-point band:** BCE, global Tversky, focal BCE, the p sweep, and sep on BCE.
+- The selection rule (top mean solo@4) picked L6 p = 0.5 for the augmentation runs.
+- L6 uses exponent 0.75 on $(1-TI_k)$. That pushes harder on nearly-segmented logos; exponents 1 and 2
+  were not tested (user's call).
+
+### Augmentations on L6 p=0.5 (15 epochs, 2 seeds each)
+
+| augmentation | solo@4 (s1 / s2) | mean | Δ vs base | solo@8 mean | small <80 px | recall | merged |
+|---|---|---|---|---|---|---|---|
+| baseline (L6 p0.5) | 53.6% / 54.4% | 54.0% | +0.0% | 63.2% (+0.0%) | 36.4% | 71.0% | 2.2% |
+| occlusion | 53.4% / 53.3% | 53.3% | -0.7% | 63.4% (+0.2%) | 37.0% | 65.1% | 1.7% |
+| perspective | 53.6% / 53.3% | 53.5% | -0.5% | 63.2% (-0.1%) | 35.3% | 73.2% | 2.6% |
+| occ + persp | 53.3% / 52.9% | 53.1% | -0.9% | 63.1% (-0.2%) | 35.5% | 72.0% | 2.6% |
+| cp adjacent | 51.8% / 54.0% | 52.9% | -1.1% | 60.8% (-2.4%) | 39.0% | 73.8% | 2.9% |
+| cp random | 49.8% / 51.6% | 50.7% | -3.3% | 60.9% (-2.3%) | 33.8% | 65.5% | 2.1% |
+| cp adjacent shrunk | 47.0% / 49.3% | 48.1% | -5.9% | 58.5% (-4.8%) | 35.8% | 67.8% | 2.7% |
+| all three | 50.2% / 51.6% | 50.9% | -3.1% | 59.8% (-3.4%) | 37.6% | 68.5% | 2.4% |
+
+- **Occlusion and perspective are free:** within about 1 point of seed noise on solo recall.
+  - occlusion gives the fewest merged segments
+  - perspective gives the highest plain recall
+
+  Both should help on real footage the val set barely covers (occluded logos, off-angle signage), so the
+  recommendation is to keep them.
+- **Copy-paste hurts in every variant**, by 1–6 points. Adjacent placement is least bad and has the best
+  small-logo solo recall (39 %). Random placement and shrunk pastes cost the most. Likely causes: hard
+  paste seams teaching a "pasted edge" cue; resampled shrunk logos not looking like real small logos;
+  15 epochs being too short for harder training data.
+- **All three combined** = −3.1, about the copy-paste cost.
