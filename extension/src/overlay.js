@@ -3,10 +3,13 @@
 // displayed picture. Shared by the extension's content script (content.js) and the local test
 // page (test/index.html).
 //
-// Per frame (requestVideoFrameCallback, else requestAnimationFrame): the frame is drawn at
-// 640 x (640 * h / w) on a canvas, read with getImageData, segmented (upload + net + read-back +
-// segments, all in wasm) and the mask is drawn. One frame is in flight at a time, across all
-// videos: frames arriving meanwhile are skipped, never queued.
+// Per frame (requestVideoFrameCallback, else requestAnimationFrame): the video's current frame
+// is copied on the GPU into the segmenter's device (Segmenter.runImage: WebGPU
+// copyExternalImageToTexture, no CPU copy of the pixels) and segmented (net + read-back +
+// segments, all in wasm), and the mask is drawn. Fallback (zeroCopy off, or no runImage): the
+// frame is drawn at 640 x (640 * h / w) on a canvas, read with getImageData and uploaded. At most `maxInFlight` frames are in flight at a
+// time, across all videos (2: frame N+1's net runs on the GPU while frame N is read back and
+// post-processed); frames arriving meanwhile are skipped, never queued.
 
 const TAG = '[brandmask]';
 const NET_W = 640;
@@ -14,11 +17,13 @@ const NET_MAX_H = 384;
 
 const DEFAULTS = {
   pkgUrl: null, // URL of the wasm-bindgen output directory (with trailing slash)
-  captureWidth: NET_W, // frame width handed to the segmenter (the GPU area-downscales to 640)
+  zeroCopy: true, // capture frames on the GPU (runImage); false: drawImage + getImageData
+  captureWidth: NET_W, // getImageData path: frame width handed to the segmenter (the GPU area-downscales to 640)
   color: [255, 0, 200], // mask colour
   alpha: 0.6, // mask opacity (1 = fully masked)
   boxes: true, // outline kept segments with their peak probability
   logEvery: 60, // log mean timings every N processed frames
+  maxInFlight: 2, // frames segmented concurrently (1 = lowest latency, 2 = pipelined throughput)
   minVideoWidth: 160, // smaller (displayed) videos are ignored
 };
 
@@ -167,6 +172,27 @@ class Tracker {
     return true;
   }
 
+  /// Whether the video's pixels may be read (not cross-origin tainted), probed with a 1x1
+  /// getImageData once per source. runImage must not be called on a tainted video: the browser
+  /// throws inside the GPU copy, which aborts the wasm module.
+  readable() {
+    const v = this.video;
+    if (this.probedSrc === v.currentSrc) return !this.disabled;
+    this.probedSrc = v.currentSrc;
+    if (!this.probe) this.probe = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+    try {
+      this.probe.drawImage(v, 0, 0, 1, 1);
+      this.probe.getImageData(0, 0, 1, 1);
+      return true;
+    } catch (e) {
+      if (e.name !== 'SecurityError') throw e;
+      this.disabled = true;
+      logOnce('taint', 'cross-origin (tainted) video, cannot read its pixels: not segmenting it', v);
+      this.hide();
+      return false;
+    }
+  }
+
   /// Draws the current frame at capture size and reads it; null when the video is tainted.
   grab() {
     const v = this.video;
@@ -293,7 +319,8 @@ class Engine {
     this.seg = null;
     this.segLoading = null;
     this.failed = false;
-    this.busy = false;
+    this.inFlight = 0;
+    this.seq = 0;
     this.stats = new Stats();
     this.firstFrame = true;
   }
@@ -332,10 +359,11 @@ class Engine {
     }
   }
 
-  /// A new frame of `t`'s video: segmented if nothing is in flight, else skipped.
+  /// A new frame of `t`'s video: segmented if fewer than maxInFlight frames are in flight,
+  /// else skipped.
   offer(t) {
     if (this.failed) return;
-    if (this.busy) {
+    if (this.inFlight >= this.opts.maxInFlight) {
       this.stats.skipped++;
       return;
     }
@@ -344,25 +372,36 @@ class Engine {
       this.loadSegmenter();
       return;
     }
-    this.busy = true;
+    this.inFlight++;
     this.process(t)
       .catch((e) => logOnce('frame-error:' + e, 'frame failed:', e))
       .finally(() => {
-        this.busy = false;
+        this.inFlight--;
       });
   }
 
   async process(t) {
     const t0 = now();
-    const img = t.grab();
-    if (!img) return;
-    const t1 = now();
-    const r = await this.seg.run(new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength), img.width, img.height);
+    const seq = ++this.seq;
+    let r;
+    let t1;
+    if (this.opts.zeroCopy && this.seg.runImage && t.video.readyState >= 2) {
+      if (!t.readable()) return;
+      t1 = now();
+      r = await this.seg.runImage(t.video);
+    } else {
+      const img = t.grab();
+      if (!img) return;
+      t1 = now();
+      r = await this.seg.run(new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength), img.width, img.height);
+    }
     const t2 = now();
     // read the wasm-side timings before free(): the getters dereference the freed object
     const wasmTimes = { upload: r.t_upload, gpu: r.t_gpu, net: r.t_net, read: r.t_gpu - r.t_net, post: r.t_post };
     try {
-      if (!t.alive) return;
+      // a newer frame's result already drawn (results normally arrive in submission order)
+      if (!t.alive || seq < (t.drawnSeq || 0)) return;
+      t.drawnSeq = seq;
       t.setResult(r);
       t.draw();
     } finally {
