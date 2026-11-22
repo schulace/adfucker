@@ -218,7 +218,13 @@ impl Tracker {
                 let fl: Vec<PointFlow> = fk.iter().chain(ff).copied().collect();
                 pairs = all.iter().zip(&fl).filter(|(_, f)| f.ok).map(|(p, f)| (*p, pt(p.x + f.dx as f64, p.y + f.dy as f64))).collect();
             }
-            let r = self.fit_pairs(model, pairs, nk + nf, priors.map(|v| &v[i]), rng);
+            let mut r = self.fit_pairs(model, pairs, nk + nf, priors.map(|v| &v[i]), rng);
+            if !plausible_on_mask(&r.h, &masks[i]) {
+                // A fit on clustered points can be wild away from them (perspective blow-up):
+                // coast on the prior (or stay), untrusted.
+                r.h = priors.map_or(Homography::identity(), |v| v[i]);
+                r.ok = false;
+            }
             if let Some(c) = carried.as_deref_mut() {
                 // Inliers of the step's motion that are still on the moved mask.
                 let moved: Vec<Vec<Pt>> = masks[i].iter().map(|poly| poly.iter().map(|p| r.h.map(p)).collect()).collect();
@@ -267,6 +273,18 @@ impl Tracker {
         let ok = fit.inliers >= cfg.min_inliers.min(src.len()) && fit.inlier_ratio() >= cfg.min_inlier_ratio;
         StepResult { h: fit.h, ok, points, used: src.len(), inliers: fit.inliers, mad: None, flows: pairs }
     }
+}
+
+/// A frame-to-frame motion that keeps every vertex of the mask in front of the camera with
+/// mild perspective (w within 0.67-1.5) and its area within a factor of 2.
+fn plausible_on_mask(h: &Homography, polys: &[Vec<Pt>]) -> bool {
+    use brandmask_core::geom::signed_area;
+    polys.iter().all(|poly| {
+        let a0 = signed_area(poly);
+        let moved: Vec<Pt> = poly.iter().map(|p| h.map(p)).collect();
+        let a1 = signed_area(&moved);
+        poly.iter().all(|p| (0.67..=1.5).contains(&h.w_at(p))) && moved.iter().all(|p| p.x.is_finite() && p.y.is_finite()) && (a0.abs() < 1.0 || (a1 / a0 > 0.5 && a1 / a0 < 2.0))
+    })
 }
 
 #[cfg(test)]
