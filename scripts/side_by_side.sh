@@ -7,6 +7,8 @@
 #        "after: flow lock" "--track region-kp"
 #   -> $BM_ROOT/reports/demo/side_by_side_NAME.mp4 (local only: trademark logos),
 #      window brandmask:sbs-NAME, log logs/sbs-NAME.log
+# BIN_LEFT / BIN_RIGHT: another brandmask binary per side (default target/release/brandmask.exe),
+# e.g. a build with another segmenter compiled in.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_job.sh
@@ -16,10 +18,10 @@ fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of
 fps=$(python -c "a,b='$fps'.split('/'); print(round(int(a)/int(b), 4))")
 runs=$BM_ROOT/data/runs/sbs-$name
 for side in left right; do
-    if [[ $side == left ]]; then args=$la; else args=$ra; fi
-    log "run2 $side ($args): waiting for the GPU lock"
+    if [[ $side == left ]]; then args=$la; bin=${BIN_LEFT:-target/release/brandmask.exe}; else args=$ra; bin=${BIN_RIGHT:-target/release/brandmask.exe}; fi
+    log "run2 $side ($bin $args): waiting for the GPU lock"
     # shellcheck disable=SC2086
-    with_gpu_lock target/release/brandmask.exe run2 --input "$(w "$input")" --out "$runs/$side" --video --fps "$fps" --force $args 2>&1 | tr -d '\r' | grep -E "ms/frame|rror" | tee -a "$LOG"
+    with_gpu_lock "$bin" run2 --input "$(w "$input")" --out "$runs/$side" --video --fps "$fps" --force $args 2>&1 | tr -d '\r' | grep -E "ms/frame|rror" | tee -a "$LOG"
 done
 out=$BM_ROOT/reports/demo/side_by_side_$name.mp4
 mkdir -p "$(dirname "$out")"
