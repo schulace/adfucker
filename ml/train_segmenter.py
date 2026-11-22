@@ -332,13 +332,14 @@ def loss_fn(logits, cover, valid, pos_weight, a, wt=None, cid=None):
         fn = ((1 - p) * tw_t).sum()
         tv = 1 - (tp + 1) / (tp + a.alpha * fp + a.beta * fn + 1)
     else:  # per instance
-        B = logits.shape[0]
-        idx = (cid.long() + 256 * torch.arange(B, device=logits.device).view(B, 1, 1, 1)).flatten()
-        inc = (cid > 0).float() * valid
-        z = torch.zeros(B * 256, device=logits.device)
-        tp = z.index_add(0, idx, (p * t).flatten())
-        fn = z.index_add(0, idx, ((1 - p) * t).flatten())
-        fp = z.index_add(0, idx, (p * (1 - t) * inc).flatten())
+        # per (sample, logo id) sums as a one-hot einsum: index_add on MPS is ~14x slower
+        K = int(cid.max().item())
+        if K == 0:
+            return bce, bce.detach(), torch.zeros((), device=logits.device)
+        oh = (cid == torch.arange(1, K + 1, device=logits.device).view(1, K, 1, 1)).float() * valid  # B,K,H,W
+        v = torch.cat([p * t, (1 - p) * t, p * (1 - t)], 1)  # B,3,H,W
+        s = torch.einsum("bkhw,bchw->bkc", oh, v).reshape(-1, 3)
+        tp, fn, fp = s[:, 0], s[:, 1], s[:, 2]
         present = (tp + fn) >= 1
         ti = (tp + 1) / (tp + a.alpha * fp + a.beta * fn + 1)
         tv = (1 - ti[present]).clamp(min=1e-6).pow(a.inst_gamma).mean() if present.any() else torch.zeros((), device=logits.device)
