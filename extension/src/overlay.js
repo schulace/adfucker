@@ -359,6 +359,8 @@ class Engine {
     const t1 = now();
     const r = await this.seg.run(new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength), img.width, img.height);
     const t2 = now();
+    // read the wasm-side timings before free(): the getters dereference the freed object
+    const wasmTimes = { upload: r.t_upload, gpu: r.t_gpu, post: r.t_post };
     try {
       if (!t.alive) return;
       t.setResult(r);
@@ -367,7 +369,7 @@ class Engine {
       r.free();
     }
     const t3 = now();
-    const times = { capture: t1 - t0, upload: r.t_upload, gpu: r.t_gpu, post: r.t_post, draw: t3 - t2, total: t3 - t0 };
+    const times = { capture: t1 - t0, ...wasmTimes, draw: t3 - t2, total: t3 - t0 };
     if (this.firstFrame) {
       this.firstFrame = false;
       console.info(TAG, `first frame (includes shader compilation): ${times.total.toFixed(0)} ms`, times);
