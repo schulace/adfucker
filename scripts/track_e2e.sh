@@ -22,7 +22,11 @@ for v in "$@"; do
     for set in $sets; do
         out="$runs/$label/$set"
         log "$label on $set ($bin ${args[*]:-}): waiting for the GPU lock"
-        with_gpu_lock "$bin" run2 --input "data/synth/$set" --out "$out" --masks-only "${args[@]}" 2>&1 | tr -d '\r' | grep -E "ms/frame|rror" | tee -a "$LOG"
+        # A failed run (e.g. a GPU device loss) is logged and its eval skipped; the others go on.
+        if ! with_gpu_lock "$bin" run2 --input "data/synth/$set" --out "$out" --masks-only "${args[@]}" 2>&1 | tr -d '\r' | grep -E "ms/frame|rror" | tee -a "$LOG"; then
+            log "FAILED: $label on $set"
+            continue
+        fi
         target/release/brandmask.exe eval --gt "data/synth/$set" --pred "$out" --out "$out-eval" --previews 0 2>&1 | tr -d '\r' | tail -n 2 | tee -a "$LOG"
     done
 done

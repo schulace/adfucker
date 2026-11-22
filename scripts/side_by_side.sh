@@ -26,9 +26,11 @@ mkdir -p "$(dirname "$out")"
 font='C\:/Windows/Fonts/segoeuib.ttf'
 # drawtext reads each label from a file (no filter-graph escaping of the text)
 label() {
-    local f="$runs/label-$2.txt"
+    local f="$runs/label-$2.txt" p
     printf '%s' "$1" > "$f"
-    echo "scale=960:-2,drawtext=fontfile='$font':textfile='$(cygpath -m "$f" | sed 's/:/\:/')':x=16:y=16:fontsize=30:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=8"
+    # relative to the working directory: no drive colon to escape in the filter graph
+    p=$(realpath --relative-to="$PWD" "$f")
+    echo "scale=960:-2,drawtext=fontfile='$font':textfile='$p':x=16:y=16:fontsize=30:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=8"
 }
 ffmpeg -v error -y -i "$runs/left/masked.mp4" -i "$runs/right/masked.mp4" -i "$input" \
     -filter_complex "[0:v]$(label "$lt" left)[l];[1:v]$(label "$rt" right)[r];[l][r]hstack[v]" \

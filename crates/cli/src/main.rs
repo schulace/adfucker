@@ -293,8 +293,9 @@ enum Cmd {
         /// --frame-budget-ms) or block (block-matched carry for --carry-frames, re-classified).
         #[arg(long, value_enum, default_value_t = TrackMode::RegionKp)]
         track: TrackMode,
-        /// Motion model of the flow modes.
-        #[arg(long, value_enum, default_value_t = TrackModel::Homography)]
+        /// Motion model of the flow modes. Affine by default: on the long synth sets it had the
+        /// best recall and mask stability and the cheapest fit (reports/flow_run2.md).
+        #[arg(long, value_enum, default_value_t = TrackModel::Affine)]
         track_model: TrackModel,
         /// Frame-time budget for --track auto (ms).
         #[arg(long, default_value_t = 33.3)]
