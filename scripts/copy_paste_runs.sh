@@ -52,6 +52,10 @@ run() {
       > logs/grid_budget/$name.txt 2>&1
   echo "done $name $(date +%H:%M)"
 }
+# all three together first (added 2026-11-22 at the user's request): if the combination matches or
+# beats the best single augmentation, use it
+run all_s1 --copy-paste 0.5 --cp-adjacent 0.7 --occlude 0.5 --persp 0.5 --persp-mag 0.12 --seed 1
+run all_s2 --copy-paste 0.5 --cp-adjacent 0.7 --occlude 0.5 --persp 0.5 --persp-mag 0.12 --seed 2
 for s in 1 2; do
   run cp_rand_s$s  --copy-paste 0.5 --cp-adjacent 0 --seed $s              # Ghiasi-style random placement
   run cp_adj_s$s   --copy-paste 0.5 --cp-adjacent 0.7 --seed $s            # mostly 0-8 px beside a logo
