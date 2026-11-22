@@ -13,7 +13,7 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
-burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence", "fusion"] }
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "persistence", "fusion"] }
 burn-store = { version = "=0.22.1", default-features = false, features = ["std", "safetensors"] }
 cubecl = { version = "=0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
 
@@ -26,6 +26,16 @@ criterion = "0.8"
 [[bench]]
 name = "seg_bench"
 harness = false
+
+# Native: autotune on. Not on wasm: autotune compiles candidate kernels, and in the browser one
+# that fails validation (e.g. a subgroup matmul: wgpu 30 doesn't request WebGPU "subgroups")
+# poisons the whole device in cubecl-wgpu.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence", "fusion"] }
+
+# Browser (crates/web): Burn's wgpu backend on WebGPU.
+[target.'cfg(target_family = "wasm")'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "webgpu", "persistence", "fusion"] }
 
 # Apple: Burn's wgpu backend with the MSL compiler (crates/gpu/src/context.rs `metal_msl`).
 [target.'cfg(target_vendor = "apple")'.dependencies]

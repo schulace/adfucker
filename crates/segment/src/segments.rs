@@ -199,6 +199,29 @@ pub fn find_segments(mask: &GrayImage, prob: &GrayImage, scale: [f64; 2], cfg: &
     (segs, kept)
 }
 
+/// The `k` segments with the highest peak probability (ties: larger first), best first: the
+/// per-frame budget of the operating point (ml/seg_export.py's `operating_point.budget`).
+pub fn top_by_peak(mut segs: Vec<Segment>, k: usize) -> Vec<Segment> {
+    segs.sort_by(|a, b| b.max_prob.total_cmp(&a.max_prob).then(b.area_cells.cmp(&a.area_cells)));
+    segs.truncate(k);
+    segs
+}
+
+/// The pixels of `segs` (255) on a `w` x `h` net-resolution mask.
+pub fn segments_mask(segs: &[Segment], w: u32, h: u32) -> GrayImage {
+    let mut out = GrayImage::new(w, h);
+    for s in segs {
+        let sw = (s.cells[2] - s.cells[0]) as usize;
+        for (k, &v) in s.mask.iter().enumerate() {
+            let (x, y) = (s.cells[0] + (k % sw) as u32, s.cells[1] + (k / sw) as u32);
+            if v > 0 && x < w && y < h {
+                out.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    out
+}
+
 /// Smallest gap (frame px) at which [`merge_fragments`] still joins two segments.
 pub const MERGE_MIN_GAP_PX: f32 = 6.0;
 
@@ -319,5 +342,20 @@ mod tests {
         assert_eq!(merged[0].area_cells, 120);
         assert_eq!(merged[0].mask.iter().filter(|v| **v == 255).count(), 120);
         assert_eq!(merged[1].cells, [40, 2, 50, 12]);
+    }
+
+    #[test]
+    fn top_by_peak_keeps_the_strongest_and_paints_their_pixels() {
+        let m = rects(64, 32, &[[2, 2, 6, 6], [20, 2, 24, 6], [40, 2, 44, 6]]);
+        let p = GrayImage::from_fn(64, 32, |x, _| Luma([if x < 10 { 100 } else if x < 30 { 250 } else { 180 }]));
+        let cfg = SegmentConfig { threshold: 0.2, merge_px: 0, min_area_px: 4.0 };
+        let (segs, kept) = find_segments(&m, &p, [1.0, 1.0], &cfg);
+        let top = top_by_peak(segs, 2);
+        assert_eq!(top.iter().map(|s| s.cells[0]).collect::<Vec<_>>(), vec![20, 40]);
+        let mask = segments_mask(&top, 64, 32);
+        assert_eq!(mask.get_pixel(21, 3)[0], 255);
+        assert_eq!(mask.get_pixel(3, 3)[0], 0);
+        assert_eq!(mask.as_raw().iter().filter(|v| **v == 255).count(), 32);
+        assert_eq!(kept.as_raw().iter().filter(|v| **v == 255).count(), 48);
     }
 }
