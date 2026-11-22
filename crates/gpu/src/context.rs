@@ -35,6 +35,11 @@ pub struct GpuContext {
     pub cube_device: RtDevice,
     /// The device's queue, for [`GpuContext::upload_bytes`]'s fast path (wgpu only).
     queue: wgpu::Queue,
+    /// Browser only: the device and the staging texture of [`GpuContext::upload_external`].
+    #[cfg(target_family = "wasm")]
+    device: wgpu::Device,
+    #[cfg(target_family = "wasm")]
+    external: std::sync::Mutex<Option<wgpu::Texture>>,
 }
 
 /// Uploads at least this large take the queue's write path (see [`GpuContext::upload_bytes`]).
@@ -138,9 +143,20 @@ impl GpuContext {
             eprintln!("warning: GPU adapter '{}' is a software rasteriser; expect far-from-real-time speed", info.name);
         }
         let describe = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        #[cfg(target_family = "wasm")]
+        let web_device = device.clone();
         let cube_device = init_device(WgpuSetup { instance, adapter, device, queue: queue.clone(), backend: info.backend }, RuntimeOptions::default());
         let client = Rt::client(&cube_device);
-        Ok(GpuContext { info: describe, client, cube_device, queue })
+        Ok(GpuContext {
+            info: describe,
+            client,
+            cube_device,
+            queue,
+            #[cfg(target_family = "wasm")]
+            device: web_device,
+            #[cfg(target_family = "wasm")]
+            external: std::sync::Mutex::new(None),
+        })
     }
 
     pub fn describe(&self) -> String {
@@ -193,6 +209,71 @@ impl GpuContext {
             self.queue.write_buffer(&r.buffer, r.offset + whole as u64, &tail);
         }
         Ok(h)
+    }
+
+    /// Browser only: copies an image the browser holds (a `<video>`'s current frame, a
+    /// `VideoFrame`, an `ImageBitmap`, a canvas) into a new device buffer as RGBA8 rows of
+    /// `stride` bytes (`4 w` rounded up to 256), without the pixels passing through the CPU
+    /// (WebGPU `copyExternalImageToTexture` into a reused texture, then a texture-to-buffer
+    /// copy). Returns the buffer, (w, h) and the row stride. Same ordering contract as
+    /// [`GpuContext::upload_bytes`]'s queue path.
+    ///
+    /// The source must be readable: a cross-origin (tainted) or not yet decoded source makes
+    /// the browser throw, which aborts the module. Check it before (e.g. `getImageData` once).
+    #[cfg(target_family = "wasm")]
+    pub fn upload_external(&self, source: wgpu::ExternalImageSource) -> Result<(Handle, (u32, u32), u32)> {
+        let (w, h) = (source.width(), source.height());
+        anyhow::ensure!(w > 0 && h > 0, "external image has no pixels ({w}x{h})");
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let mut cached = self.external.lock().map_err(|_| anyhow!("external texture lock poisoned"))?;
+        let texture = match cached.as_ref() {
+            Some(t) if t.width() == w && t.height() == h => t.clone(),
+            _ => {
+                let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("brandmask external image"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    // copyExternalImageToTexture needs RENDER_ATTACHMENT on the destination.
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                *cached = Some(t.clone());
+                t
+            }
+        };
+        drop(cached);
+        let stride = (4 * w).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let handle = self.alloc(stride as u64 * h as u64);
+        // Earlier readers of a recycled allocation must be submitted before our copy.
+        self.client.flush().map_err(|e| anyhow!("flushing the GPU queue: {e:?}"))?;
+        let res = self.client.get_resource::<WgpuServer<AutoCompiler>>(handle.clone()).map_err(|e| anyhow!("GPU buffer resource: {e:?}"))?;
+        let r: &WgpuResource = res.resource();
+        self.queue.copy_external_image_to_texture(
+            &wgpu::CopyExternalImageSourceInfo { source, origin: wgpu::Origin2d::ZERO, flip_y: false },
+            wgpu::CopyExternalImageDestInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+                color_space: wgpu::PredefinedColorSpace::Srgb,
+                premultiplied_alpha: false,
+            },
+            size,
+        );
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("brandmask external image") });
+        enc.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &r.buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: r.offset, bytes_per_row: Some(stride), rows_per_image: Some(h) },
+            },
+            size,
+        );
+        self.queue.submit([enc.finish()]);
+        Ok((handle, (w, h), stride))
     }
 
     /// Kernel argument for `len` elements of `h`. `len` must not exceed the buffer.

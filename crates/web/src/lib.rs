@@ -14,6 +14,7 @@
 //! r.t_upload, r.t_gpu, r.t_post                   // ms: upload+convert, net+read-back, segments
 //! ```
 
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -63,13 +64,15 @@ const MIN_CELLS: f64 = 4.0;
 
 #[wasm_bindgen]
 pub struct Segmenter {
-    seg: brandmask_segment::Segmenter,
+    /// Borrowed only between awaits (never across one), so several frames can be in flight.
+    seg: RefCell<brandmask_segment::Segmenter>,
+    ctx: Arc<GpuContext>,
     ops: GpuFrameOps,
-    budget: usize,
-    min_cells: f64,
+    budget: Cell<usize>,
+    min_cells: Cell<f64>,
     /// Profiling: wait for the GPU queue after the net, before the read-back, so `t_gpu`
     /// splits into `t_net` and `t_read` (costs one extra round trip per frame).
-    split: bool,
+    split: Cell<bool>,
 }
 
 #[wasm_bindgen]
@@ -81,33 +84,40 @@ impl Segmenter {
         let ctx = Arc::new(GpuContext::new_async().await.map_err(js_err)?);
         let cfg = SegmentConfig { threshold: THRESHOLD, merge_px: 0, min_area_px: MIN_CELLS };
         let seg = brandmask_segment::Segmenter::new(ctx.clone(), cfg).map_err(js_err)?;
-        Ok(Segmenter { seg, ops: GpuFrameOps::new(ctx), budget: BUDGET, min_cells: MIN_CELLS, split: false })
+        Ok(Segmenter {
+            seg: RefCell::new(seg),
+            ops: GpuFrameOps::new(ctx.clone()),
+            ctx,
+            budget: Cell::new(BUDGET),
+            min_cells: Cell::new(MIN_CELLS),
+            split: Cell::new(false),
+        })
     }
 
     /// Adapter name, backend and type.
     pub fn describe(&self) -> String {
-        self.seg.ctx().describe()
+        self.ctx.describe()
     }
 
     /// Changes the operating point: probability threshold, segments kept per frame, smallest
     /// segment (net pixels).
-    pub fn configure(&mut self, threshold: f32, budget: usize, min_cells: f64) {
-        self.seg.cfg.threshold = threshold;
-        self.budget = budget;
-        self.min_cells = min_cells;
+    pub fn configure(&self, threshold: f32, budget: usize, min_cells: f64) {
+        self.seg.borrow_mut().cfg.threshold = threshold;
+        self.budget.set(budget);
+        self.min_cells.set(min_cells);
     }
 
     /// Profiling switch: split `t_gpu` into `t_net` (net done on the GPU) and `t_read`.
     #[wasm_bindgen(js_name = setSplit)]
-    pub fn set_split(&mut self, on: bool) {
-        self.split = on;
+    pub fn set_split(&self, on: bool) {
+        self.split.set(on);
     }
 
     /// Correctness check (test/bench.html): the net's output on the exporter's hash input
     /// (crates/segment/tests/segmenter.rs `hash_input`), to compare with model/reference.json.
     #[wasm_bindgen(js_name = netOnHashInput)]
     pub async fn net_on_hash_input(&self) -> Result<Vec<f32>, JsError> {
-        let ctx = self.seg.ctx();
+        let ctx = &self.ctx;
         let net = brandmask_segment::BurnSegNet::new(ctx).map_err(js_err)?;
         let (w, h) = net.size();
         let n = (w * h) as usize;
@@ -118,33 +128,100 @@ impl Segmenter {
         ctx.read_async(&out.handle, n).await.map_err(js_err)
     }
 
-    /// One frame: RGBA bytes of a `w` x `h` frame (row-major, no padding).
-    pub async fn run(&mut self, rgba: Vec<u8>, w: u32, h: u32) -> Result<FrameResult, JsError> {
-        self.run_inner(&rgba, w, h).await.map_err(js_err)
+    /// One frame: RGBA bytes of a `w` x `h` frame (row-major, no padding). The GPU work and
+    /// the read-back are queued before the first await, so a caller may submit the next frame
+    /// before awaiting this one (pipelining: frame N+1's net runs while frame N is read back
+    /// and post-processed).
+    pub async fn run(&self, rgba: Vec<u8>, w: u32, h: u32) -> Result<FrameResult, JsError> {
+        let t0 = perf_now();
+        let frame = FrameRef::packed(w, h, PixelFormat::Rgba8, &rgba).map_err(js_err)?;
+        let rgb = self.ops.upload_frame(&frame).map_err(js_err)?;
+        self.segment(rgb, t0).await.map_err(js_err)
+    }
+
+    /// [`Segmenter::run`] on an image the browser holds, copied on the GPU (no getImageData,
+    /// no CPU copy of the pixels): an `HTMLVideoElement` (its current frame), a `VideoFrame`,
+    /// an `ImageBitmap`, an `HTMLCanvasElement`, an `OffscreenCanvas`, an `HTMLImageElement` or
+    /// `ImageData`, at its own resolution (the GPU area-downscales it to the net, like native).
+    ///
+    /// The caller must make sure the source is readable: a cross-origin (tainted) source, or a
+    /// video without a decoded frame (`readyState < 2`), makes the browser throw inside the
+    /// copy, which aborts the module.
+    #[wasm_bindgen(js_name = runImage)]
+    pub async fn run_image(&self, source: JsValue) -> Result<FrameResult, JsError> {
+        let t0 = perf_now();
+        let rgb = self.upload_image(source)?;
+        self.segment(rgb, t0).await.map_err(js_err)
+    }
+}
+
+/// The JS image object as a WebGPU external image source.
+#[cfg(target_family = "wasm")]
+fn external_source(v: JsValue) -> Result<wgpu::ExternalImageSource, JsError> {
+    use wasm_bindgen::JsCast;
+    use wgpu::ExternalImageSource as S;
+    let v = match v.dyn_into::<web_sys::HtmlVideoElement>() {
+        Ok(x) => return Ok(S::HTMLVideoElement(x)),
+        Err(v) => v,
+    };
+    let v = match v.dyn_into::<web_sys::VideoFrame>() {
+        Ok(x) => return Ok(S::VideoFrame(x)),
+        Err(v) => v,
+    };
+    let v = match v.dyn_into::<web_sys::ImageBitmap>() {
+        Ok(x) => return Ok(S::ImageBitmap(x)),
+        Err(v) => v,
+    };
+    let v = match v.dyn_into::<web_sys::HtmlCanvasElement>() {
+        Ok(x) => return Ok(S::HTMLCanvasElement(x)),
+        Err(v) => v,
+    };
+    let v = match v.dyn_into::<web_sys::OffscreenCanvas>() {
+        Ok(x) => return Ok(S::OffscreenCanvas(x)),
+        Err(v) => v,
+    };
+    let v = match v.dyn_into::<web_sys::HtmlImageElement>() {
+        Ok(x) => return Ok(S::HTMLImageElement(x)),
+        Err(v) => v,
+    };
+    match v.dyn_into::<web_sys::ImageData>() {
+        Ok(x) => Ok(S::ImageData(x)),
+        Err(_) => Err(JsError::new("runImage: not a video, VideoFrame, ImageBitmap, canvas, image or ImageData")),
     }
 }
 
 impl Segmenter {
-    async fn run_inner(&mut self, rgba: &[u8], w: u32, h: u32) -> Result<FrameResult> {
-        let t0 = perf_now();
-        let frame = FrameRef::packed(w, h, PixelFormat::Rgba8, rgba)?;
-        let rgb = self.ops.upload_frame(&frame)?;
+    #[cfg(target_family = "wasm")]
+    fn upload_image(&self, source: JsValue) -> Result<brandmask_gpu::GpuRgb, JsError> {
+        self.ops.upload_external(external_source(source)?).map_err(js_err)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn upload_image(&self, _: JsValue) -> Result<brandmask_gpu::GpuRgb, JsError> {
+        Err(JsError::new("runImage is browser-only"))
+    }
+
+    /// Net, read-back and segments of an uploaded frame (`t0`: when its upload started).
+    async fn segment(&self, rgb: brandmask_gpu::GpuRgb, t0: f64) -> Result<FrameResult> {
+        let (w, h) = (rgb.w, rgb.h);
         let t1 = perf_now();
-        let (buf, (nw, nh), words) = self.seg.infer(&rgb)?;
+        let (buf, (nw, nh), words) = self.seg.borrow().infer(&rgb)?;
+        drop(rgb);
         let t_queue = perf_now() - t1;
         let mut t_net = f64::NAN;
-        if self.split {
-            self.seg.ctx().client.sync().await.map_err(|e| anyhow::anyhow!("GPU sync: {e:?}"))?;
+        if self.split.get() {
+            self.ctx.client.sync().await.map_err(|e| anyhow::anyhow!("GPU sync: {e:?}"))?;
             t_net = perf_now() - t1;
         }
-        let packed: Vec<u32> = self.seg.ctx().read_async(&buf, 2 * words as usize).await?;
+        let packed: Vec<u32> = self.ctx.read_async(&buf, 2 * words as usize).await?;
         let (prob, raw_mask) = brandmask_segment::unpack_maps(&packed, (nw, nh), words);
         let t2 = perf_now();
+        let mut seg = self.seg.borrow_mut();
         // min_area_px is in frame pixels: MIN_CELLS net pixels at this frame's scale.
         let scale = w as f64 / NET_FRAME_W as f64;
-        self.seg.cfg.min_area_px = self.min_cells * scale * scale;
-        let out = self.seg.segments_of(w, h, prob, raw_mask);
-        let top = top_by_peak(out.segments, self.budget);
+        seg.cfg.min_area_px = self.min_cells.get() * scale * scale;
+        let out = seg.segments_of(w, h, prob, raw_mask);
+        let top = top_by_peak(out.segments, self.budget.get());
         let mask = segments_mask(&top, nw, nh).into_raw();
         let boxes = top.iter().flat_map(|s| s.cells).collect();
         let scores = top.iter().map(|s| s.max_prob).collect();
