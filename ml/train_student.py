@@ -28,6 +28,16 @@ Stage-1 segment crops (pack rows with source = 1, from brandmask seg-crops; clos
   * --seg-val-set adds brand top-1 of positive segments and the share of not-branding segments
     taken for branding to the per-epoch validation.
 
+Real-ad crops (--real DIR, ml/real_ads_cls_export.py; hand-masked shapes of real ads, labelled by brand only):
+  * the train split joins training: brand positives with a brand-level loss only (variant and design
+    targets ignored; the brand term carries the full hierarchical weight), "other branding" as unknown
+    branding, random background boxes as not branding; ignore shapes are left out;
+  * --real-weight multiplies their hard-loss weight, --kd-real the distillation terms on them (default 0:
+    the teacher never saw real ads);
+  * the val split is reported every epoch (real_brand@48: brand top-1 on positives, real_unk_ok@48: other
+    branding taken for branding (any brand or unknown), real_foot_ok@48: background taken for not branding).
+--init CKPT starts the student from a student checkpoint (fine-tuning) instead of from scratch.
+
 Checkpoints are compatible with eval_classifier.py (load_checkpoint). Resumable after every epoch.
 
 Usage: python train_student.py --pack P --teacher T.pt --arch s_plain --out C/ckpt/NAME.pt
@@ -76,6 +86,40 @@ def load_packs(paths):
     return list(crops), meta
 
 
+def load_real(d, labels):
+    """Real-ad crop export (ml/real_ads_cls_export.py): crops memmap uint8 [N,128,128,3] and meta, with
+    the brand column re-indexed into labels.brands."""
+    d = Path(d)
+    crops = np.load(d / "crops.npy", mmap_mode="r")
+    z = np.load(d / "meta.npz")
+    meta = {k: z[k] for k in z.files if k != "names"}
+    names = json.loads(str(z["names"]))
+    bi = {b: i for i, b in enumerate(labels.brands)}
+    remap = np.array([bi.get(b, -1) for b in names["brands"]] + [-1])
+    meta["brand"] = remap[np.where(meta["brand"] >= 0, meta["brand"], len(names["brands"]))]
+    meta["kind"] = meta["kind"].astype(np.int64)
+    meta["kind"][(meta["kind"] == KIND_POS) & (meta["brand"] < 0)] = 1  # brand not in this library
+    return crops, meta
+
+
+def real_targets(labels, m, alpha):
+    """(tv, td, tb, w) of real-ad crops: brand positives have only a brand target (variant / design
+    -100 = ignored by cross_entropy; their brand term is doubled to carry the full weight), other branding
+    -> unknown branding, background -> not branding at every level. w: spend ^ alpha over positives
+    (mean 1), 1 otherwise."""
+    kind, brand = m["kind"], m["brand"]
+    pos = kind == KIND_POS
+    rej = np.where(kind == 1, 0, 1)
+    tv = np.where(pos, -100, labels.nv + rej)
+    td = np.where(pos, -100, labels.nd + rej)
+    tb = np.where(pos, brand, labels.nb + rej)
+    w = np.ones(len(kind))
+    if pos.any():
+        ws = labels.spend[brand[pos]] ** alpha
+        w[pos] = 2.0 * ws / ws.mean()
+    return tv, td, tb, w
+
+
 def student_view(x, n_in, g, sizes, probs):
     """x [B,3,S,S] in [0,1] (augmented) -> normalised [B,3,n_in,n_in]: area-downscale to a size
     drawn from `sizes` (with `probs`), blur / JPEG there, bilinear back up to n_in."""
@@ -94,7 +138,7 @@ def student_view(x, n_in, g, sizes, probs):
 
 
 @torch.no_grad()
-def validate(model, hier, val, n_in, sizes=(48, 32, 24), seg_val=None, nb=0):
+def validate(model, hier, val, n_in, sizes=(48, 32, 24), seg_val=None, nb=0, real_val=None):
     model.eval()
     res = {}
     clean = val["jit_t"] == 0
@@ -114,6 +158,14 @@ def validate(model, hier, val, n_in, sizes=(48, 32, 24), seg_val=None, nb=0):
         neg = seg_val["kind_t"] == 2
         res["seg_brand@48"] = (pred[pos] == seg_val["tb"][pos]).float().mean().item()
         res["seg_neg_as_brand@48"] = (pred[neg] < nb).float().mean().item()
+    if real_val is not None:
+        e = embed_all(model, real_val["crops"], 48, n_in)
+        _, _, lb = hier.levels(model.proto_logits(e))
+        pred = lb.argmax(1)
+        k = real_val["kind_t"]
+        res["real_brand@48"] = (pred[k == KIND_POS] == real_val["tb"][k == KIND_POS]).float().mean().item()
+        res["real_unk_ok@48"] = (pred[k == 1] <= nb).float().mean().item()
+        res["real_foot_ok@48"] = (pred[k == 2] == nb + 1).float().mean().item()
     model.train()
     return res
 
@@ -150,6 +202,10 @@ def main():
                     help="drop positive segment crops with less than this fraction of the segment on the logo")
     ap.add_argument("--kd-seg-neg", type=float, default=0.0,
                     help="distillation (KL + embedding) weight on non-positive segment crops")
+    ap.add_argument("--real", default="", help="real-ad crop export dir (ml/real_ads_cls_export.py)")
+    ap.add_argument("--real-weight", type=float, default=1.0, help="hard-loss weight multiplier, real-ad crops")
+    ap.add_argument("--kd-real", type=float, default=0.0, help="distillation weight on real-ad crops")
+    ap.add_argument("--init", default="", help="student checkpoint to start from (fine-tuning)")
     ap.add_argument("--max-steps", type=int, default=0, help="stop after this many steps (smoke tests)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
@@ -179,6 +235,21 @@ def main():
     if a.seg_min_frac > 0:
         keep &= ~(seg_pos & (tr["seg_frac"] < a.seg_min_frac))
     kd_w = np.where(seg_neg, a.kd_seg_neg, 1.0).astype(np.float32)
+    real_val = None
+    if a.real:
+        rc, rm = load_real(a.real, labels)
+        tr_rows = (rm["split"] == 0) & np.isin(rm["kind"], [KIND_POS, 1, 2])
+        rtv, rtd, rtb, rw = real_targets(labels, rm, a.alpha)
+        crops_list.append(np.ascontiguousarray(rc[np.nonzero(tr_rows)[0]]))
+        tv, td, tb = (np.concatenate([x, y[tr_rows]]) for x, y in ((tv, rtv), (td, rtd), (tb, rtb)))
+        w = np.concatenate([w, rw[tr_rows] * a.real_weight])
+        kd_w = np.concatenate([kd_w, np.full(int(tr_rows.sum()), a.kd_real, np.float32)])
+        keep = np.concatenate([keep, np.ones(int(tr_rows.sum()), bool)])
+        vr = (rm["split"] == 1) & np.isin(rm["kind"], [KIND_POS, 1, 2])
+        real_val = {"crops": torch.from_numpy(np.ascontiguousarray(rc[np.nonzero(vr)[0]])).to(dev),
+                    "tb": torch.from_numpy(rtb[vr]).to(dev), "kind_t": torch.from_numpy(rm["kind"][vr]).to(dev)}
+        log(f"real-ad crops {a.real}: train {int(tr_rows.sum())} (kinds {np.bincount(rm['kind'][tr_rows], minlength=3)[:3].tolist()}, "
+            f"weight x{a.real_weight}, distillation x{a.kd_real}), val {int(vr.sum())}")
     train_idx = torch.from_numpy(np.nonzero(keep)[0]).to(dev)
     log(f"segment crops: {int(seg_pos.sum())} positive (weight x{a.seg_weight}), {int(seg_neg.sum())} non-positive "
         f"(weight x{neg_w}, distillation x{a.kd_seg_neg}); dropped {n_amb} ambiguous not-branding segments "
@@ -187,7 +258,7 @@ def main():
     pos = tr["kind"] == KIND_POS
     seen_v = np.unique(tr["variant"][(tr["src"] == 0) & pos])
     n_extra = int((tr["src"] == 1).sum())
-    log(f"pack {a.pack}: {n} crops (pos {counts[0]}, unknown {counts[1]}, footage {counts[2]}, look-alike {counts[3]}; "
+    log(f"pack {a.pack}: {len(tr['kind'])} crops (pos {counts[0]}, unknown {counts[1]}, footage {counts[2]}, look-alike {counts[3]}; "
         f"{n_extra} rendered views); variants seen in synth clips {len(seen_v)}/{labels.nv}")
     t0 = time.time()
     store = build_store(crops_list, a.store, dev)
@@ -225,6 +296,12 @@ def main():
     if a.init_protos == "teacher":
         with torch.no_grad():
             model.protos.copy_(teacher.protos)
+    if a.init:
+        init, ick = load_checkpoint(a.init, dev)
+        assert ick["arch"] == a.arch, f"--init is a {ick['arch']} student, not {a.arch}"
+        model.load_state_dict(init.state_dict())
+        del init
+        log(f"student initialised from {a.init}")
     if not (a.kd > 0 or a.emb > 0):
         teacher = None  # only the prototypes were taken from it
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
@@ -300,7 +377,7 @@ def main():
         torch.cuda.synchronize()
         util, ns = gpu.take()
         el = time.time() - t0
-        v = validate(model, hier, val, n_in, seg_val=seg_val, nb=labels.nb)
+        v = validate(model, hier, val, n_in, seg_val=seg_val, nb=labels.nb, real_val=real_val)
         gpu.take()  # drop validation samples
         L = (sums / cnt).tolist()
         hist.append({"epoch": ep + 1, "loss": L[0], "hard": L[1], "kd": L[2], "emb": L[3], "gpu_util": util,

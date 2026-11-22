@@ -22,12 +22,15 @@ Usage: python -I ml/real_ads_cls_export.py [--root data/real_ads] [--out DIR] [-
 """
 import argparse
 import json
+import os
 import zlib
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
+
+from npy_writer import NpyWriter
 
 OUT = 128
 KIND_POS, KIND_UNK, KIND_FOOT, KIND_IGN = 0, 1, 2, 4
@@ -115,21 +118,16 @@ def main():
     videos, slugs = [], []
     sidx = {}
     rows = {k: [] for k in ["kind", "brand", "split", "video", "frame", "side", "shape_px", "slug"]}
-    n_est = 0
     anns = sorted((root / "ann").glob("*.json"))
-    for f in anns:
-        n_est += sum(len(fr.get("brand", [])) + len(fr.get("ignore", [])) + a.foot_per_frame
-                     for fr in json.load(open(f)).values())
-    crops = np.lib.format.open_memmap(out / "crops.tmp.npy", mode="w+", dtype=np.uint8, shape=(n_est, OUT, OUT, 3))
-    n = 0
+    # Crops are collected in memory and written once, sequentially (ml/npy_writer.py): flushing a
+    # multi-GB writable memory map has crashed Windows.
+    crops = []
     skipped = Counter()
 
     def add(crop, **kw):
-        nonlocal n
-        crops[n] = crop
+        crops.append(np.asarray(crop, np.uint8))
         for k, v in kw.items():
             rows[k].append(v)
-        n += 1
 
     for f in anns:
         video = f.stem
@@ -180,16 +178,12 @@ def main():
                             frame=fi, side=side, shape_px=0.0, slug=-1)
                         break
 
-    crops.flush()
+    n = len(crops)
+    with NpyWriter(out / "crops.npy.tmp", (n, OUT, OUT, 3), np.uint8) as w:
+        for i in range(0, n, 4096):
+            w.write(np.stack(crops[i:i + 4096]))
+    os.replace(out / "crops.npy.tmp", out / "crops.npy")
     del crops
-    tmp = np.load(out / "crops.tmp.npy", mmap_mode="r")
-    final = np.lib.format.open_memmap(out / "crops.npy", mode="w+", dtype=np.uint8, shape=(n, OUT, OUT, 3))
-    for i in range(0, n, 4096):
-        j = min(i + 4096, n)
-        final[i:j] = tmp[i:j]
-    final.flush()
-    del final, tmp
-    (out / "crops.tmp.npy").unlink()
 
     dt = {"kind": np.int8, "brand": np.int16, "split": np.int8, "video": np.int16, "frame": np.int16,
           "side": np.float32, "shape_px": np.float32, "slug": np.int16}
