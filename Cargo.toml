@@ -12,6 +12,7 @@ members = [
     "crates/segment",
     "crates/cli",
     "crates/track",
+    "crates/web",
 ]
 
 [workspace.package]
@@ -48,3 +49,10 @@ opt-level = 3
 
 [profile.release]
 debug = 1
+
+# The browser build (scripts/build_web.sh): no debug info, whole-program LTO.
+[profile.wasm-release]
+inherits = "release"
+debug = 0
+lto = true
+codegen-units = 1
