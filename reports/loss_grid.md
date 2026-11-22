@@ -128,3 +128,23 @@ git checkout models-2026-11-22 -- data/real_ads/models/grid_L6_p0.5_s1.pt
 ```
 
 The current segmenter is `data/real_ads/models/seg_l6_aug.pt` (`scripts/final_seg.sh`).
+
+## Final segmenter (`seg_l6_aug.pt`, `scripts/final_seg.sh`)
+
+The configuration:
+- L6 loss
+- copy-paste (adjacent placement), occlusion and perspective, each with probability 0.5
+- **30 epochs × 500 steps** (5× the grid), 1 seed; the best epoch was 28
+
+| | solo@4 | solo@8 | solo@4, logos <80 px | recall @4 | multi-logo segments @4 |
+|---|---|---|---|---|---|
+| L6, no augmentation, 15×200 (2 seeds) | 54.0 % | 63.2 % | 36.4 % | 71.0 % | 2.2 % |
+| L6 + all three augmentations, 15×200 (2 seeds) | 50.9 % | 59.8 % | 37.6 % | 68.5 % | 2.4 % |
+| **final: L6 + all three, 30×500** | **56.8 %** | **66.0 %** | **46.8 %** | 69.8 % | 2.0 % |
+
+- **Longer training reverses the 15-epoch augmentation penalty.** The final model gains +2.8 on solo@4 and
+  solo@8 over the un-augmented baseline, and **+10 points on small logos**.
+- **The comparison is confounded.** The baseline was trained for only 15×200 steps. Separating "longer
+  training" from "augmentation" would take a long run of the un-augmented L6, not done.
+- **Operating point:** at K = 4 the best threshold is 0.2, with 3.8 segments/frame and 2,847 px mean
+  segment area.
