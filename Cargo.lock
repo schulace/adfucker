@@ -766,6 +766,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "brandmask-track"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "brandmask-core",
+ "brandmask-gpu",
+ "criterion",
+ "image",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "buildid"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
