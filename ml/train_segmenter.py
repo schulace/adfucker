@@ -7,7 +7,8 @@ random batches and copies them to the GPU, where all augmentation runs:
   - colour: brightness / contrast / per-channel gain / saturation / gamma, some grayscale;
   - Gaussian blur (random sigma per batch), Gaussian noise.
 Loss on non-ignored pixels: BCE with pos_weight (--pos-weight) + Tversky (alpha FP 0.3, beta FN
-0.7), both favouring recall. Validation (full 640x384 frames) every epoch: pixel precision /
+0.7), both favouring recall; options (MPS / CPU): size weights (--size-weight-*), focal BCE
+(--focal-gamma), per-logo focal Tversky (--tversky instance), separation weights (--sep-w0); see loss_fn. Validation (full 640x384 frames) every epoch: pixel precision /
 recall / IoU against coverage >= 50 %, instance recall (>= 50 % / >= 90 % of an instance's 4x4
 blocks at prob >= 0.5) by size; the best epoch by inst recall@90 + IoU is kept.
 
@@ -95,24 +96,80 @@ def load_pack(root, name, inst=False):
     return x, y, i, meta
 
 
-def size_weights(y, inst, ref, wmax):
-    """uint8 per-pixel loss weight x16 (16 = 1.0): branding pixels of instance k get
-    clip(sqrt(ref / area_k), 1, wmax), so small logos count as much as large ones; others 1."""
-    w = np.full(y.shape, 16, np.uint8)
-    for f in range(len(y)):
-        ids = inst[f].astype(np.int64)
-        area = np.bincount(ids.ravel())
-        fac = np.clip(np.sqrt(ref / np.maximum(area, 1)), 1.0, wmax)
+def prep_frames(y, inst, sep_w0=0.0, sep_sigma=5.0):
+    """Per-frame instance tables for the size-weighted / per-logo / separation losses.
+
+    Returns (cell, area, sep): cell uint8 [N,H,W] = id of the nearest logo for logo pixels and for
+    background within a halo of radius 0.5*sqrt(area)+4 px around it (0 elsewhere): the pixels a
+    per-logo Tversky term counts as that logo's FP; area int32 [N,256] = instance pixel counts;
+    sep = {frame: uint8 x16 weight} for frames with >= 2 logos when sep_w0 > 0: background pixel
+    weight 1 + w0 * exp(-(d1 + d2)^2 / 2 sigma^2) (U-Net separation weight, d1/d2 = distance to the
+    nearest / second-nearest logo). With sep_w0 > 0, ignored gap pixels between two logos that are
+    not right at a logo edge (d1 >= 1.4 and the separation weight >= 2) become background, in y, in place."""
+    from scipy import ndimage
+
+    n = len(inst)
+    cell = np.zeros(inst.shape, np.uint8)
+    area = np.zeros((n, 256), np.int32)
+    sep = {}
+    reach = math.sqrt(2 * sep_sigma**2 * math.log(max(sep_w0, 1.0001) / 0.05)) if sep_w0 > 0 else 0
+    for f in range(n):
+        ids = inst[f]
+        a = np.bincount(ids.ravel(), minlength=256)
+        area[f] = a
+        a[0] = 0
+        if not a.any():
+            continue
+        d1, (iy, ix) = ndimage.distance_transform_edt(ids == 0, return_indices=True)
+        near = ids[iy, ix]
+        r = 0.5 * np.sqrt(a) + 4
+        cell[f] = np.where(d1 <= r[near], near, 0)
+        ks = np.nonzero(a)[0]
+        if sep_w0 <= 0 or len(ks) < 2:
+            continue
+        # second-nearest logo distance, only needed within `reach` of each logo
+        H, W = ids.shape
+        INF = np.float32(1e6)
+        e1 = np.full((H, W), INF, np.float32)
+        e2 = np.full((H, W), INF, np.float32)
+        m = int(math.ceil(reach)) + 1
+        for k in ks:
+            yy, xx = np.nonzero(ids == k)
+            y0, y1, x0, x1 = max(0, yy.min() - m), min(H, yy.max() + m + 1), max(0, xx.min() - m), min(W, xx.max() + m + 1)
+            dk = ndimage.distance_transform_edt(ids[y0:y1, x0:x1] != k).astype(np.float32)
+            a1, a2 = e1[y0:y1, x0:x1], e2[y0:y1, x0:x1]
+            e2[y0:y1, x0:x1] = np.minimum(a2, np.maximum(a1, dk))
+            e1[y0:y1, x0:x1] = np.minimum(a1, dk)
+        w = 1 + sep_w0 * np.exp(-((e1 + e2) ** 2) / (2 * sep_sigma**2))
+        w[ids > 0] = 1
+        y[f][(y[f] == 255) & (ids == 0) & (e1 >= 1.4) & (w >= 2)] = 0
+        sep[f] = np.round(w * 16).clip(16, 255).astype(np.uint8)
+    return cell, area, sep
+
+
+def batch_weights(yb, cb, ab, sb, ref, exp, wmax):
+    """uint8 x16 pixel weights for one batch: logo pixels of instance k get clip((ref / area_k)^exp,
+    1, wmax), background gets its separation weight (or 1)."""
+    w = np.empty(yb.shape, np.uint8)
+    for k in range(len(yb)):
+        if ref > 0 and exp > 0:
+            fac = np.clip((ref / np.maximum(ab[k], 1)) ** exp, 1.0, wmax)
+        else:
+            fac = np.ones(256)
         fac[0] = 1.0
-        w[f] = np.round(fac[ids] * 16).clip(16, 255).astype(np.uint8)
+        lut = np.round(fac * 16).clip(16, 255).astype(np.uint8)
+        bg = sb[k] if sb[k] is not None else 16
+        w[k] = np.where(yb[k] == 250, lut[cb[k]], bg)
     return w
 
 
 class Batches:
-    """Background thread: random batches from host arrays, copied to the GPU."""
+    """Background thread: random batches from host arrays, copied to the GPU. With `extra`
+    (MPS / CPU only) = (cells, areas, seps, ref, exp, wmax) per --train pack, each batch also carries
+    uint8 x16 pixel weights and the cell-id map (see prep_frames)."""
 
-    def __init__(self, xs, ys, batch, device, depth=6, weights=None, ws=None):
-        self.xs, self.ys, self.ws = xs, ys, ws
+    def __init__(self, xs, ys, batch, device, depth=6, weights=None, extra=None):
+        self.xs, self.ys, self.extra = xs, ys, extra
         self.sizes = np.array([len(x) for x in xs])
         self.weights = np.array(weights, dtype=float) if weights else self.sizes.astype(float)
         self.batch, self.device = batch, device
@@ -129,17 +186,25 @@ class Batches:
             sets = np.random.choice(len(self.xs), self.batch, p=p)
             xb = np.empty((self.batch,) + self.xs[0].shape[1:], np.uint8)
             yb = np.empty((self.batch,) + self.ys[0].shape[1:], np.uint8)
-            wb = np.empty((self.batch,) + self.ys[0].shape[1:], np.uint8) if self.ws else None
+            cb = np.empty_like(yb) if self.extra else None
+            ab, sb = [], []
             for k, s in enumerate(sets):
                 j = np.random.randint(self.sizes[s])
                 xb[k] = self.xs[s][j]
                 yb[k] = self.ys[s][j]
-                if self.ws:
-                    wb[k] = self.ws[s][j]
+                if self.extra:
+                    cells, areas, seps = self.extra[0][s], self.extra[1][s], self.extra[2][s]
+                    cb[k] = cells[j]
+                    ab.append(areas[j])
+                    sb.append(seps.get(j))
             if not cuda:  # MPS / CPU: the main thread copies (MPS is not thread-safe)
-                self.q.put((torch.from_numpy(xb), torch.from_numpy(yb), None if wb is None else torch.from_numpy(wb)))
+                ext = None
+                if self.extra:
+                    wb = batch_weights(yb, cb, ab, sb, *self.extra[3:])
+                    ext = (torch.from_numpy(wb), torch.from_numpy(cb))
+                self.q.put((torch.from_numpy(xb), torch.from_numpy(yb), ext))
                 continue
-            assert wb is None, "--size-weight-ref is only wired up for MPS / CPU"
+            assert not self.extra, "size / separation weights and per-logo losses are only wired up for MPS / CPU"
             with torch.cuda.stream(stream):
                 xg = torch.from_numpy(xb).pin_memory().to(self.device, non_blocking=True)
                 yg = torch.from_numpy(yb).pin_memory().to(self.device, non_blocking=True)
@@ -148,9 +213,10 @@ class Batches:
             self.q.put((xg, yg, ev))
 
     def next(self):
+        """-> x, y, (weights, cells) or None."""
         xg, yg, ev = self.q.get()
-        if not isinstance(ev, torch.cuda.Event):  # MPS / CPU: ev is the weight batch (or None)
-            return xg.to(self.device), yg.to(self.device), None if ev is None else ev.to(self.device)
+        if not isinstance(ev, torch.cuda.Event):  # MPS / CPU: ev is the (weights, cells) pair or None
+            return xg.to(self.device), yg.to(self.device), None if ev is None else tuple(t.to(self.device) for t in ev)
         torch.cuda.current_stream().wait_event(ev)
         return xg, yg, None
 
@@ -167,15 +233,17 @@ def gaussian_blur(x, sigma):
     return F.conv2d(F.pad(x, (0, 0, r, r), mode="replicate"), k.view(1, 1, -1, 1).repeat(c, 1, 1, 1), groups=c)
 
 
-def augment(xb, yb, a, wb=None):
-    """uint8 NHWC frames + uint8 labels (+ optional uint8 x16 pixel weights) -> normalised NCHW
-    crops, soft targets, valid mask, pixel weights (None without wb)."""
+def augment(xb, yb, a, ext=None):
+    """uint8 NHWC frames + uint8 labels (+ optional (uint8 x16 pixel weights, uint8 cell ids)) ->
+    normalised NCHW crops, soft targets, valid mask, pixel weights and cell ids (None without ext).
+    Weights and ids are resampled nearest-neighbour."""
     B = xb.shape[0]
     dev = xb.device
     x = xb.permute(0, 3, 1, 2).float() / 255.0
     cover = (yb.float() / 250.0).clamp(max=1.0)[:, None]
     valid = (yb != 255).float()[:, None]
-    wt = None if wb is None else wb.float()[:, None] / 16.0
+    wt = None if ext is None else ext[0].float()[:, None] / 16.0
+    cid = None if ext is None else ext[1].float()[:, None]
     s = math.exp(random.uniform(math.log(a.scale_min), math.log(a.scale_max)))
     if abs(s - 1) > 0.02:
         size = (max(8, round(x.shape[2] * s)), max(8, round(x.shape[3] * s)))
@@ -184,6 +252,7 @@ def augment(xb, yb, a, wb=None):
         valid = (F.interpolate(valid, size=size, mode="bilinear", antialias=s < 1, align_corners=False) > 0.99).float()
         if wt is not None:
             wt = F.interpolate(wt, size=size, mode="nearest")
+            cid = F.interpolate(cid, size=size, mode="nearest")
     H, W = x.shape[2:]
     # pad to at least the crop size: grey input, ignored label
     ph, pw = max(0, CROP_H - H), max(0, CROP_W - W)
@@ -193,8 +262,9 @@ def augment(xb, yb, a, wb=None):
         valid = F.pad(valid, (0, pw, 0, ph), value=0.0)
         if wt is not None:
             wt = F.pad(wt, (0, pw, 0, ph), value=1.0)
+            cid = F.pad(cid, (0, pw, 0, ph), value=0.0)
         H, W = x.shape[2:]
-    xs, cs, vs, ws = [], [], [], []
+    xs, cs, vs, ws, ids = [], [], [], [], []
     for k in range(B):
         oy, ox = random.randint(0, H - CROP_H), random.randint(0, W - CROP_W)
         xs.append(x[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
@@ -202,6 +272,7 @@ def augment(xb, yb, a, wb=None):
         vs.append(valid[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
         if wt is not None:
             ws.append(wt[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
+            ids.append(cid[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
     x, cover, valid = torch.stack(xs), torch.stack(cs), torch.stack(vs)
     flip = torch.rand(B, device=dev) < 0.5
     x = torch.where(flip[:, None, None, None], x.flip(-1), x)
@@ -210,6 +281,8 @@ def augment(xb, yb, a, wb=None):
     if wt is not None:
         wt = torch.stack(ws)
         wt = torch.where(flip[:, None, None, None], wt.flip(-1), wt)
+        cid = torch.stack(ids)
+        cid = torch.where(flip[:, None, None, None], cid.flip(-1), cid)
     # colour
     u = lambda lo, hi, *shape: torch.empty(*shape, device=dev).uniform_(lo, hi)
     gray = x.mean(1, keepdim=True)
@@ -226,23 +299,50 @@ def augment(xb, yb, a, wb=None):
         x = gaussian_blur(x, random.uniform(0.3, 1.5))
     x = x + torch.randn_like(x) * u(0.0, 0.03, B, 1, 1, 1)
     x = x.clamp(0, 1) - 0.5
-    return x, cover, valid, wt
+    return x, cover, valid, wt, cid
 
 
-def loss_fn(logits, cover, valid, pos_weight, alpha=0.3, beta=0.7, tw=1.0, wt=None):
-    """bce + tw * tversky. wt (optional per-pixel weight, 1 on background) scales BCE and the
-    TP / FN mass of each branding pixel; FP stays unweighted."""
+def loss_fn(logits, cover, valid, pos_weight, a, wt=None, cid=None):
+    """bce + W * tversky -> (loss, bce, tversky).
+
+    bce: BCE with pos_weight on non-ignored pixels, times wt (per-pixel weight: size weight on logo
+    pixels, separation weight on background; 1 without), divided by the number of valid pixels.
+    --focal-gamma g > 0 multiplies each pixel's BCE by |target - p|^g (focal loss; pos_weight plays
+    the alpha_t role).
+    --tversky global: 1 - TI over the whole batch, TI = TP / (TP + alpha FP + beta FN), with logo
+    pixels' TP / FN mass scaled by wt (FP unweighted).
+    --tversky instance: mean over logos k in the batch of (1 - TI_k)^gamma, TI_k from logo k's own
+    pixels (TP_k, FN_k, unweighted) and FP_k = predicted mass on the background of k's cell (the
+    halo around k, see prep_frames); every logo counts once, whatever its size.
+    --tversky none or W = 0: BCE only."""
     n = valid.sum().clamp(min=1)
     w = valid if wt is None else valid * wt
-    bce = (F.binary_cross_entropy_with_logits(logits, cover, pos_weight=pos_weight, reduction="none") * w).sum() / n
+    bce_px = F.binary_cross_entropy_with_logits(logits, cover, pos_weight=pos_weight, reduction="none")
+    if a.focal_gamma > 0:
+        bce_px = bce_px * (cover - torch.sigmoid(logits)).abs().pow(a.focal_gamma)
+    bce = (bce_px * w).sum() / n
     p = torch.sigmoid(logits) * valid
     t = cover * valid
-    tw_t = t if wt is None else t * wt
-    tp = (p * tw_t).sum()
-    fp = (p * (1 - t)).sum()
-    fn = ((1 - p) * tw_t).sum()
-    tversky = 1 - (tp + 1) / (tp + alpha * fp + beta * fn + 1)
-    return bce + tw * tversky, bce.detach(), tversky.detach()
+    if a.tversky == "none" or a.tversky_weight == 0:
+        tv = torch.zeros((), device=logits.device)
+    elif a.tversky == "global":
+        tw_t = t if wt is None else t * wt
+        tp = (p * tw_t).sum()
+        fp = (p * (1 - t)).sum()
+        fn = ((1 - p) * tw_t).sum()
+        tv = 1 - (tp + 1) / (tp + a.alpha * fp + a.beta * fn + 1)
+    else:  # per instance
+        B = logits.shape[0]
+        idx = (cid.long() + 256 * torch.arange(B, device=logits.device).view(B, 1, 1, 1)).flatten()
+        inc = (cid > 0).float() * valid
+        z = torch.zeros(B * 256, device=logits.device)
+        tp = z.index_add(0, idx, (p * t).flatten())
+        fn = z.index_add(0, idx, ((1 - p) * t).flatten())
+        fp = z.index_add(0, idx, (p * (1 - t) * inc).flatten())
+        present = (tp + fn) >= 1
+        ti = (tp + 1) / (tp + a.alpha * fp + a.beta * fn + 1)
+        tv = (1 - ti[present]).clamp(min=1e-6).pow(a.inst_gamma).mean() if present.any() else torch.zeros((), device=logits.device)
+    return bce + a.tversky_weight * tv, bce.detach(), tv.detach()
 
 
 def to_input(xb):
@@ -323,8 +423,15 @@ def main():
     ap.add_argument("--alpha", type=float, default=0.3, help="Tversky false-positive weight")
     ap.add_argument("--beta", type=float, default=0.7, help="Tversky false-negative weight")
     ap.add_argument("--size-weight-ref", type=float, default=0.0,
-                    help="> 0: weight branding pixels by clip(sqrt(REF / instance area px), 1, --size-weight-max)")
+                    help="> 0: weight branding pixels by clip((REF / instance area px)^EXP, 1, --size-weight-max)")
+    ap.add_argument("--size-weight-exp", type=float, default=0.5, help="EXP above (0.5 = sqrt; a logo's total weight ~ area^(1-EXP))")
     ap.add_argument("--size-weight-max", type=float, default=8.0)
+    ap.add_argument("--tversky", default="global", choices=["global", "instance", "none"])
+    ap.add_argument("--inst-gamma", type=float, default=0.75, help="--tversky instance: focal exponent on (1 - TI_k)")
+    ap.add_argument("--focal-gamma", type=float, default=0.0, help="> 0: focal BCE, pixel BCE x |target - p|^g")
+    ap.add_argument("--sep-w0", type=float, default=0.0,
+                    help="> 0: U-Net separation weight 1 + w0 exp(-(d1+d2)^2 / 2 sigma^2) on background between logos")
+    ap.add_argument("--sep-sigma", type=float, default=5.0, help="px at 640x360")
     a = ap.parse_args()
     random.seed(a.seed)
     np.random.seed(a.seed)
@@ -333,16 +440,22 @@ def main():
     device = a.device
     cuda = device.startswith("cuda")
     log(f"device {torch.cuda.get_device_name(0) if cuda else device}; args {vars(a)}")
-    xs, ys, wts = [], [], []
+    need_inst = a.size_weight_ref > 0 or a.tversky == "instance" or a.sep_w0 > 0
+    xs, ys, cells, areas, seps = [], [], [], [], []
     for n in a.train:
-        x, y, i, _ = load_pack(a.packs, n, inst=a.size_weight_ref > 0)
+        x, y, i, _ = load_pack(a.packs, n, inst=need_inst)
         xs.append(x)
         ys.append(y)
         if i is not None:
-            wts.append(size_weights(y, i, a.size_weight_ref, a.size_weight_max))
+            t1 = time.time()
+            c, ar, sp = prep_frames(y, i, a.sep_w0, a.sep_sigma)
             del i
-            log(f"{n}: size weights (ref {a.size_weight_ref:.0f} px, max {a.size_weight_max:g}), mean on branding "
-                f"{wts[-1][(ys[-1] > 0) & (ys[-1] != 255)].mean() / 16:.2f}")
+            cells.append(c)
+            areas.append(ar)
+            seps.append(sp)
+            log(f"{n}: cell maps{f', separation weights on {len(sp)} frames' if a.sep_w0 > 0 else ''} in {time.time() - t1:.0f} s; "
+                f"ignored now {(y == 255).mean():.2%}")
+    extra = (cells, areas, seps, a.size_weight_ref, a.size_weight_exp, a.size_weight_max) if need_inst else None
     xv, yv, iv, mv = load_pack(a.packs, a.val, inst=True)
     model = Segmenter(a.arch)
     if a.init:
@@ -356,7 +469,7 @@ def main():
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total, pct_start=0.1)
     scaler = torch.amp.GradScaler(enabled=cuda)
     pos_weight = torch.tensor(a.pos_weight, device=device)
-    batches = Batches(xs, ys, a.batch, device, weights=a.train_weights, ws=wts or None)
+    batches = Batches(xs, ys, a.batch, device, weights=a.train_weights, extra=extra)
     util = GpuUtil()
     util.thread.start()
     best = None
@@ -366,12 +479,12 @@ def main():
         te = time.time()
         sums = np.zeros(3)
         for _ in range(a.steps_per_epoch):
-            xb, yb, wb = batches.next()
-            x, cover, valid, wt = augment(xb, yb, a, wb)
+            xb, yb, ext = batches.next()
+            x, cover, valid, wt, cid = augment(xb, yb, a, ext)
             x = x.contiguous(memory_format=torch.channels_last)
             with torch.autocast(device.split(":")[0], dtype=torch.float16, enabled=cuda):
                 logits = model(x)
-            loss, bce, tv = loss_fn(logits.float(), cover, valid, pos_weight, a.alpha, a.beta, a.tversky_weight, wt)
+            loss, bce, tv = loss_fn(logits.float(), cover, valid, pos_weight, a, wt, cid)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(opt)
