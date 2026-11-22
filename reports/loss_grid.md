@@ -116,3 +116,15 @@ Score: solo@4 / solo@8 = share of val logos alone in one of the top-4 / top-8 se
   paste seams teaching a "pasted edge" cue; resampled shrunk logos not looking like real small logos;
   15 epochs being too short for harder training data.
 - **All three combined** = −3.1, about the copy-paste cost.
+
+## Checkpoints
+
+The ablation, grid and augmentation checkpoints (and the older `s1_real*` data-scaling models) were
+removed from the working tree on 2026-11-22. They are still in git history under the tag
+`models-2026-11-22`. To restore one:
+
+```bash
+git checkout models-2026-11-22 -- data/real_ads/models/grid_L6_p0.5_s1.pt
+```
+
+The current segmenter is `data/real_ads/models/seg_l6_aug.pt` (`scripts/final_seg.sh`).
