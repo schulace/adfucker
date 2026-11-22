@@ -11,6 +11,7 @@ members = [
     "crates/classify",
     "crates/segment",
     "crates/cli",
+    "crates/track",
 ]
 
 [workspace.package]
