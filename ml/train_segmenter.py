@@ -242,6 +242,62 @@ def batch_weights(yb, cb, ab, sb, ref, exp, wmax):
     return w
 
 
+def occlude(x, y, ids, xs, ys, a, rng):
+    """Occlusion on one frame, in place on x / y / ids: 1..--occ-max occluders, each over a random
+    logo, sized 0.3-1x the logo's box and offset so it covers part of it (an arm, a person, a
+    product in front of a sign). Occluder: a random ellipse or convex polygon filled with a
+    logo-free patch of a random training frame (70 %) or a flat colour (30 %). Covered logo pixels
+    become background (annotators mask only the visible part) and a 2 px ignore ring is added
+    where the occluder cuts a logo, as the packs do at logo edges. Returns ids."""
+    from PIL import Image, ImageDraw
+    from scipy import ndimage
+
+    H, W = y.shape
+    have = np.unique(ids[ids > 0])
+    if not len(have):
+        return ids
+    cut = np.zeros((H, W), bool)
+    for _ in range(rng.integers(1, a.occ_max + 1)):
+        ty, tx = np.nonzero(ids == rng.choice(have))
+        if not len(ty):
+            continue
+        bh, bw = ty.max() + 1 - ty.min(), tx.max() + 1 - tx.min()
+        h, w = max(3, round(bh * rng.uniform(0.3, 1.0))), max(3, round(bw * rng.uniform(0.3, 1.0)))
+        cy = rng.uniform(ty.min(), ty.max() + 1) + rng.uniform(-0.5, 0.5) * h
+        cx = rng.uniform(tx.min(), tx.max() + 1) + rng.uniform(-0.5, 0.5) * w
+        py, px = int(min(max(cy - h / 2, 0), H - h)), int(min(max(cx - w / 2, 0), W - w))
+        img = Image.new("L", (w, h), 0)
+        d = ImageDraw.Draw(img)
+        if rng.random() < 0.5:
+            d.ellipse([0, 0, w - 1, h - 1], fill=255)
+        else:
+            pts = rng.uniform(0, 1, (7, 2)) * [w - 1, h - 1]
+            c = pts.mean(0)
+            pts = pts[np.argsort(np.arctan2(pts[:, 1] - c[1], pts[:, 0] - c[0]))]
+            d.polygon([tuple(q) for q in pts], fill=255)
+        mk = np.asarray(img) > 127
+        reg = (slice(py, py + h), slice(px, px + w))
+        if rng.random() < 0.7:
+            for _try in range(5):
+                s = rng.integers(len(xs))
+                f = rng.integers(len(xs[s]))
+                sy, sx = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+                if not (ys[s][f][sy : sy + h, sx : sx + w][mk] != 0).any():
+                    x[reg][mk] = xs[s][f][sy : sy + h, sx : sx + w][mk]
+                    break
+            else:
+                x[reg][mk] = rng.integers(0, 256, 3, dtype=np.uint8)
+        else:
+            x[reg][mk] = rng.integers(0, 256, 3, dtype=np.uint8)
+        y[reg][mk] = 0
+        ids[reg][mk] = 0
+        cut[reg] |= mk
+    if cut.any():
+        ring = ndimage.binary_dilation(ids > 0, iterations=2) & cut
+        y[ring] = 255
+    return ids
+
+
 class Batches:
     """Background thread: random batches from host arrays, copied to the GPU. With `extra`
     (MPS / CPU only) = (cells, areas, seps, ref, exp, wmax) per --train pack, each batch also carries
@@ -277,11 +333,18 @@ class Batches:
                     cb[k] = cells[j]
                     ab.append(areas[j])
                     sb.append(seps.get(j))
-                    if self.cp and rng.random() < self.cp[0].copy_paste:
+                    if self.cp:
                         a_, donors = self.cp
-                        ids = copy_paste(xb[k], yb[k], cb[k], self.xs, self.ys, self.extra[0], donors, a_, rng)
-                        c, ab[k], sb[k] = prep_one(yb[k], ids, a_.sep_w0, a_.sep_sigma)
-                        cb[k] = 0 if c is None else c
+                        do_cp = a_.copy_paste > 0 and rng.random() < a_.copy_paste
+                        do_occ = a_.occlude > 0 and rng.random() < a_.occlude
+                        if do_cp or do_occ:
+                            ids = np.where(yb[k] == 250, cb[k], 0).astype(np.uint8)
+                            if do_cp:
+                                ids = copy_paste(xb[k], yb[k], cb[k], self.xs, self.ys, self.extra[0], donors, a_, rng)
+                            if do_occ:
+                                ids = occlude(xb[k], yb[k], ids, self.xs, self.ys, a_, rng)
+                            c, ab[k], sb[k] = prep_one(yb[k], ids, a_.sep_w0, a_.sep_sigma)
+                            cb[k] = 0 if c is None else c
             if not cuda:  # MPS / CPU: the main thread copies (MPS is not thread-safe)
                 ext = None
                 if self.extra:
@@ -318,6 +381,42 @@ def gaussian_blur(x, sigma):
     return F.conv2d(F.pad(x, (0, 0, r, r), mode="replicate"), k.view(1, 1, -1, 1).repeat(c, 1, 1, 1), groups=c)
 
 
+def perspective(x, cover, valid, wt, cid, prob, mag):
+    """Random perspective warp per frame (probability prob): each corner moves independently by up
+    to mag x the frame side, i.e. a camera looking at the scene from a different angle; includes
+    small rotations and shears. Image and soft target bilinear; weights and logo ids nearest; pixels
+    from outside the frame are grey and ignored."""
+    B, _, H, W = x.shape
+    dev = x.device
+    src = torch.tensor([[0, 0], [W, 0], [W, H], [0, H]], dtype=torch.float64)
+    on = torch.rand(B) < prob
+    jit = (torch.rand(B, 4, 2, dtype=torch.float64) * 2 - 1) * mag * torch.tensor([W, H], dtype=torch.float64)
+    dst = src + jit * on[:, None, None]
+    # homography mapping output (dst) pixels to input (src) pixels, solved on the CPU (8x8 per frame)
+    A = torch.zeros(B, 8, 8, dtype=torch.float64)
+    bvec = torch.zeros(B, 8, dtype=torch.float64)
+    for i in range(4):
+        u, v = dst[:, i, 0], dst[:, i, 1]
+        X, Y = src[i, 0].expand(B), src[i, 1].expand(B)
+        A[:, 2 * i] = torch.stack([u, v, torch.ones(B), torch.zeros(B), torch.zeros(B), torch.zeros(B), -u * X, -v * X], 1)
+        A[:, 2 * i + 1] = torch.stack([torch.zeros(B), torch.zeros(B), torch.zeros(B), u, v, torch.ones(B), -u * Y, -v * Y], 1)
+        bvec[:, 2 * i], bvec[:, 2 * i + 1] = X, Y
+    Hm = torch.cat([torch.linalg.solve(A, bvec), torch.ones(B, 1, dtype=torch.float64)], 1).view(B, 3, 3).float().to(dev)
+    gy, gx = torch.meshgrid(torch.arange(H, device=dev, dtype=torch.float32) + 0.5, torch.arange(W, device=dev, dtype=torch.float32) + 0.5, indexing="ij")
+    pts = torch.stack([gx, gy, torch.ones_like(gx)], -1).view(1, -1, 3) @ Hm.transpose(1, 2)  # B, HW, 3
+    sx, sy = pts[..., 0] / pts[..., 2], pts[..., 1] / pts[..., 2]
+    grid = torch.stack([sx / W * 2 - 1, sy / H * 2 - 1], -1).view(B, H, W, 2)
+    inb = ((grid.abs() <= 1).all(-1)).float()[:, None]
+    warp = lambda t, mode: F.grid_sample(t, grid, mode=mode, padding_mode="zeros", align_corners=False)
+    x = warp(x, "bilinear") * inb + 0.5 * (1 - inb)
+    cover = warp(cover, "bilinear")
+    valid = (warp(valid, "bilinear") > 0.99).float() * inb
+    if wt is not None:
+        wt = warp(wt, "nearest") * inb + (1 - inb)
+        cid = warp(cid, "nearest")
+    return x, cover, valid, wt, cid
+
+
 def augment(xb, yb, a, ext=None):
     """uint8 NHWC frames + uint8 labels (+ optional (uint8 x16 pixel weights, uint8 cell ids)) ->
     normalised NCHW crops, soft targets, valid mask, pixel weights and cell ids (None without ext).
@@ -329,6 +428,8 @@ def augment(xb, yb, a, ext=None):
     valid = (yb != 255).float()[:, None]
     wt = None if ext is None else ext[0].float()[:, None] / 16.0
     cid = None if ext is None else ext[1].float()[:, None]
+    if getattr(a, "persp", 0) > 0:
+        x, cover, valid, wt, cid = perspective(x, cover, valid, wt, cid, a.persp, a.persp_mag)
     s = math.exp(random.uniform(math.log(a.scale_min), math.log(a.scale_max)))
     if abs(s - 1) > 0.02:
         size = (max(8, round(x.shape[2] * s)), max(8, round(x.shape[3] * s)))
@@ -522,6 +623,10 @@ def main():
     ap.add_argument("--cp-max", type=int, default=3, help="max logos pasted per frame")
     ap.add_argument("--cp-adjacent", type=float, default=0.5, help="probability a pasted logo goes 0-8 px beside an existing one")
     ap.add_argument("--cp-scale", type=float, nargs=2, default=[0.5, 1.5], help="log-uniform rescale range of pasted logos")
+    ap.add_argument("--occlude", type=float, default=0.0, help="> 0: probability per training frame of occluding logos (see occlude)")
+    ap.add_argument("--occ-max", type=int, default=2, help="max occluders per frame")
+    ap.add_argument("--persp", type=float, default=0.0, help="> 0: probability per frame of a random perspective warp (see perspective)")
+    ap.add_argument("--persp-mag", type=float, default=0.12, help="max corner shift as a fraction of the frame side")
     a = ap.parse_args()
     random.seed(a.seed)
     np.random.seed(a.seed)
@@ -530,7 +635,7 @@ def main():
     device = a.device
     cuda = device.startswith("cuda")
     log(f"device {torch.cuda.get_device_name(0) if cuda else device}; args {vars(a)}")
-    need_inst = a.size_weight_ref > 0 or a.tversky == "instance" or a.sep_w0 > 0 or a.copy_paste > 0
+    need_inst = a.size_weight_ref > 0 or a.tversky == "instance" or a.sep_w0 > 0 or a.copy_paste > 0 or a.occlude > 0
     xs, ys, cells, areas, seps = [], [], [], [], []
     for n in a.train:
         x, y, i, _ = load_pack(a.packs, n, inst=need_inst)
@@ -560,10 +665,15 @@ def main():
     scaler = torch.amp.GradScaler(enabled=cuda)
     pos_weight = torch.tensor(a.pos_weight, device=device)
     cp = None
-    if a.copy_paste > 0:
-        donors = donor_table(cells, ys, areas)
+    if a.copy_paste > 0 or a.occlude > 0:
+        donors = donor_table(cells, ys, areas) if a.copy_paste > 0 else None
         cp = (a, donors)
-        log(f"copy-paste: p {a.copy_paste}, up to {a.cp_max} logos, adjacent {a.cp_adjacent}, scale {a.cp_scale}; {len(donors)} donor logos")
+        if a.copy_paste > 0:
+            log(f"copy-paste: p {a.copy_paste}, up to {a.cp_max} logos, adjacent {a.cp_adjacent}, scale {a.cp_scale}; {len(donors)} donor logos")
+        if a.occlude > 0:
+            log(f"occlusion: p {a.occlude}, up to {a.occ_max} occluders")
+    if a.persp > 0:
+        log(f"perspective: p {a.persp}, corner shift up to {a.persp_mag:.0%}")
     batches = Batches(xs, ys, a.batch, device, weights=a.train_weights, extra=extra, cp=cp)
     util = GpuUtil()
     util.thread.start()

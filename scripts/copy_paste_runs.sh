@@ -1,10 +1,11 @@
 #!/bin/sh
-# Copy-paste augmentation runs on top of the loss chosen by the loss grid (scripts/loss_grid.sh).
+# Augmentation runs (copy-paste, occlusion, perspective) on top of the loss chosen by the loss grid
+# (scripts/loss_grid.sh). Each variant is a single change against the grid's winning cell.
 # 1. Ranks grid cells by solo@4 (eval_budget: share of logos alone in one of the top-4 segments of
 #    their frame, best threshold), averaged over both seeds -> logs/grid_ranking.tsv; the top cell's
 #    loss flags are read back from its seed-2 checkpoint.
-# 2. Trains that loss + copy-paste (ml/train_segmenter.py copy_paste), 2 seeds per variant; the grid's
-#    own two runs of the winning cell are the no-copy-paste control. Same schedule as the grid.
+# 2. Trains that loss + each augmentation (ml/train_segmenter.py copy_paste / occlude / perspective),
+#    2 seeds per variant; the grid's own two runs of the winning cell are the control. Same schedule.
 cd "$(dirname "$0")/.."
 PY="${PY:-$HOME/brandmask-ml/venv/bin/python}"
 EP=${EP:-15}; ST=${ST:-200}
@@ -55,5 +56,8 @@ for s in 1 2; do
   run cp_rand_s$s  --copy-paste 0.5 --cp-adjacent 0 --seed $s              # Ghiasi-style random placement
   run cp_adj_s$s   --copy-paste 0.5 --cp-adjacent 0.7 --seed $s            # mostly 0-8 px beside a logo
   run cp_small_s$s --copy-paste 0.5 --cp-adjacent 0.7 --cp-scale 0.3 1.0 --seed $s  # + shrunk pastes
+  run occ_s$s       --occlude 0.5 --seed $s                                 # partial occluders over logos
+  run persp_s$s     --persp 0.5 --persp-mag 0.12 --seed $s                  # camera-angle warp
+  run occpersp_s$s  --occlude 0.5 --persp 0.5 --persp-mag 0.12 --seed $s
 done
-echo "copy-paste finished $(date)"
+echo "augmentation runs finished $(date)"
