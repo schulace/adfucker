@@ -67,3 +67,45 @@ conv *math* in fp16 and is therefore stricter than storage-only):
 - Probabilities differ by a mean of 3.6e-5 and a max of 0.023.
 - 0.007 % of pixels flip at the 0.05 threshold.
 - solo@4, solo@8 and recall are identical to fp32.
+
+## 3. Where to learn rotation / an "up" vector
+
+**When:** once the full pipeline (segmenter → classifier) can be trained and evaluated end to end, with
+the classifier accessible again.
+
+**Idea:** learn logo orientation somewhere in the pipeline so the classifier doesn't have to be
+rotation-invariant on its own. Where it should live is an open question, to be settled by experiment:
+
+- **(a) Classifier only.** Train it with rotation augmentation (e.g. ±20°). It costs nothing at
+  inference, but the classifier spends capacity on rotation.
+- **(b) Deskew from the mask.** Rotate each crop by its mask's long axis when that angle is small
+  (< ~30°), and never flip. It can't produce an upside-down crop, but the angle is only known modulo
+  180° (or 90° for squarish logos).
+- **(c) Segmenter predicts "up".** Extra output channels per pixel, (cos θ, sin θ), pooled per segment.
+  The crop is rotated so "up" points up before classification. This needs orientation labels, which the
+  current masks don't have. Risk: a wrong "up" (e.g. off by 180°) hands the classifier a crop it never
+  saw. Mitigations:
+  - fall back to (b) when the predicted angle has low confidence
+  - classify at both θ and θ+180°
+- **(d) Learned alignment between the stages.** A spatial-transformer-style module on the crop, trained
+  end to end against classifier loss. No orientation labels are needed.
+- **(e) Test-time rotation.** Classify low-confidence crops at a few angles and keep the best. This costs
+  extra classifier calls on doubtful segments only.
+
+**Measured so far** (2026-11-22, `real_val_abl`, principal axis of 673 elongated logo masks):
+
+| deviation from level | share of logos |
+|---|---|
+| within 5° | 72% |
+| within 15° | 83% |
+| beyond 15° | ~11% (some of it vertical text) |
+
+Real-world rotation is mostly small, so an experiment should report rotated logos as a separate bucket.
+
+**Experiment:** compare (a), (b), (c) and (d) on end-to-end metrics:
+- solo recall × classifier accuracy per call
+- accuracy bucketed by logo angle
+- cost per frame
+
+Include a synthetic-rotation stress set (val crops rotated 0–180°) so failures in the rare large-angle
+cases are visible.

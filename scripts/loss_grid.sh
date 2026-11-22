@@ -32,16 +32,22 @@ L6="--tversky instance --tversky-weight 1 --inst-gamma 0.75"
 [ -f data/real_ads/models/grid_L4_p0.5_s1.history.json ] || {
   cp data/real_ads/models/abl_size6400.pt data/real_ads/models/grid_L4_p0.5_s1.pt
   cp data/real_ads/models/abl_size6400.history.json data/real_ads/models/grid_L4_p0.5_s1.history.json; }
-for s in 1 2; do
-  run L1_p0.5_s$s     $L1 $SW 0.5 --seed $s
-  run L4_p0.5_s$s     $L4 $SW 0.5 --seed $s
-  run L6_p0.5_s$s     $L6 $SW 0.5 --seed $s
-  run L5_p0.5_s$s     $L5 $SW 0.5 --seed $s
-  run L1_p0.5_sep_s$s $L1 $SW 0.5 $SEP --seed $s
-  run L6_p0.5_sep_s$s $L6 $SW 0.5 $SEP --seed $s
-  run L1_p0.75_s$s    $L1 $SW 0.75 --seed $s
-  run L1_p1_s$s       $L1 $SW 1 --seed $s
-  run L4_p1_s$s       $L4 $SW 1 --seed $s
-  run L6_p0_s$s       $L6 --seed $s
-done
+# seed 1: every cell
+run L1_p0.5_s1     $L1 $SW 0.5 --seed 1
+run L4_p0.5_s1     $L4 $SW 0.5 --seed 1
+run L6_p0.5_s1     $L6 $SW 0.5 --seed 1
+run L5_p0.5_s1     $L5 $SW 0.5 --seed 1
+run L1_p0.5_sep_s1 $L1 $SW 0.5 $SEP --seed 1
+run L6_p0.5_sep_s1 $L6 $SW 0.5 $SEP --seed 1
+run L1_p0.75_s1    $L1 $SW 0.75 --seed 1
+run L1_p1_s1       $L1 $SW 1 --seed 1
+run L4_p1_s1       $L4 $SW 1 --seed 1
+run L6_p0_s1       $L6 --seed 1
+# seed 2: trimmed (2026-11-22) after seed 1 put all three L6 cells 5-10 points of solo recall ahead of
+# the other seven (paired bootstrap over val ads excludes zero). Reseed the L6 cells and the best
+# rival (L4 p=1) only: enough seed pairs to tell whether the gap exceeds seed noise.
+run L6_p0.5_s2     $L6 $SW 0.5 --seed 2
+run L6_p0_s2       $L6 --seed 2
+run L6_p0.5_sep_s2 $L6 $SW 0.5 $SEP --seed 2
+run L4_p1_s2       $L4 $SW 1 --seed 2
 echo "grid finished $(date)"
