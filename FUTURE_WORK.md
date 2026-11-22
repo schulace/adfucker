@@ -81,6 +81,19 @@ rotation-invariant on its own. Where it should live is an open question, to be s
 - **(b) Deskew from the mask.** Rotate each crop by its mask's long axis when that angle is small
   (< ~30°), and never flip. It can't produce an upside-down crop, but the angle is only known modulo
   180° (or 90° for squarish logos).
+- **(b′) Deskew from a gradient-orientation histogram** (SIFT's orientation assignment, applied per
+  segment instead of per keypoint). Take the magnitude-weighted circular mean of $e^{i4\varphi}$ over
+  the segment's image gradients, with a Gaussian centre window. That gives the skew modulo 90°,
+  ignoring polarity, and its peak strength is a confidence score.
+  - **Measured** (2026-11-22, 1,280 val logo crops rotated by a random ±40°):
+    - overall: median error 0.8°, 95 % within 5°
+    - logos under 40 px: 3.1° median, 69 % within 5°
+    - most confident half: 100 % within 5°
+  - **Caveat:** it can't tell 0° from 90° or 180°. Rotate by the residual only (|θ| ≤ 45°), and for
+    ambiguous or low-scoring segments send 2–4 rotated hypotheses to the classifier, the way SIFT keeps
+    extra keypoints for secondary peaks.
+  - **Cost:** essentially free (Sobel filter plus a histogram), and needs no labels. It beats (b), because
+    masks are often boxes while gradients see the logo itself.
 - **(c) Segmenter predicts "up".** Extra output channels per pixel, (cos θ, sin θ), pooled per segment.
   The crop is rotated so "up" points up before classification. This needs orientation labels, which the
   current masks don't have. Risk: a wrong "up" (e.g. off by 180°) hands the classifier a crop it never
