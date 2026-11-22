@@ -106,45 +106,124 @@ def prep_frames(y, inst, sep_w0=0.0, sep_sigma=5.0):
     weight 1 + w0 * exp(-(d1 + d2)^2 / 2 sigma^2) (U-Net separation weight, d1/d2 = distance to the
     nearest / second-nearest logo). With sep_w0 > 0, ignored gap pixels between two logos that are
     not right at a logo edge (d1 >= 1.4 and the separation weight >= 2) become background, in y, in place."""
-    from scipy import ndimage
-
     n = len(inst)
     cell = np.zeros(inst.shape, np.uint8)
     area = np.zeros((n, 256), np.int32)
     sep = {}
-    reach = math.sqrt(2 * sep_sigma**2 * math.log(max(sep_w0, 1.0001) / 0.05)) if sep_w0 > 0 else 0
     for f in range(n):
-        ids = inst[f]
-        a = np.bincount(ids.ravel(), minlength=256)
-        area[f] = a
-        a[0] = 0
-        if not a.any():
-            continue
-        d1, (iy, ix) = ndimage.distance_transform_edt(ids == 0, return_indices=True)
-        near = ids[iy, ix]
-        r = 0.5 * np.sqrt(a) + 4
-        cell[f] = np.where(d1 <= r[near], near, 0)
-        ks = np.nonzero(a)[0]
-        if sep_w0 <= 0 or len(ks) < 2:
-            continue
-        # second-nearest logo distance, only needed within `reach` of each logo
-        H, W = ids.shape
-        INF = np.float32(1e6)
-        e1 = np.full((H, W), INF, np.float32)
-        e2 = np.full((H, W), INF, np.float32)
-        m = int(math.ceil(reach)) + 1
-        for k in ks:
-            yy, xx = np.nonzero(ids == k)
-            y0, y1, x0, x1 = max(0, yy.min() - m), min(H, yy.max() + m + 1), max(0, xx.min() - m), min(W, xx.max() + m + 1)
-            dk = ndimage.distance_transform_edt(ids[y0:y1, x0:x1] != k).astype(np.float32)
-            a1, a2 = e1[y0:y1, x0:x1], e2[y0:y1, x0:x1]
-            e2[y0:y1, x0:x1] = np.minimum(a2, np.maximum(a1, dk))
-            e1[y0:y1, x0:x1] = np.minimum(a1, dk)
-        w = 1 + sep_w0 * np.exp(-((e1 + e2) ** 2) / (2 * sep_sigma**2))
-        w[ids > 0] = 1
-        y[f][(y[f] == 255) & (ids == 0) & (e1 >= 1.4) & (w >= 2)] = 0
-        sep[f] = np.round(w * 16).clip(16, 255).astype(np.uint8)
+        c, area[f], w = prep_one(y[f], inst[f], sep_w0, sep_sigma)
+        if c is not None:
+            cell[f] = c
+        if w is not None:
+            sep[f] = w
     return cell, area, sep
+
+
+def prep_one(yf, ids, sep_w0=0.0, sep_sigma=5.0):
+    """prep_frames for one frame: -> (cell or None if no logos, area [256], sep weight or None).
+    Converts separated ignore-gap pixels of yf to background in place (sep_w0 > 0)."""
+    from scipy import ndimage
+
+    a = np.bincount(ids.ravel(), minlength=256)
+    area = a.astype(np.int32)
+    a[0] = 0
+    if not a.any():
+        return None, area, None
+    d1, (iy, ix) = ndimage.distance_transform_edt(ids == 0, return_indices=True)
+    near = ids[iy, ix]
+    r = 0.5 * np.sqrt(a) + 4
+    cell = np.where(d1 <= r[near], near, 0).astype(np.uint8)
+    ks = np.nonzero(a)[0]
+    if sep_w0 <= 0 or len(ks) < 2:
+        return cell, area, None
+    reach = math.sqrt(2 * sep_sigma**2 * math.log(max(sep_w0, 1.0001) / 0.05))
+    # second-nearest logo distance, only needed within `reach` of each logo
+    H, W = ids.shape
+    INF = np.float32(1e6)
+    e1 = np.full((H, W), INF, np.float32)
+    e2 = np.full((H, W), INF, np.float32)
+    m = int(math.ceil(reach)) + 1
+    for k in ks:
+        yy, xx = np.nonzero(ids == k)
+        y0, y1, x0, x1 = max(0, yy.min() - m), min(H, yy.max() + m + 1), max(0, xx.min() - m), min(W, xx.max() + m + 1)
+        dk = ndimage.distance_transform_edt(ids[y0:y1, x0:x1] != k).astype(np.float32)
+        a1, a2 = e1[y0:y1, x0:x1], e2[y0:y1, x0:x1]
+        e2[y0:y1, x0:x1] = np.minimum(a2, np.maximum(a1, dk))
+        e1[y0:y1, x0:x1] = np.minimum(a1, dk)
+    w = 1 + sep_w0 * np.exp(-((e1 + e2) ** 2) / (2 * sep_sigma**2))
+    w[ids > 0] = 1
+    yf[(yf == 255) & (ids == 0) & (e1 >= 1.4) & (w >= 2)] = 0
+    return cell, area, np.round(w * 16).clip(16, 255).astype(np.uint8)
+
+
+def donor_table(cells, ys, areas, min_area=16):
+    """All (pack, frame, id) logos usable as copy-paste donors (>= min_area labelled px)."""
+    out = []
+    for s, (c, y, ar) in enumerate(zip(cells, ys, areas)):
+        for f in range(len(c)):
+            for j in np.nonzero(ar[f][1:] >= min_area)[0] + 1:
+                out.append((s, f, int(j)))
+    return np.array(out, np.int32)
+
+
+def copy_paste(x, y, cell, xs, ys, cells, donors, a, rng):
+    """Simple copy-paste (Ghiasi et al. 2021) on one frame, in place on x / y: pastes 1..--cp-max
+    labelled logos cut from random training frames, rescaled log-uniformly in --cp-scale, at a
+    random spot or (with prob --cp-adjacent) 0-8 px beside an existing logo, so the model sees
+    touching logos with exact instance boundaries. Adds the pack's 2 px ignore ring around pasted
+    logos. Returns the new instance-id map (logo pixels only)."""
+    from PIL import Image
+    from scipy import ndimage
+
+    H, W = y.shape
+    ids = np.where(y == 250, cell, 0).astype(np.uint8)
+    pasted = np.zeros((H, W), bool)
+    for _ in range(rng.integers(1, a.cp_max + 1)):
+        s, f, j = donors[rng.integers(len(donors))]
+        m = (cells[s][f] == j) & (ys[s][f] == 250)
+        yy, xx = np.nonzero(m)
+        if len(yy) < 8:
+            continue
+        y0, y1, x0, x1 = yy.min(), yy.max() + 1, xx.min(), xx.max() + 1
+        rgb, mk = xs[s][f][y0:y1, x0:x1], m[y0:y1, x0:x1]
+        sc = math.exp(rng.uniform(math.log(a.cp_scale[0]), math.log(a.cp_scale[1])))
+        h, w = max(1, round((y1 - y0) * sc)), max(1, round((x1 - x0) * sc))
+        if h >= H - 4 or w >= W - 4:
+            continue
+        if (h, w) != rgb.shape[:2]:
+            rgb = np.asarray(Image.fromarray(rgb).resize((w, h), Image.BILINEAR))
+            mk = np.asarray(Image.fromarray(mk.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 127
+        if mk.sum() < 8:
+            continue
+        have = np.unique(ids[ids > 0])
+        if len(have) and rng.random() < a.cp_adjacent:
+            ty, tx = np.nonzero(ids == rng.choice(have))
+            ty0, ty1, tx0, tx1 = ty.min(), ty.max() + 1, tx.min(), tx.max() + 1
+            g = int(rng.integers(0, 9))
+            side = rng.integers(4)
+            if side == 0:
+                py, px = ty0 - g - h, int(rng.integers(tx0 - w + 1, tx1))
+            elif side == 1:
+                py, px = ty1 + g, int(rng.integers(tx0 - w + 1, tx1))
+            elif side == 2:
+                py, px = int(rng.integers(ty0 - h + 1, ty1)), tx0 - g - w
+            else:
+                py, px = int(rng.integers(ty0 - h + 1, ty1)), tx1 + g
+            py, px = min(max(py, 0), H - h), min(max(px, 0), W - w)
+        else:
+            py, px = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+        nid = int(ids.max()) + 1
+        if nid > 255:
+            break
+        reg = (slice(py, py + h), slice(px, px + w))
+        x[reg][mk] = rgb[mk]
+        y[reg][mk] = 250
+        ids[reg][mk] = nid
+        pasted[reg] |= mk
+    if pasted.any():
+        ring = ndimage.binary_dilation(pasted, iterations=2) & ~pasted & (y == 0)
+        y[ring] = 255
+    return ids
 
 
 def batch_weights(yb, cb, ab, sb, ref, exp, wmax):
@@ -168,8 +247,8 @@ class Batches:
     (MPS / CPU only) = (cells, areas, seps, ref, exp, wmax) per --train pack, each batch also carries
     uint8 x16 pixel weights and the cell-id map (see prep_frames)."""
 
-    def __init__(self, xs, ys, batch, device, depth=6, weights=None, extra=None):
-        self.xs, self.ys, self.extra = xs, ys, extra
+    def __init__(self, xs, ys, batch, device, depth=6, weights=None, extra=None, cp=None):
+        self.xs, self.ys, self.extra, self.cp = xs, ys, extra, cp
         self.sizes = np.array([len(x) for x in xs])
         self.weights = np.array(weights, dtype=float) if weights else self.sizes.astype(float)
         self.batch, self.device = batch, device
@@ -182,6 +261,7 @@ class Batches:
         p = self.weights / self.weights.sum()
         cuda = str(self.device).startswith("cuda")
         stream = torch.cuda.Stream() if cuda else None
+        rng = np.random.default_rng(np.random.randint(2**31)) if self.cp else None  # no global draw unless copy-paste is on
         while not self.stop.is_set():
             sets = np.random.choice(len(self.xs), self.batch, p=p)
             xb = np.empty((self.batch,) + self.xs[0].shape[1:], np.uint8)
@@ -197,6 +277,11 @@ class Batches:
                     cb[k] = cells[j]
                     ab.append(areas[j])
                     sb.append(seps.get(j))
+                    if self.cp and rng.random() < self.cp[0].copy_paste:
+                        a_, donors = self.cp
+                        ids = copy_paste(xb[k], yb[k], cb[k], self.xs, self.ys, self.extra[0], donors, a_, rng)
+                        c, ab[k], sb[k] = prep_one(yb[k], ids, a_.sep_w0, a_.sep_sigma)
+                        cb[k] = 0 if c is None else c
             if not cuda:  # MPS / CPU: the main thread copies (MPS is not thread-safe)
                 ext = None
                 if self.extra:
@@ -433,6 +518,10 @@ def main():
     ap.add_argument("--sep-w0", type=float, default=0.0,
                     help="> 0: U-Net separation weight 1 + w0 exp(-(d1+d2)^2 / 2 sigma^2) on background between logos")
     ap.add_argument("--sep-sigma", type=float, default=5.0, help="px at 640x360")
+    ap.add_argument("--copy-paste", type=float, default=0.0, help="> 0: probability per training frame of copy-paste (see copy_paste)")
+    ap.add_argument("--cp-max", type=int, default=3, help="max logos pasted per frame")
+    ap.add_argument("--cp-adjacent", type=float, default=0.5, help="probability a pasted logo goes 0-8 px beside an existing one")
+    ap.add_argument("--cp-scale", type=float, nargs=2, default=[0.5, 1.5], help="log-uniform rescale range of pasted logos")
     a = ap.parse_args()
     random.seed(a.seed)
     np.random.seed(a.seed)
@@ -441,7 +530,7 @@ def main():
     device = a.device
     cuda = device.startswith("cuda")
     log(f"device {torch.cuda.get_device_name(0) if cuda else device}; args {vars(a)}")
-    need_inst = a.size_weight_ref > 0 or a.tversky == "instance" or a.sep_w0 > 0
+    need_inst = a.size_weight_ref > 0 or a.tversky == "instance" or a.sep_w0 > 0 or a.copy_paste > 0
     xs, ys, cells, areas, seps = [], [], [], [], []
     for n in a.train:
         x, y, i, _ = load_pack(a.packs, n, inst=need_inst)
@@ -470,7 +559,12 @@ def main():
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total, pct_start=0.1)
     scaler = torch.amp.GradScaler(enabled=cuda)
     pos_weight = torch.tensor(a.pos_weight, device=device)
-    batches = Batches(xs, ys, a.batch, device, weights=a.train_weights, extra=extra)
+    cp = None
+    if a.copy_paste > 0:
+        donors = donor_table(cells, ys, areas)
+        cp = (a, donors)
+        log(f"copy-paste: p {a.copy_paste}, up to {a.cp_max} logos, adjacent {a.cp_adjacent}, scale {a.cp_scale}; {len(donors)} donor logos")
+    batches = Batches(xs, ys, a.batch, device, weights=a.train_weights, extra=extra, cp=cp)
     util = GpuUtil()
     util.thread.start()
     best = None
