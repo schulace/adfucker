@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "brandmask (spike)",
+  "version": "0.0.1",
+  "description": "Stage-1 brand segmenter (Burn on WebGPU, wasm) drawn as a mask overlay on <video> elements.",
+  "minimum_chrome_version": "134",
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/*.js", "pkg/*"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}

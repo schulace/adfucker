@@ -1,0 +1,4 @@
+# Build output of scripts/build_web.sh (tens of MB: the wasm embeds the model).
+/pkg/
+# Local test media (make with the ffmpeg command in README.md).
+/test/media/
