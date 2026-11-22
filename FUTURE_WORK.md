@@ -92,7 +92,7 @@ rotation-invariant on its own. Where it should live is an open question, to be s
   - **Caveat:** it can't tell 0° from 90° or 180°. Rotate by the residual only (|θ| ≤ 45°), and for
     ambiguous or low-scoring segments send 2–4 rotated hypotheses to the classifier, the way SIFT keeps
     extra keypoints for secondary peaks.
-  - **Cost:** essentially free (Sobel filter plus a histogram), and needs no labels. It beats (b), because
+  - **Cost:** essentially free: one fused Sobel-and-histogram kernel over segment pixels only (see §3a), and it needs no labels. It beats (b), because
     masks are often boxes while gradients see the logo itself.
 - **(c) Segmenter predicts "up".** Extra output channels per pixel, (cos θ, sin θ), pooled per segment.
   The crop is rotated so "up" points up before classification. This needs orientation labels, which the
@@ -128,9 +128,16 @@ cases are visible.
 **When:** integrating flow tracking (§1) together with the gradient-histogram deskew (option b′).
 
 **Cost of orientation is already bounded.**
-- The Sobel filter runs once per frame.
-- The histograms are a single scatter pass over pixels keyed by connected-component label, so the work is
-  proportional to segment pixels (≤ frame pixels), not to segment count.
+- **One fused kernel, over kept-segment pixels only.** Each thread takes one pixel inside a kept
+  segment's bounding box (plus a 1 px border for the 3×3 window). It reads its neighbourhood, computes the
+  3×3 Sobel $g_x, g_y$, the magnitude and $4\varphi$ in registers, and adds its vote into the segment's
+  bins: a workgroup-local histogram, flushed to global memory with atomics.
+  - No gradient image is ever written. This is the same pattern as the LK kernel's in-window gradients in
+    `crates/gpu/src/flow.rs`.
+  - No full-frame pass and no FFT; direct convolution is far cheaper for a 3×3 kernel.
+  - Work is proportional to kept-segment area (≤ frame pixels, usually much less), not to segment count.
+- Today no Sobel or gradient image exists on the run2 GPU path. `core::raster::sobel` is CPU-only and used
+  by `crates/library`.
 - Rotating a crop folds into the existing crop-and-resize step at no extra cost.
 
 The only cost that grows linearly is classifier calls, which the budget K already caps. The feedback loop
