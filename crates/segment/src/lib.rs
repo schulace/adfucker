@@ -67,7 +67,7 @@ mod kernel {
 }
 
 /// The packed maps of [`Segmenter::infer`] (2 `nw` words) -> probability and mask images.
-fn unpack_maps(words: &[u32], (w, h): (u32, u32), nw: u32) -> (GrayImage, GrayImage) {
+pub fn unpack_maps(words: &[u32], (w, h): (u32, u32), nw: u32) -> (GrayImage, GrayImage) {
     let bytes: &[u8] = bytemuck::cast_slice(words);
     let n = (w * h) as usize;
     let prob = GrayImage::from_raw(w, h, bytes[..n].to_vec()).expect("prob map size");

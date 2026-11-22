@@ -76,19 +76,19 @@ class Stats {
   reset() {
     this.n = 0;
     this.skipped = 0;
-    this.sum = { capture: 0, upload: 0, gpu: 0, post: 0, draw: 0, total: 0 };
+    this.sum = { capture: 0, upload: 0, gpu: 0, net: 0, read: 0, post: 0, draw: 0, total: 0 };
     this.max = { total: 0 };
     this.t0 = now();
   }
   add(t) {
     this.n++;
-    for (const k in this.sum) this.sum[k] += t[k];
+    for (const k in this.sum) if (Number.isFinite(t[k])) this.sum[k] += t[k];
     this.max.total = Math.max(this.max.total, t.total);
   }
   line() {
     const m = (k) => (this.sum[k] / this.n).toFixed(1);
     const fps = (this.n / ((now() - this.t0) / 1000)).toFixed(1);
-    return `${this.n} frames (${this.skipped} skipped, ${fps} fps segmented): mean ms capture ${m('capture')}, upload ${m('upload')}, net+readback ${m('gpu')}, post ${m('post')}, draw ${m('draw')}, total ${m('total')} (max ${this.max.total.toFixed(1)})`;
+    return `${this.n} frames (${this.skipped} skipped, ${fps} fps segmented): mean ms capture ${m('capture')}, upload ${m('upload')}, net+readback ${m('gpu')}${this.sum.net ? ` (net ${m('net')}, readback ${m('read')})` : ''}, post ${m('post')}, draw ${m('draw')}, total ${m('total')} (max ${this.max.total.toFixed(1)})`;
   }
 }
 
@@ -360,7 +360,7 @@ class Engine {
     const r = await this.seg.run(new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength), img.width, img.height);
     const t2 = now();
     // read the wasm-side timings before free(): the getters dereference the freed object
-    const wasmTimes = { upload: r.t_upload, gpu: r.t_gpu, post: r.t_post };
+    const wasmTimes = { upload: r.t_upload, gpu: r.t_gpu, net: r.t_net, read: r.t_gpu - r.t_net, post: r.t_post };
     try {
       if (!t.alive) return;
       t.setResult(r);
