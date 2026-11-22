@@ -3,6 +3,7 @@
 mod bg_ignore;
 mod classify;
 mod compose;
+mod flow_lock;
 mod inputs;
 mod npz;
 mod seg_pack;
@@ -33,6 +34,7 @@ use brandmask_synth::{run_synth, ClipBackground, SynthConfig, SynthTemplate};
 
 use crate::classify::ClassifyOptions;
 use crate::inputs::resolve_inputs;
+use crate::flow_lock::{TrackMode, TrackModel};
 
 #[derive(Parser)]
 #[command(name = "brandmask", version, about = "Detect and mask known brand logos in video (classical CV)")]
@@ -282,9 +284,25 @@ enum Cmd {
         /// Frames a masked track stays masked after its decision flips (0 = off).
         #[arg(long, default_value_t = 2)]
         mask_hold: usize,
-        /// Carry only tracks masked in at least this many consecutive frames.
+        /// Carry only tracks masked in at least this many consecutive frames (flow modes: lock
+        /// them).
         #[arg(long, default_value_t = 3)]
         carry_min_streak: usize,
+        /// How masked logos are followed: region / region-kp (optical flow; locked tracks stay
+        /// masked until they leave the frame), auto (region-kp, region while over
+        /// --frame-budget-ms) or block (block-matched carry for --carry-frames, re-classified).
+        #[arg(long, value_enum, default_value_t = TrackMode::RegionKp)]
+        track: TrackMode,
+        /// Motion model of the flow modes.
+        #[arg(long, value_enum, default_value_t = TrackModel::Homography)]
+        track_model: TrackModel,
+        /// Frame-time budget for --track auto (ms).
+        #[arg(long, default_value_t = 33.3)]
+        frame_budget_ms: f64,
+        /// A locked logo the segmenter misses is dropped after this many frames of untrusted flow
+        /// since the segmenter last saw it.
+        #[arg(long, default_value_t = 5)]
+        track_lost: usize,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -459,6 +477,10 @@ fn main() -> Result<()> {
                 carry_max_mad: 20.0,
                 mask_hold: 0,
                 carry_min_streak: 3,
+                track_mode: TrackMode::Block,
+                track_model: TrackModel::Homography,
+                frame_budget_ms: 33.3,
+                track_lost: 5,
             };
             let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
             bg_ignore::cmd_bg_ignore(&sets, &models, &opts, &mut |m| stamp(m))
@@ -499,7 +521,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -524,6 +546,10 @@ fn main() -> Result<()> {
                 carry_max_mad,
                 mask_hold,
                 carry_min_streak,
+                track_mode: track,
+                track_model,
+                frame_budget_ms,
+                track_lost,
             };
             let inputs = resolve_inputs(&input, &out)?;
             let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();

@@ -20,6 +20,7 @@ brandmask-eval.workspace = true
 brandmask-gpu.workspace = true
 brandmask-classify.workspace = true
 brandmask-segment.workspace = true
+brandmask-track = { path = "../track" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

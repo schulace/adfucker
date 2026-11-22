@@ -647,6 +647,7 @@ dependencies = [
  "brandmask-policy",
  "brandmask-segment",
  "brandmask-synth",
+ "brandmask-track",
  "clap",
  "image",
  "rayon",
