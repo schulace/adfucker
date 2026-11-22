@@ -95,11 +95,24 @@ def load_pack(root, name, inst=False):
     return x, y, i, meta
 
 
+def size_weights(y, inst, ref, wmax):
+    """uint8 per-pixel loss weight x16 (16 = 1.0): branding pixels of instance k get
+    clip(sqrt(ref / area_k), 1, wmax), so small logos count as much as large ones; others 1."""
+    w = np.full(y.shape, 16, np.uint8)
+    for f in range(len(y)):
+        ids = inst[f].astype(np.int64)
+        area = np.bincount(ids.ravel())
+        fac = np.clip(np.sqrt(ref / np.maximum(area, 1)), 1.0, wmax)
+        fac[0] = 1.0
+        w[f] = np.round(fac[ids] * 16).clip(16, 255).astype(np.uint8)
+    return w
+
+
 class Batches:
     """Background thread: random batches from host arrays, copied to the GPU."""
 
-    def __init__(self, xs, ys, batch, device, depth=6, weights=None):
-        self.xs, self.ys = xs, ys
+    def __init__(self, xs, ys, batch, device, depth=6, weights=None, ws=None):
+        self.xs, self.ys, self.ws = xs, ys, ws
         self.sizes = np.array([len(x) for x in xs])
         self.weights = np.array(weights, dtype=float) if weights else self.sizes.astype(float)
         self.batch, self.device = batch, device
@@ -116,13 +129,17 @@ class Batches:
             sets = np.random.choice(len(self.xs), self.batch, p=p)
             xb = np.empty((self.batch,) + self.xs[0].shape[1:], np.uint8)
             yb = np.empty((self.batch,) + self.ys[0].shape[1:], np.uint8)
+            wb = np.empty((self.batch,) + self.ys[0].shape[1:], np.uint8) if self.ws else None
             for k, s in enumerate(sets):
                 j = np.random.randint(self.sizes[s])
                 xb[k] = self.xs[s][j]
                 yb[k] = self.ys[s][j]
+                if self.ws:
+                    wb[k] = self.ws[s][j]
             if not cuda:  # MPS / CPU: the main thread copies (MPS is not thread-safe)
-                self.q.put((torch.from_numpy(xb), torch.from_numpy(yb), None))
+                self.q.put((torch.from_numpy(xb), torch.from_numpy(yb), None if wb is None else torch.from_numpy(wb)))
                 continue
+            assert wb is None, "--size-weight-ref is only wired up for MPS / CPU"
             with torch.cuda.stream(stream):
                 xg = torch.from_numpy(xb).pin_memory().to(self.device, non_blocking=True)
                 yg = torch.from_numpy(yb).pin_memory().to(self.device, non_blocking=True)
@@ -132,10 +149,10 @@ class Batches:
 
     def next(self):
         xg, yg, ev = self.q.get()
-        if ev is None:
-            return xg.to(self.device), yg.to(self.device)
+        if not isinstance(ev, torch.cuda.Event):  # MPS / CPU: ev is the weight batch (or None)
+            return xg.to(self.device), yg.to(self.device), None if ev is None else ev.to(self.device)
         torch.cuda.current_stream().wait_event(ev)
-        return xg, yg
+        return xg, yg, None
 
 
 def gaussian_blur(x, sigma):
@@ -150,19 +167,23 @@ def gaussian_blur(x, sigma):
     return F.conv2d(F.pad(x, (0, 0, r, r), mode="replicate"), k.view(1, 1, -1, 1).repeat(c, 1, 1, 1), groups=c)
 
 
-def augment(xb, yb, a):
-    """uint8 NHWC frames + uint8 labels -> normalised NCHW crops, soft targets, valid mask."""
+def augment(xb, yb, a, wb=None):
+    """uint8 NHWC frames + uint8 labels (+ optional uint8 x16 pixel weights) -> normalised NCHW
+    crops, soft targets, valid mask, pixel weights (None without wb)."""
     B = xb.shape[0]
     dev = xb.device
     x = xb.permute(0, 3, 1, 2).float() / 255.0
     cover = (yb.float() / 250.0).clamp(max=1.0)[:, None]
     valid = (yb != 255).float()[:, None]
+    wt = None if wb is None else wb.float()[:, None] / 16.0
     s = math.exp(random.uniform(math.log(a.scale_min), math.log(a.scale_max)))
     if abs(s - 1) > 0.02:
         size = (max(8, round(x.shape[2] * s)), max(8, round(x.shape[3] * s)))
         x = F.interpolate(x, size=size, mode="bilinear", antialias=s < 1, align_corners=False)
         cover = F.interpolate(cover, size=size, mode="bilinear", antialias=s < 1, align_corners=False)
         valid = (F.interpolate(valid, size=size, mode="bilinear", antialias=s < 1, align_corners=False) > 0.99).float()
+        if wt is not None:
+            wt = F.interpolate(wt, size=size, mode="nearest")
     H, W = x.shape[2:]
     # pad to at least the crop size: grey input, ignored label
     ph, pw = max(0, CROP_H - H), max(0, CROP_W - W)
@@ -170,18 +191,25 @@ def augment(xb, yb, a):
         x = F.pad(x, (0, pw, 0, ph), value=0.5)
         cover = F.pad(cover, (0, pw, 0, ph), value=0.0)
         valid = F.pad(valid, (0, pw, 0, ph), value=0.0)
+        if wt is not None:
+            wt = F.pad(wt, (0, pw, 0, ph), value=1.0)
         H, W = x.shape[2:]
-    xs, cs, vs = [], [], []
+    xs, cs, vs, ws = [], [], [], []
     for k in range(B):
         oy, ox = random.randint(0, H - CROP_H), random.randint(0, W - CROP_W)
         xs.append(x[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
         cs.append(cover[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
         vs.append(valid[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
+        if wt is not None:
+            ws.append(wt[k, :, oy : oy + CROP_H, ox : ox + CROP_W])
     x, cover, valid = torch.stack(xs), torch.stack(cs), torch.stack(vs)
     flip = torch.rand(B, device=dev) < 0.5
     x = torch.where(flip[:, None, None, None], x.flip(-1), x)
     cover = torch.where(flip[:, None, None, None], cover.flip(-1), cover)
     valid = torch.where(flip[:, None, None, None], valid.flip(-1), valid)
+    if wt is not None:
+        wt = torch.stack(ws)
+        wt = torch.where(flip[:, None, None, None], wt.flip(-1), wt)
     # colour
     u = lambda lo, hi, *shape: torch.empty(*shape, device=dev).uniform_(lo, hi)
     gray = x.mean(1, keepdim=True)
@@ -198,19 +226,23 @@ def augment(xb, yb, a):
         x = gaussian_blur(x, random.uniform(0.3, 1.5))
     x = x + torch.randn_like(x) * u(0.0, 0.03, B, 1, 1, 1)
     x = x.clamp(0, 1) - 0.5
-    return x, cover, valid
+    return x, cover, valid, wt
 
 
-def loss_fn(logits, cover, valid, pos_weight, alpha=0.3, beta=0.7):
+def loss_fn(logits, cover, valid, pos_weight, alpha=0.3, beta=0.7, tw=1.0, wt=None):
+    """bce + tw * tversky. wt (optional per-pixel weight, 1 on background) scales BCE and the
+    TP / FN mass of each branding pixel; FP stays unweighted."""
     n = valid.sum().clamp(min=1)
-    bce = (F.binary_cross_entropy_with_logits(logits, cover, pos_weight=pos_weight, reduction="none") * valid).sum() / n
+    w = valid if wt is None else valid * wt
+    bce = (F.binary_cross_entropy_with_logits(logits, cover, pos_weight=pos_weight, reduction="none") * w).sum() / n
     p = torch.sigmoid(logits) * valid
     t = cover * valid
-    tp = (p * t).sum()
+    tw_t = t if wt is None else t * wt
+    tp = (p * tw_t).sum()
     fp = (p * (1 - t)).sum()
-    fn = ((1 - p) * t).sum()
+    fn = ((1 - p) * tw_t).sum()
     tversky = 1 - (tp + 1) / (tp + alpha * fp + beta * fn + 1)
-    return bce + tversky, bce.detach(), tversky.detach()
+    return bce + tw * tversky, bce.detach(), tversky.detach()
 
 
 def to_input(xb):
@@ -287,6 +319,12 @@ def main():
                     help="best-epoch score; iou*inst50 does not reward marking everything (small real-ad val sets)")
     ap.add_argument("--init", help="checkpoint to start from (fine-tuning, e.g. on real-ad packs)")
     ap.add_argument("--train-weights", nargs="+", type=float, help="sampling weight per --train pack (default: by size)")
+    ap.add_argument("--tversky-weight", type=float, default=1.0, help="loss = bce + W * tversky")
+    ap.add_argument("--alpha", type=float, default=0.3, help="Tversky false-positive weight")
+    ap.add_argument("--beta", type=float, default=0.7, help="Tversky false-negative weight")
+    ap.add_argument("--size-weight-ref", type=float, default=0.0,
+                    help="> 0: weight branding pixels by clip(sqrt(REF / instance area px), 1, --size-weight-max)")
+    ap.add_argument("--size-weight-max", type=float, default=8.0)
     a = ap.parse_args()
     random.seed(a.seed)
     np.random.seed(a.seed)
@@ -295,11 +333,16 @@ def main():
     device = a.device
     cuda = device.startswith("cuda")
     log(f"device {torch.cuda.get_device_name(0) if cuda else device}; args {vars(a)}")
-    xs, ys = [], []
+    xs, ys, wts = [], [], []
     for n in a.train:
-        x, y, _, _ = load_pack(a.packs, n)
+        x, y, i, _ = load_pack(a.packs, n, inst=a.size_weight_ref > 0)
         xs.append(x)
         ys.append(y)
+        if i is not None:
+            wts.append(size_weights(y, i, a.size_weight_ref, a.size_weight_max))
+            del i
+            log(f"{n}: size weights (ref {a.size_weight_ref:.0f} px, max {a.size_weight_max:g}), mean on branding "
+                f"{wts[-1][(ys[-1] > 0) & (ys[-1] != 255)].mean() / 16:.2f}")
     xv, yv, iv, mv = load_pack(a.packs, a.val, inst=True)
     model = Segmenter(a.arch)
     if a.init:
@@ -313,7 +356,7 @@ def main():
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total, pct_start=0.1)
     scaler = torch.amp.GradScaler(enabled=cuda)
     pos_weight = torch.tensor(a.pos_weight, device=device)
-    batches = Batches(xs, ys, a.batch, device, weights=a.train_weights)
+    batches = Batches(xs, ys, a.batch, device, weights=a.train_weights, ws=wts or None)
     util = GpuUtil()
     util.thread.start()
     best = None
@@ -323,12 +366,12 @@ def main():
         te = time.time()
         sums = np.zeros(3)
         for _ in range(a.steps_per_epoch):
-            xb, yb = batches.next()
-            x, cover, valid = augment(xb, yb, a)
+            xb, yb, wb = batches.next()
+            x, cover, valid, wt = augment(xb, yb, a, wb)
             x = x.contiguous(memory_format=torch.channels_last)
             with torch.autocast(device.split(":")[0], dtype=torch.float16, enabled=cuda):
                 logits = model(x)
-            loss, bce, tv = loss_fn(logits.float(), cover, valid, pos_weight)
+            loss, bce, tv = loss_fn(logits.float(), cover, valid, pos_weight, a.alpha, a.beta, a.tversky_weight, wt)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(opt)
