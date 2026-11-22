@@ -122,3 +122,42 @@ Real-world rotation is mostly small, so an experiment should report rotated logo
 
 Include a synthetic-rotation stress set (val crops rotated 0–180°) so failures in the rare large-angle
 cases are visible.
+
+### 3a. Flow ↔ orientation feedback (ties §1 and §3 together)
+
+**When:** integrating flow tracking (§1) together with the gradient-histogram deskew (option b′).
+
+**Cost of orientation is already bounded.**
+- The Sobel filter runs once per frame.
+- The histograms are a single scatter pass over pixels keyed by connected-component label, so the work is
+  proportional to segment pixels (≤ frame pixels), not to segment count.
+- Rotating a crop folds into the existing crop-and-resize step at no extra cost.
+
+The only cost that grows linearly is classifier calls, which the budget K already caps. The feedback loop
+below cuts the remaining per-frame work further.
+
+**Flow → orientation (carry the angle).**
+- Estimate a segment's skew θ once, when it is first classified.
+- While it is tracked, update θ from the tracker's motion model: region flow already fits a
+  homography/affine per segment, and its rotation component gives Δθ each frame.
+- No histogram and no re-classification are needed for tracked segments. Steady-state orientation cost
+  falls to zero for everything except newly found segments.
+- The carried angle also settles the 90°/180° ambiguity. Once a logo's up is fixed at classification time
+  (by the classifier's best rotation hypothesis), flow keeps it consistent, including through rotations
+  past 45° that the mod-90° histogram alone would fold back.
+
+**Orientation → flow (correct the drift).**
+- Flow-integrated rotation drifts, and the homography guard in `crates/track` only rejects blow-ups.
+- Occasionally (every N frames, or when the track's flow confidence drops) recompute the histogram skew on
+  the tracked segment.
+  - If it disagrees with the carried θ mod 90° beyond a tolerance, snap the carried angle to the histogram
+    estimate (keeping the carried quadrant).
+  - If the histogram's peak confidence is low (blur, occlusion), trust flow.
+- This is the cheap version of "re-anchor the track". The histogram is an absolute, drift-free
+  measurement of skew, and flow is a smooth relative one, so they correct each other the way a
+  complementary filter fuses gyro and accelerometer.
+
+**Experiment:** on tracked val shots with synthetic rotation:
+- measure angle error over time for flow-only, histogram-only and the fused estimate
+- measure how often the fused estimate keeps the correct quadrant through > 45° rotations
+- cost per frame against the number of tracked segments
