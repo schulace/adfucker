@@ -157,10 +157,10 @@ def region_label(lab, rid, inst, y, brands, area):
     return None
 
 
-def skew(gray, boxes, min_strength):
+def skew(gray, boxes, min_strength, n=64, sigma=0.35):
     """Deskew angle (radians, |theta| <= pi/4) per square box (cx, cy, side) on gray [H,W] (torch, 0..1):
     magnitude-weighted circular mean of exp(i 4 phi) of the Sobel gradients under a Gaussian window
-    (sigma = side / 4), sampled on a 32x32 grid over the box. Angles with a peak strength below
+    (sigma = 0.35 side), sampled on a 64x64 grid over the box. Angles with a peak strength below
     min_strength are 0."""
     if len(boxes) == 0:
         return torch.zeros(0, device=gray.device)
@@ -170,7 +170,6 @@ def skew(gray, boxes, min_strength):
     gy = F.conv2d(g, kx.transpose(2, 3), padding=1)
     gg = torch.cat([gx, gy], 1)
     b = torch.as_tensor(boxes, dtype=torch.float32, device=gray.device)
-    n = 32
     t = (torch.arange(n, device=gray.device) + 0.5) / n - 0.5  # -0.5..0.5
     yy, xx = torch.meshgrid(t, t, indexing="ij")
     px = b[:, 0, None, None] + xx * b[:, 2, None, None]
@@ -179,7 +178,7 @@ def skew(gray, boxes, min_strength):
     s = F.grid_sample(gg.expand(len(b), -1, -1, -1), grid, align_corners=False, padding_mode="zeros")
     mag = torch.sqrt(s[:, 0] ** 2 + s[:, 1] ** 2)
     phi = torch.atan2(s[:, 1], s[:, 0])
-    win = torch.exp(-(xx ** 2 + yy ** 2) / (2 * 0.25 ** 2))[None]
+    win = torch.exp(-(xx ** 2 + yy ** 2) / (2 * sigma ** 2))[None]
     wm = win * mag
     zc = (wm * torch.cos(4 * phi)).sum((1, 2))
     zs = (wm * torch.sin(4 * phi)).sum((1, 2))
