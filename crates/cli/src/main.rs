@@ -360,10 +360,12 @@ struct ClassifierArgs {
     #[arg(long, default_value = DEFAULT_GROUPS_FILE)]
     groups: PathBuf,
     /// Reject threshold on the decided group's probability (default: the head's calibrated one).
+    /// Not used when the head sets not_branding_bias (the biased argmax decides).
     #[arg(long)]
     threshold: Option<f32>,
     /// A crop that is not an accepted group counts as unknown branding (masked by default) when
-    /// 1 - P(not branding) is at least this (default: the head's `branding_mass`; > 1 = off).
+    /// 1 - P(not branding) is at least this (default: the head's `branding_mass`, off when the head
+    /// sets not_branding_bias; > 1 = off).
     #[arg(long)]
     branding_mass: Option<f32>,
 }

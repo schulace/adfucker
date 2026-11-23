@@ -29,6 +29,9 @@ struct HeadFile {
     /// Branding-mass masking threshold (see [`Head::branding_mass`]); absent in older exports.
     #[serde(default)]
     branding_mass: Option<f64>,
+    /// Not-branding logit bias (see [`Head::not_branding_bias`]); absent in older exports.
+    #[serde(default)]
+    not_branding_bias: Option<f64>,
 }
 
 pub struct Head {
@@ -43,6 +46,12 @@ pub struct Head {
     /// branding mass 1 - P(not branding) is at least this (None: off). Fitted with
     /// ml/eval_branding_mass.py on stage-1 segment crops.
     pub branding_mass: Option<f32>,
+    /// The operating point of the closed-loop evaluation (ml/train_joint.py evaluate, --nb-bias):
+    /// when set, the brand-level decision is the argmax of the brand logits with this subtracted
+    /// from the not-branding logit (> 0: mask more readily), and a brand winning it is accepted;
+    /// `reject_threshold` and `branding_mass` are then not used. None (older exports): the
+    /// reject threshold rule.
+    pub not_branding_bias: Option<f32>,
     gpu: BurnGpu,
     /// scale * prototypes^T, [dim, n_protos].
     protos_t: Tensor<2>,
@@ -130,6 +139,16 @@ fn argmax(v: &[f32]) -> usize {
     v.iter().enumerate().fold(0, |best, (i, &x)| if x > v[best] { i } else { best })
 }
 
+/// Argmax of the brand-level probabilities `brow` ([brands, unknown branding, not branding])
+/// after subtracting `bias` from the not-branding logit. The brand-level probabilities are a
+/// softmax of the brand logits, so this is the argmax of the logits with the bias applied
+/// (log p = logit - log Z, Z common to all columns): P(not branding) is scaled by exp(-bias).
+pub fn biased_brand_argmax(brow: &[f32], n_brands: usize, bias: f32) -> usize {
+    let mut v = brow.to_vec();
+    v[n_brands + 1] *= (-bias).exp();
+    argmax(&v)
+}
+
 impl Head {
     /// Loads `head.json` + `head.safetensors` from `dir`.
     pub fn load(gpu: &BurnGpu, dir: &Path) -> Result<Head> {
@@ -156,7 +175,7 @@ impl Head {
         };
         let scale = h.scale as f32;
         let protos_t: Vec<f32> = (0..dim).flat_map(|d| (0..n_protos).map(move |p| (d, p))).map(|(d, p)| scale * protos.data[p * dim + d]).collect();
-        Ok(Head { labels, scale, n_unknown: h.n_unknown, n_not_branding: h.n_not_branding, reject_threshold: h.reject_threshold as f32, branding_mass: h.branding_mass.map(|m| m as f32), gpu: gpu.clone(), protos_t: gpu.tensor(protos_t, [dim, n_protos]) })
+        Ok(Head { labels, scale, n_unknown: h.n_unknown, n_not_branding: h.n_not_branding, reject_threshold: h.reject_threshold as f32, branding_mass: h.branding_mass.map(|m| m as f32), not_branding_bias: h.not_branding_bias.map(|b| b as f32), gpu: gpu.clone(), protos_t: gpu.tensor(protos_t, [dim, n_protos]) })
     }
 
     pub fn n_variants(&self) -> usize {
@@ -229,6 +248,8 @@ impl Head {
     }
 
     /// Decision for crop `i` of `s`, using `threshold` (usually [`Head::reject_threshold`]).
+    /// With [`Head::not_branding_bias`] set, `threshold` is not used: the biased brand-level
+    /// argmax decides (see [`biased_brand_argmax`]).
     pub fn decide(&self, lh: &LevelHead, s: &Scores, i: usize, threshold: f32) -> Decision {
         let g = &lh.grouping;
         let (brow, lrow) = (s.brand_row(i), s.level_row(i));
@@ -237,11 +258,24 @@ impl Head {
         let tb = argmax(brow);
         let p_not_branding = brow.get(nb + 1).copied().unwrap_or(0.0);
         let top_brand = if tb < nb { self.labels.brands[tb].clone() } else { reject_name(tb - nb).to_string() };
-        let k = argmax(lrow);
+        let reject = |k: usize, prob: f32| {
+            let label = if k == 0 { Label::UnknownBranding } else { Label::NotBranding };
+            Decision { level: g.level, label, name: reject_name(k).to_string(), prob, accepted: false, brand: None, variant: None, top_brand: top_brand.clone(), top_brand_prob: brow[tb], p_not_branding }
+        };
+        let k = match self.not_branding_bias {
+            Some(bias) => {
+                // Brand level decides branding or not; a brand winner is labelled at the level.
+                let kb = biased_brand_argmax(brow, nb, bias);
+                if kb >= nb {
+                    return reject(kb - nb, brow[kb]);
+                }
+                argmax(&lrow[..g.len()])
+            }
+            None => argmax(lrow),
+        };
         let prob = lrow[k];
         if k >= g.len() {
-            let label = if k == g.len() { Label::UnknownBranding } else { Label::NotBranding };
-            return Decision { level: g.level, label, name: reject_name(k - g.len()).to_string(), prob, accepted: false, brand: None, variant: None, top_brand, top_brand_prob: brow[tb], p_not_branding };
+            return reject(k - g.len(), prob);
         }
         let brand = (g.group_brands[k].len() == 1).then(|| g.group_brands[k][0]);
         // Fine levels split a brand's probability over its variants / designs: accept on the brand's.
@@ -255,7 +289,7 @@ impl Head {
             label: Label::Group(k),
             name: g.names[k].clone(),
             prob,
-            accepted: p_accept >= threshold,
+            accepted: self.not_branding_bias.is_some() || p_accept >= threshold,
             brand: brand.map(|b| self.labels.brands[b].clone()),
             variant,
             top_brand,

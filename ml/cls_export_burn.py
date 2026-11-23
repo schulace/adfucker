@@ -32,7 +32,7 @@ executed in order on named tensors ("x" = normalised input):
   {"op": "l2_normalize", "in", "out", "eps": 1e-12}   e / max(|e|, eps)
 
 Usage: python cls_export_burn.py --ckpt S.pt --library L --spend TSV --cache C --out DIR
-           [--result R.json] [--teacher T.pt] [--ref-set cls_test_fg] [--reject-threshold T --reject-note TEXT]
+           [--result R.json] [--teacher T.pt] [--ref-set cls_test_fg] [--reject-threshold T --reject-note TEXT] [--not-branding-bias B]
 """
 import argparse
 import json
@@ -237,6 +237,9 @@ def main():
     ap.add_argument("--reject-threshold", type=float, default=None,
                     help="reject threshold for head.json instead of the --result one (e.g. fit on segment crops)")
     ap.add_argument("--reject-note", default="", help="head.json reject_threshold_note for --reject-threshold")
+    ap.add_argument("--not-branding-bias", type=float, default=None,
+                    help="head.json not_branding_bias: the decision is the argmax of the brand logits with this subtracted "
+                         "from the not-branding logit (train_joint.py --nb-bias); reject_threshold / branding_mass unused")
     a = ap.parse_args()
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.mkldnn.enabled = False  # plain fp32 CPU kernels for the reference outputs
@@ -288,6 +291,14 @@ def main():
             head["reject_threshold_gt_crops"] = head["reject_threshold"]
         head["reject_threshold"] = a.reject_threshold
         head["reject_threshold_note"] = a.reject_note or "set with --reject-threshold"
+    if a.not_branding_bias is not None:
+        head["not_branding_bias"] = a.not_branding_bias
+        head["not_branding_bias_note"] = ("decision = argmax of the brand logits after subtracting not_branding_bias from the "
+                                          "not-branding logit (train_joint.py evaluate --nb-bias); masked if a brand or unknown "
+                                          "branding wins. reject_threshold and branding_mass are not used.")
+        if "reject_threshold" not in head:
+            head["reject_threshold"] = 0.0  # required by older readers; 0: a brand argmax is accepted
+            head["reject_threshold_note"] = "unused with not_branding_bias (0: older readers accept a brand argmax)"
     (out / "head.json").write_text(json.dumps(head, indent=1))
 
     # (c) reference inputs / outputs

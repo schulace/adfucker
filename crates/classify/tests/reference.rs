@@ -12,7 +12,7 @@ use image::{Rgb, RgbImage};
 
 use brandmask_classify::eval::{evaluate, ParityFixture};
 use brandmask_classify::weights::SafetensorsFile;
-use brandmask_classify::{BurnGpu, Classifier, ConvMode, CropBatch, CropSquare, EmbedModel, GpuCropper, Grouping, Head, Level, LevelConfig, StudentNet, DEFAULT_MODEL_DIR};
+use brandmask_classify::{biased_brand_argmax, BurnGpu, Classifier, ConvMode, CropBatch, CropSquare, EmbedModel, GpuCropper, Grouping, Head, Label, Level, LevelConfig, StudentNet, DEFAULT_MODEL_DIR};
 use brandmask_gpu::{GpuContext, GpuFrameOps};
 
 fn root() -> PathBuf {
@@ -85,6 +85,48 @@ fn embeddings_logits_and_probabilities_match_the_pytorch_reference() {
         assert_eq!(d.top_brand, item["predicted"].as_str().unwrap(), "input {i}");
         assert!((d.top_brand_prob as f64 - item["prob"].as_f64().unwrap()).abs() < 1e-4, "input {i}: prob {}", d.top_brand_prob);
     }
+}
+
+/// The not-branding bias (head.json not_branding_bias): the decision on the GPU brand
+/// probabilities equals the evaluation's rule on the reference brand logits (ml/train_joint.py
+/// evaluate: subtract the bias from the not-branding logit, mask if the argmax is a brand or
+/// unknown branding), and a brand winner is accepted whatever the reject threshold.
+#[test]
+fn not_branding_bias_matches_the_logit_rule() {
+    let Some(dir) = model_dir() else { return };
+    let gpu = gpu();
+    let net = StudentNet::load(&gpu, &dir).unwrap();
+    let mut head = Head::load(&gpu, &dir).unwrap();
+    let r = SafetensorsFile::open(&dir.join("reference.safetensors")).unwrap();
+    let input = r.f32("input").unwrap();
+    let crops = CropBatch::from_host(&gpu, input.data, 48).unwrap();
+    let e = net.embed(&crops);
+    let lh = head.level(Grouping::brands(&head.labels));
+    let s = head.scores(&lh, &e).unwrap();
+    let nb = head.labels.brands.len();
+    let lb = r.f32("brand_logits").unwrap();
+    let w = nb + 2;
+    let mut flips = 0;
+    for bias in [0.0f32, 1.0, 2.0, 4.0, 8.0] {
+        head.not_branding_bias = Some(bias);
+        for (i, row) in lb.data.chunks_exact(w).enumerate() {
+            let mut l = row.to_vec();
+            l[nb + 1] -= bias;
+            let want = l.iter().enumerate().fold(0, |b, (k, &x)| if x > l[b] { k } else { b });
+            // Near-ties can differ in fp32; skip rows whose top two biased logits are within 1e-3.
+            let mut sorted = l.clone();
+            sorted.sort_by(|a, b| b.total_cmp(a));
+            if sorted[0] - sorted[1] < 1e-3 {
+                continue;
+            }
+            assert_eq!(biased_brand_argmax(s.brand_row(i), nb, bias), want, "input {i}, bias {bias}");
+            let d = head.decide(&lh, &s, i, 2.0); // an unreachable threshold: unused with a bias
+            let masked = matches!(d.label, Label::UnknownBranding) || (matches!(d.label, Label::Group(_)) && d.accepted);
+            assert_eq!(masked, want <= nb, "input {i}, bias {bias}: {d:?}");
+            flips += (want <= nb) as usize;
+        }
+    }
+    eprintln!("not-branding bias: {flips} masked decisions over 5 biases x {} inputs", lb.data.len() / w);
 }
 
 /// The reference's u8 inputs laid out as tiles of a frame, cut by our GPU crop kernel at 1:1

@@ -68,7 +68,7 @@ impl Classifier {
         ensure!(model.dim() == head.dim(), "embedding size {} != prototype size {}", model.dim(), head.dim());
         let level = head.level(Grouping::brands(&head.labels));
         let threshold = head.reject_threshold;
-        let branding_mass = head.branding_mass;
+        let branding_mass = if head.not_branding_bias.is_some() { None } else { head.branding_mass };
         Ok(Classifier { cropper: GpuCropper::new(gpu), model: Box::new(model), head, level, threshold, branding_mass })
     }
 
@@ -77,7 +77,10 @@ impl Classifier {
         let g = Grouping::for_level(cfg.level, &self.head.labels, &cfg.brands_csv, &cfg.groups_file)?;
         self.level = self.head.level(g);
         self.threshold = cfg.threshold.unwrap_or(self.head.reject_threshold);
-        self.branding_mass = cfg.branding_mass.or(self.head.branding_mass).filter(|&m| m <= 1.0);
+        // With a not-branding bias the biased argmax is the whole decision: the head's branding
+        // mass is not applied (an explicit --branding-mass still is).
+        let head_mass = if self.head.not_branding_bias.is_some() { None } else { self.head.branding_mass };
+        self.branding_mass = cfg.branding_mass.or(head_mass).filter(|&m| m <= 1.0);
         Ok(())
     }
 
