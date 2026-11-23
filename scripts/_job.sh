@@ -20,7 +20,8 @@ w() { cygpath -w "$1"; }
 
 # Variables carried into the job's tab (the tab does not inherit this shell's environment).
 BM_CARRY_VARS=(BM_CPUS BM_THREADS BM_WIN_PREFIX BM_GPU_LOCK BM_SOFT CL_PREFIX CL_MOVIE_TRAIN CL_MOVIE_TEST BATCH MIN_FREE_GB
-    GT_PACK PACK RUN OLD OLD_RESULTS BEFORE_ARGS BENCH_WINDOW WGPU_ADAPTER_NAME WGPU_DX12_COMPILER RUST_LOG RUST_BACKTRACE)
+    GT_PACK PACK RUN OLD OLD_RESULTS BEFORE_ARGS BENCH_WINDOW WGPU_ADAPTER_NAME WGPU_DX12_COMPILER RUST_LOG RUST_BACKTRACE
+    CLAUDASH_OWNER CLAUDASH_URL CLAUDASH_GPU)
 
 job_running() {
     local f="$BM_ROOT/logs/$1.running" pid
@@ -135,19 +136,28 @@ gpu_lock_release() {
 # With the claudash dashboard up (claudash health), the lock is an exclusive claudash lease on resource
 # $CLAUDASH_GPU (gpu0), visible and queued in its UI: acquired (waiting up to 48 h), renewed every
 # minute while this shell lives (if the job dies, the lease expires 5 min later), released after CMD.
+# When CMD is a program (not a shell function), it also runs through `claudash relay run` as run
+# brandmask/<job>-<MMDD-HHMM>: its output passes through unchanged, its key=value lines (ml/dash.py: epoch /
+# epoch_total, step / step_total, losses, validation metrics) become metric series and progress bars, and
+# the relay samples its process metrics (GPU, memory, CPU). The lease is held by that run.
 # Without claudash, the directory lock above.
 CLAUDASH_GPU=${CLAUDASH_GPU:-gpu0}
 with_gpu_lock() {
     local rc=0 lease="" renewer holder note
     if ! gpu_lock_dir >/dev/null; then "$@"; return; fi  # BM_SOFT=1 / BM_GPU_LOCK=none: no lock
     if command -v claudash >/dev/null 2>&1 && claudash health >/dev/null 2>&1; then
-        holder="brandmask/$(basename "${LOG:-shell-$$}" .log)"
+        local run cmd=("$@")
+        run="$(basename "${LOG:-shell-$$}" .log)-$(date +%m%d-%H%M)"
+        holder="brandmask/$run"
         note="${*:1}"; note=${note:0:160}
+        if [[ $(type -t "$1") == file ]]; then
+            cmd=(claudash relay run --source brandmask --run "$run" --expect 2m -- "$@")
+        fi
         lease=$(claudash relay acquire --exclusive --timeout 48h --ttl 5m --note "$note" --holder "$holder" "$CLAUDASH_GPU" 2>/dev/null) || lease=""
         if [[ $lease =~ ^[0-9]+$ ]]; then
             ( while sleep 60 && kill -0 $$ 2>/dev/null; do claudash relay renew "$lease" >/dev/null 2>&1 || true; done ) &
             renewer=$!
-            "$@" || rc=$?
+            "${cmd[@]}" || rc=$?
             kill "$renewer" 2>/dev/null || true
             wait "$renewer" 2>/dev/null || true
             claudash relay release "$lease" >/dev/null 2>&1 || true

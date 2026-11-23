@@ -62,6 +62,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from dash import emit
+
 from cls_common import (rotate_views, KIND_POS, MODELS, SOURCE_SEGMENT, Classifier, GpuUtil, Hierarchy, Labels, augment_128,
                         augment_small, embed_all, hier_loss, load_checkpoint, load_pack, load_shards, log, normalise,
                         to_float)
@@ -382,6 +384,8 @@ def main():
             sums += torch.stack([loss.detach(), hard.detach(), kd.detach(), emb.detach()]) * len(idx)
             cnt += len(idx)
             step += 1
+            if step % 100 == 0:
+                emit(step=step, step_total=total, train_loss=loss.item())
             if a.max_steps and step >= a.max_steps:
                 break
         torch.cuda.synchronize()
@@ -394,6 +398,8 @@ def main():
                      "seconds": el, **v})
         log(f"epoch {ep + 1:3d} loss {L[0]:.4f} (hard {L[1]:.4f} kd {L[2]:.4f} emb {L[3]:.4f}) | "
             + " ".join(f"{k} {x:.3f}" for k, x in v.items()) + f" | GPU {util:.0f}% ({ns} samples) {el:.1f}s")
+        emit(epoch=ep + 1, epoch_total=a.epochs, step=step, step_total=total, loss=L[0], hard=L[1], kd=L[2], emb=L[3],
+             gpu_util=util, epoch_s=el, **v)
         if a.max_steps and step >= a.max_steps:
             break
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "g": g.get_state(),

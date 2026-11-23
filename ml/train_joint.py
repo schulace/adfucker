@@ -59,6 +59,7 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).parent))
+from dash import emit  # noqa: E402
 from cls_common import Classifier, Hierarchy, Labels, hier_loss, load_checkpoint, normalise  # noqa: E402
 from real_ads import H, W, labels as frame_labels  # noqa: E402
 from real_ads_cls_export import ALIASES  # noqa: E402
@@ -573,6 +574,8 @@ def main():
             opt.step()
             sums += [loss.item(), bce.item(), tv.item(), cls_loss.item(), kd.item()]
             step += 1
+            if step % 50 == 0:
+                emit(step=step, step_total=total, train_loss=loss.item(), train_cls=cls_loss.item())
         L = sums / a.steps
         el = time.time() - t0
         res, pics = evaluate(seg, cls, hier, held, a, dev, nb, preview)
@@ -582,6 +585,7 @@ def main():
         hist.append(rec)
         log(f"epoch {ep + 1:3d} loss {L[0]:.3f} (bce {L[1]:.3f} tv {L[2]:.3f} cls {L[3]:.3f} kd {L[4]:.3f}, "
             f"{n_crops / a.steps:.0f} crops/step) | " + " ".join(f"{k} {v:.3f}" for k, v in res.items() if isinstance(v, float)) + f" | {el:.0f}s")
+        emit(epoch=ep + 1, epoch_total=a.epochs, step=step, step_total=total, **{k: v for k, v in rec.items() if k != "epoch" and isinstance(v, (int, float))})
         sheet(pics).save(out / "previews" / f"ep{ep + 1:03d}.png")
         state = {"seg": seg.state_dict(), "cls": cls.state_dict(), "cls_arch": cls.arch, "nv": cls.nv, "arch": seg.arch,
                  "opt": opt.state_dict(), "hist": hist, "epoch": ep + 1, "step": step, "best": max(best, score),

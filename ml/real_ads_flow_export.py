@@ -42,6 +42,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image, ImageDraw
 
+from dash import emit
 from npy_writer import NpyWriter
 from real_ads_cls_export import ALIASES, KIND_FOOT, KIND_IGN, KIND_POS, KIND_UNK, OUT, SPLITS, crop_at, crop_square, shape_box
 
@@ -338,6 +339,7 @@ def main():
                 log(f"{v}: {type(e).__name__}: {e}")
             finally:
                 raw.unlink(missing_ok=True)
+            emit(video=n + 1, video_total=len(todo), crops=sum(c for k, c in ctx["stats"].items() if k.startswith("logo crops")))
             if (n + 1) % 25 == 0:
                 el = time.time() - t0
                 log(f"{n + 1}/{len(todo)} videos, {el / (n + 1):.1f} s each, ETA {el / (n + 1) * (len(todo) - n - 1) / 60:.0f} min; "

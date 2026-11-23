@@ -22,6 +22,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from dash import emit
+
 from cls_common import (KIND_POS, MODELS, SIZES, Classifier, GpuUtil, Hierarchy, HostBatches, Labels, embed_all,
                         hier_loss, load_pack, load_shards, log, train_batch)
 
@@ -190,6 +192,8 @@ def main():
             tot += loss.detach() * len(idx)
             cnt += len(idx)
             step += 1
+            if step % 100 == 0:
+                emit(step=step, step_total=total, train_loss=loss.item())
         torch.cuda.synchronize()
         tot = float(tot)
         util, ns = gpu.take()
@@ -198,6 +202,8 @@ def main():
         hist.append({"epoch": ep + 1, "loss": tot / cnt, "gpu_util": util, **v})
         log(f"epoch {ep + 1:3d} loss {tot / cnt:.4f} | " + " ".join(f"{k} {x:.3f}" for k, x in v.items())
             + f" | GPU {util:.0f}% ({ns} samples) {time.time() - t0:.1f}s")
+        emit(epoch=ep + 1, epoch_total=a.epochs, step=step, step_total=total, loss=tot / cnt, gpu_util=util,
+             epoch_s=time.time() - t0, **v)
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "g": g.get_state(), "gperm": gperm.get_state(),
                     "step": step, "hist": hist, "epoch": ep + 1}, str(resume) + ".tmp")
         os.replace(str(resume) + ".tmp", resume)
