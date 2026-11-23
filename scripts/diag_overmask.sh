@@ -4,6 +4,7 @@
 #   A base: --seg-threshold 0.3 --max-classify 64 --top-segments 8, bias 2 (the e2e demo settings)
 #   B --track block (flow lock off: block-matched carry, re-classification)
 #   C bias 1      D bias 0      E --group-gap 0 (no hull merging)      F --seg-threshold 0.5
+#   G the lock fix: only named brands locked, unknown branding re-classified every frame, locks re-checked
 # Plus the shipped pipeline (target/release/brandmask.exe, defaults) for reference.
 # Usage: scripts/diag_overmask.sh VIDEO   -> data/runs/diag/<variant>/, data/runs/diag/summary.md
 # Detached under the claudash relay (in_job_window). GPU via with_gpu_lock.
@@ -45,6 +46,8 @@ run D_bias0 "$bin" "${base[@]}" --model data/models/stage2_closed_hr_b0
 run E_no_merge "$bin" "${base[@]}" --model data/models/stage2_closed_hr --group-gap 0
 run F_thr05 "$bin" --seg-threshold 0.5 --max-classify 64 --top-segments 8 --model data/models/stage2_closed_hr
 run S_shipped target/release/brandmask.exe
+# after the lock fix (named brands only, unknown branding re-classified every frame, locks re-checked)
+run G_lockfix "$bin" "${base[@]}" --model data/models/stage2_closed_hr --lock-recheck 5 --lock-unlock-strikes 2 --unknown-reclassify 1
 specs=()
 for d in "$out"/*/; do specs+=("$(basename "$d")=$d"); done
 "$PY" ml/run2_mask_stats.py "${specs[@]}" --md "$out/summary.md"

@@ -94,6 +94,15 @@ pub struct TwoStageOptions {
     /// A locked track the segmenter misses is dropped after this many frames of untrusted flow
     /// (or of its mask being covered by another one) since the segmenter last saw it.
     pub track_lost: usize,
+    /// Flow modes: a locked track the segmenter sees is classified again every this many frames
+    /// (0 = never); `lock_unlock_strikes` "not branding" verdicts in a row unlock it, a different named
+    /// brand relabels it.
+    pub lock_recheck: usize,
+    pub lock_unlock_strikes: usize,
+    /// A track whose latest verdict is unknown branding is classified again every this many frames
+    /// (it is never locked and its verdict is never carried: as it comes into focus the classifier
+    /// can name the brand or reject it).
+    pub unknown_reclassify: usize,
 }
 
 /// A locked track's mask: the mask of the last frame the segmenter saw it in (`anchor`), its
@@ -110,6 +119,8 @@ struct Lock {
     prior: Option<Homography>,
     /// Points carried between steps (`region-kp`).
     carried: Carried,
+    /// Re-checks in a row that said "not branding".
+    strikes: usize,
 }
 
 /// Classifications kept per track; the track's label is the majority of these.
@@ -202,8 +213,9 @@ struct Track {
 
 impl Track {
     /// Majority label of the recent classifications (ties: the latest), with its mean
-    /// probability; accepted when most of those agreeing classifications were accepted.
-    fn verdict(&self) -> Option<(Decision, f32)> {
+    /// probability; accepted when most of those agreeing classifications were accepted. Without
+    /// `carry_unknown` (flow modes), a latest verdict of unknown branding stands alone.
+    fn verdict(&self, carry_unknown: bool) -> Option<(Decision, f32)> {
         let mut votes: HashMap<&str, (usize, f32, usize)> = HashMap::new();
         for d in &self.history {
             let e = votes.entry(d.name.as_str()).or_default();
@@ -212,6 +224,11 @@ impl Track {
             e.2 += d.accepted as usize;
         }
         let latest = self.history.last()?;
+        // Unknown branding is not carried: the latest classification alone decides (the next one, with
+        // the logo in better view, may name the brand or reject it).
+        if !carry_unknown && matches!(latest.label, Label::UnknownBranding) {
+            return Some((latest.clone(), latest.prob));
+        }
         let (name, &(n, p, acc)) = votes.iter().max_by_key(|(name, (n, _, _))| (*n, **name == latest.name.as_str()))?;
         let mut d = self.history.iter().rev().find(|d| d.name == *name)?.clone();
         d.accepted = acc * 2 > n;
@@ -601,12 +618,14 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
         let mut due: Vec<(usize, usize)> = (0..seg.segments.len())
             .filter_map(|si| {
                 let t = &tracks[seg_track[si].unwrap()];
-                if t.lock.is_some() {
-                    // Locked: masked until it leaves the frame, never re-classified.
-                    return None;
-                }
                 let age = if t.classified_at == usize::MAX { usize::MAX } else { idx - t.classified_at };
-                (age >= opts.reclassify_every).then_some((age, si))
+                if t.lock.is_some() {
+                    // Locked: masked until it leaves the frame, re-checked every lock_recheck frames.
+                    return (opts.lock_recheck > 0 && age >= opts.lock_recheck).then_some((age, si));
+                }
+                let unknown = flow && t.history.last().is_some_and(|d| matches!(d.label, Label::UnknownBranding));
+                let every = if unknown { opts.unknown_reclassify.max(1) } else { opts.reclassify_every };
+                (age >= every).then_some((age, si))
             })
             .collect();
         due.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -621,11 +640,31 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
             classified += decisions.len();
             for (&si, d) in due.iter().zip(decisions) {
                 let t = &mut tracks[seg_track[si].unwrap()];
+                t.classified_at = idx;
+                if let Some(l) = &mut t.lock {
+                    match d.label {
+                        Label::NotBranding => {
+                            l.strikes += 1;
+                            if l.strikes >= opts.lock_unlock_strikes.max(1) {
+                                // Unlocked: the track starts over from this verdict, with no hold.
+                                t.lock = None;
+                                t.history = vec![d];
+                                t.last_masked = None;
+                                t.masked_streak = 0;
+                                continue;
+                            }
+                        }
+                        Label::Group(_) if d.accepted => {
+                            l.strikes = 0;
+                            l.brand = d.brand.clone().unwrap_or_else(|| d.name.clone());
+                        }
+                        _ => l.strikes = 0,
+                    }
+                }
                 t.history.push(d);
                 if t.history.len() > HISTORY {
                     t.history.remove(0);
                 }
-                t.classified_at = idx;
             }
         }
         // Policy, then masks: masked pieces of one logo share one hull (group_masked, group_job).
@@ -639,11 +678,11 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
                 if let Some(l) = &t.lock {
                     return (true, l.brand.clone(), None);
                 }
-                let d = decide(profile, t.verdict().as_ref(), time_s);
+                let d = decide(profile, t.verdict(!flow).as_ref(), time_s);
                 // Decision hold: a track masked within the last `mask_hold` frames stays masked
                 // (a single reclassification flip does not make the logo pop out).
                 match (&d, &t.last_masked) {
-                    ((false, _, _), Some((f, brand))) if idx - f <= opts.mask_hold => (true, brand.clone(), None),
+                    ((false, _, _), Some((f, brand))) if idx - f <= opts.mask_hold && (!flow || brand != "unknown-branding") => (true, brand.clone(), None),
                     _ => d,
                 }
             })
@@ -685,8 +724,8 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
                                 l.acc = Homography::identity();
                                 l.lost = 0;
                             }
-                            None if t.masked_streak >= opts.carry_min_streak => {
-                                t.lock = Some(Lock { brand: decisions[si].1.clone(), anchor: job.clone(), anchor_frame: idx, acc: Homography::identity(), lost: 0, prior: None, carried: Carried::default() });
+                            None if t.masked_streak >= opts.carry_min_streak && decisions[si].1 != "unknown-branding" => {
+                                t.lock = Some(Lock { brand: decisions[si].1.clone(), anchor: job.clone(), anchor_frame: idx, acc: Homography::identity(), lost: 0, prior: None, carried: Carried::default(), strikes: 0 });
                             }
                             None => {}
                         }
@@ -697,7 +736,7 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
         }
         for (si, s) in seg.segments.iter().enumerate() {
             let t = &tracks[seg_track[si].unwrap()];
-            let verdict = t.verdict();
+            let verdict = t.verdict(!flow);
             let (masked, brand, rule) = decisions[si].clone();
             let bbox = seg_box[si];
             dlog.write(&DetectionRecord {

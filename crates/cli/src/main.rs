@@ -308,6 +308,16 @@ enum Cmd {
         /// since the segmenter last saw it.
         #[arg(long, default_value_t = 5)]
         track_lost: usize,
+        /// Flow modes: re-classify a locked logo every this many frames while the segmenter sees it
+        /// (0 = never); --lock-unlock-strikes "not branding" verdicts in a row unlock it.
+        #[arg(long, default_value_t = 5)]
+        lock_recheck: usize,
+        #[arg(long, default_value_t = 2)]
+        lock_unlock_strikes: usize,
+        /// Re-classify a track whose latest verdict is unknown branding every this many frames (such
+        /// tracks are never locked and their verdict is never carried).
+        #[arg(long, default_value_t = 1)]
+        unknown_reclassify: usize,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -489,6 +499,9 @@ fn main() -> Result<()> {
                 track_model: TrackModel::Homography,
                 frame_budget_ms: 33.3,
                 track_lost: 5,
+                lock_recheck: 0,
+                lock_unlock_strikes: 2,
+                unknown_reclassify: 15,
             };
             let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
             bg_ignore::cmd_bg_ignore(&sets, &models, &opts, &mut |m| stamp(m))
@@ -529,7 +542,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, lock_recheck, lock_unlock_strikes, unknown_reclassify, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -559,6 +572,9 @@ fn main() -> Result<()> {
                 track_model,
                 frame_budget_ms,
                 track_lost,
+                lock_recheck,
+                lock_unlock_strikes,
+                unknown_reclassify,
             };
             let inputs = resolve_inputs(&input, &out)?;
             let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();
