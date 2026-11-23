@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>brandmask web bench</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; }
+  pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>brandmask web bench</h1>
+<p>Correctness checks against <code>crates/segment/model/reference.json</code> (the PyTorch reference exported with the
+model), then per-stage timings of the browser segmenter on still frames, in a loop that needs no
+<code>requestVideoFrameCallback</code> (so it also runs in a hidden tab). Needs, in <code>test/media/</code> (gitignored):
+<code>reference.json</code>, <code>ref0.png</code> and <code>ref1.png</code> (the two reference frames it names) and
+<code>f0.png</code>... (any frames to time). Query: <code>?n=200&amp;split=1&amp;pipe=1</code>.</p>
+<pre id="out">running...</pre>
+<script type="module">
+import { runBench } from './bench.js';
+const q = new URLSearchParams(location.search);
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += '\n' + s; console.info('[bench]', s); };
+out.textContent = '';
+window.benchResult = runBench({
+  pkgUrl: new URL(`../${q.get('pkg') || 'pkg'}/`, import.meta.url).href,
+  media: new URL('./media/', import.meta.url).href,
+  n: +(q.get('n') || 200),
+  split: q.get('split') !== '0',
+  pipe: q.get('pipe') !== '0',
+  trace: q.get('trace') === '1',
+  log,
+}).then((r) => { log('done'); return r; }, (e) => { log('FAILED: ' + e); throw e; });
+</script>
+</body>
+</html>

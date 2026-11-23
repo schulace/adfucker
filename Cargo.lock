@@ -793,6 +793,8 @@ dependencies = [
  "getrandom 0.4.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
 ]
 
 [[package]]

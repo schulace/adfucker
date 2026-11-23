@@ -3,7 +3,7 @@
 **Goal:** a Chrome extension that reads raw pixels from a page's `<video>`, runs the segmenter, and draws
 a mask over the video element.
 
-**Status:** the code is being built (`crates/web`, `extension/`). Everything below is from the Chrome and
+**Status:** built and measured (`crates/web`, `extension/`); §6 has the Windows numbers after the speed-up. Everything below is from the Chrome and
 WebGPU platform rules. Anything not yet measured on this machine is marked *(unverified)*. Timings go in
 §5 after the browser test.
 
@@ -133,7 +133,9 @@ ad frame).
 
 - **Startup:** loading the wasm (35 MB, from localhost) took about 45 ms; device setup plus weights
   about 30 ms. The first frame took 224 ms, of which ~190 ms was shader compilation.
-- **~10× slower than native** (~10 ms per 1440p frame on Metal). Likely causes, in order:
+- **~10× slower than native** (~10 ms per 1440p frame on Metal). *(Superseded by §6: the main cause
+  was none of the ones below but host time — every call into wasm re-ran all static constructors.
+  On Windows the GPU part of the net took ~4.8 ms of the ~250 ms.)* Likely causes, in order:
   1. Under WGSL every 3×3 conv falls back to Burn's naive direct kernel. Native Metal uses MSL
      simdgroup-matrix (CMMA) convs, already ~2× faster natively.
   2. Autotune is off on wasm (below).
@@ -162,3 +164,144 @@ ad frame).
   ad/content switching.
 - Cross-origin and DRM pages.
 - A long-run memory check.
+
+## 6. Windows Chrome / D3D12: from ~256 ms to ~8 ms per frame (2026-11-22, evening)
+
+**Setup:**
+- Hardware: RTX 3080 Ti, Windows 11.
+- Browser: Chrome 156 (the Claude desktop browser pane), WebGPU on D3D12. The adapter reports
+  `nvidia`/`ampere` and offers `subgroups`, `shader-f16` and `timestamp-query`.
+- Timings were taken under the shared GPU lock, with the GPU otherwise idle.
+- The pane was hidden, so `requestVideoFrameCallback` never fires there. The numbers come from
+  `extension/test/bench.html`, an await loop over the same `Segmenter` API that `overlay.js` uses
+  (see `extension/README.md`).
+- Inputs: still frames are 7 real-ad frames (`abc__1M7bRIP_mr8`) drawn at 640×360. Video capture
+  is measured on `test/media/test.mp4` (1280×720).
+- Means over 300 frames (60 for the baseline).
+
+### Per-frame time by stage (ms)
+
+The "before" and "constructors once" columns are earlier builds (pkg built from c8f3be8 and
+826840f); the last three are the final code.
+
+| stage | before (c8f3be8) | constructors once (826840f) | final: getImageData path | final: `runImage` (GPU capture) | final: `runImage`, 2 in flight |
+|---|---|---|---|---|---|
+| capture: `drawImage` + `getImageData` (still frame / `<video>` frame) | 0.8 / 2.6 | 0.9 / 2.6 | 0.9 / 2.6 | 0 (GPU copy) | 0 |
+| upload + RGBA convert (host) | 1.0 | 0.7 | 0.5 | 0.16 | 0.15 |
+| queue: host time issuing the net and post kernels | ~200 | 1.9 | 1.9 | 1.7 | 1.7 |
+| net + read-back wait (includes the queue row) | 251.7 | 7.1 | 6.7 | 6.5 | (overlapped) |
+| ... of which read-back (`mapAsync` round trip, split run) | 4.6 | 3.2 | 3.0 | | |
+| post: connected components, top 4 (wasm) | 0.9 | 1.0 | 0.9 | 1.1 | 1.1 |
+| **total per still frame** | **256.2** (3.9 fps) | **9.7** (103 fps) | **9.1** (110 fps) | **7.75** (129 fps) | **4.9** per frame (202 fps) |
+| total for a `<video>` frame (capture from the video) | ~258 | ~11.4 | ~10.8 | **7.75** | **4.9** |
+| GPU time in compute passes (timestamp queries) | 4.8 | 4.4 | 4.4 | 4.4 | 4.6 |
+
+**Native reference on the same GPU** (DX12, autotune on, `crates/segment/benches/seg_bench.rs`,
+one 2560×1440 frame):
+
+| bench | ms |
+|---|---|
+| `net_only` | 5.29 |
+| `gpu_infer` (11 MB upload + downscale + net + post kernel) | 6.12 |
+| `upload_to_segments` (all of it, with read-back and components) | 6.89 |
+
+**The browser now runs at about native speed:**
+- The net's GPU time is ~4.4 ms in the browser (timestamp queries); the native `net_only` figure
+  includes a CPU sync per run.
+- A whole frame, from the `<video>` to segments, takes 7.75 ms sequentially and 4.9 ms per frame
+  pipelined.
+- The GPU work itself was never the problem: it was already 4.8 ms in the 256 ms baseline.
+
+### What changed, and why
+
+1. **Static constructors now run once, not on every call into wasm (≈26× by itself).**
+   - The cause: nothing in the module referenced `__wasm_call_ctors`, so wasm-ld linked it
+     "command-style". Every export first re-ran *all* static constructors (thousands of `inventory`
+     registrations of cubecl's IR / pliron). That includes wasm-bindgen's internal
+     `__externref_table_alloc`, which is called for every JS object handed to Rust: ~80 bind groups,
+     encoders and passes per frame.
+   - The evidence: a JS sampling profile showed ~70% of the frame inside `create_bind_group` →
+     `__wasm_call_ctors`. The GPU was ~2% busy, and `queue` (host time) was ~180-220 ms.
+   - The fix (`crates/web/src/lib.rs`): a `#[wasm_bindgen(start)]` that calls `__wasm_call_ctors`
+     once. Referencing the symbol switches wasm-ld to reactor linkage (no wrappers). The
+     `inventory` crate documents this pitfall ("WebAssembly and constructors").
+   - It is probably most of the M2's 86 ms too *(not re-measured on the M2)*.
+2. **Frames are captured on the GPU (`Segmenter.runImage`).**
+   - How: the `<video>` element (or a `VideoFrame`, `ImageBitmap` or canvas) is copied with WebGPU
+     `copyExternalImageToTexture` into a reused texture on our own device. A texture-to-buffer copy
+     puts it in a CubeCL buffer, then the existing RGBA convert kernel produces the RGB frame.
+   - Where: `GpuContext::upload_external` and `GpuFrameOps::upload_external`, wasm-only behind
+     `cfg`. The convert kernel is shared with native `upload_frame`, factored out as
+     `GpuFrameOps::convert`.
+   - What it removes: `drawImage` + `getImageData` (2.6 ms from a 720p video here, 8.5 ms on the
+     M2) and the CPU upload.
+   - A side benefit: the area downscale now runs on the GPU from the full frame, as natively.
+   - In the overlay: `overlay.js` uses it by default, after a 1×1 `getImageData` taint probe per
+     video source. A tainted copy would throw inside wasm and abort the module. `getImageData`
+     stays as the fallback (`zeroCopy: false`).
+3. **Frames are pipelined.**
+   - `Segmenter` methods now take `&self`: state lives in `Cell`/`RefCell` and is never borrowed
+     across an await.
+   - So frame N+1 can be submitted before frame N is awaited: N+1's net runs on the GPU while N is
+     read back and post-processed.
+   - Throughput: 202 frames/s against 129 sequentially. Latency per frame does not drop.
+   - `overlay.js` keeps up to `maxInFlight` = 2 frames in flight (1 gives the lowest latency).
+     Stale results are never drawn.
+4. **Profiling seams.**
+   - `setSplit(true)` waits for the GPU after the net, which splits GPU time from read-back.
+   - Results carry `t_queue` (host time issuing the GPU work) and `t_net`.
+   - `netOnHashInput()` returns the net's output on the exporter's hash input.
+   - `bench.html?trace=1` counts WebGPU calls and reads per-pass timestamp queries.
+
+### Tried and dropped, or not done
+
+- **Conv weights stored channels-last: tried, reverted (7256f03).**
+  - What: OHWI memory behind the OIHW view, laid out once at load by a small CubeCL kernel. Burn's
+    convs run NHWC and copy every OIHW weight on every call, so this cut launches from 78 to 59 per
+    frame.
+  - Result: browser 9.70 → 9.48 ms per frame (host time only; GPU time unchanged); native
+    `net_only` 5.29 → 5.38 ms.
+  - A 2% browser gain does not justify the model plumbing plus a possible native regression.
+- **Autotune on wasm (plane candidates excluded): not attempted.**
+  - Under WGSL (WebGPU and native DX12 alike), Burn has no cooperative-matrix conv. The 3×3 convs
+    run the direct kernel either way, and native DX12 autotune ends up there too.
+  - The browser's GPU time already matches native, so autotune has little to win, and a failing
+    candidate still poisons the device.
+- **Faster conv kernels: not done.** The net is ~4.4 ms of the 7.75 ms. A tiled or implicit-GEMM
+  3×3 conv in CubeCL is the next lever, for native and browser alike.
+- **Smaller read-back: not done.**
+  - It is already 2 × 230 KB of u8 maps, not f32.
+  - Its ~3 ms is the `mapAsync` round trip, not bandwidth, so halving the bytes would not help.
+    Pipelining hides it instead.
+  - Drawing the mask from the GPU buffer into a WebGPU canvas would remove it, but needs the
+    segments (connected components) on the GPU.
+- **Host time** is now ~1.7 ms per frame, spread over Burn fusion and launch bookkeeping, with no
+  single hotspot in a sampling profile.
+
+### Correctness
+
+- **Browser vs the PyTorch reference** (`crates/segment/model/reference.json`, same bounds as the
+  native tests):
+  - hash input: max |Δ| 7.7e-6 (bound 1e-4);
+  - both reference frames: max |Δp| 0.002 (bound 0.01), through `getImageData` + `run` and through
+    `runImage`.
+- **`runImage(<video>)` vs `run` on `getImageData` of the same 1280×720 frame:** identical
+  probability maps.
+- **Pipelined vs sequential results:** identical (probability-map checksums, 0 of 300 differ).
+- **The DX12 subgroup bug cannot occur here.** wgpu 30's WebGPU backend does not request
+  `subgroups`, so CubeCL generates no plane kernels, even though Chrome offers the feature. The
+  reference checks above pass.
+- **Native:** `cargo test -p brandmask-gpu -p brandmask-segment --release` passes on DX12,
+  including the PyTorch reference tests.
+- **Visually:** `test/index.html` with `runImage` draws masks on the abc logos of the test video.
+
+### Caveats
+
+- **Hidden browser pane.** The page ran as a background tab. Timings were stable run to run, but a
+  visible tab may differ slightly.
+- **The overlay** (`overlay.js`) was exercised by calling `engine.process` directly, not through
+  `requestVideoFrameCallback`.
+- **`<video>` capture cost** was measured on a paused video (the same decoded frame each time).
+- **Timestamp queries** are quantised by Chrome (100 µs by default). Per-pass totals are fine;
+  per-kernel times are not available in the browser.
+- **Startup is not re-measured** here (the first frame includes shader compilation).
