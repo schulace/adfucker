@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# run2 scored end to end on the held-out real ads (ml/run2_e2e_eval.py: logos masked, small logos masked,
+# right brand, false masks per frame, masked area off the logos, at every hand-masked frame).
+#   1. held-out videos (ml/real_ads_heldout_videos.py -> data/heldout_videos)
+#   2. per configuration LABEL=BINARY[:ARGS,comma-separated]: run2 --masks-only over all of them (one process),
+#      score, then delete the per-frame masks (disk; detections and e2e.json stay)
+#   3. table data/runs/run2_e2e/summary.md
+# Usage: scripts/run2_e2e.sh [--build] CONFIG...
+#   --build: first rebuild data/bin/brandmask-e2e.exe (closed-loop segmenter) and target/release/brandmask.exe
+# Detached under the claudash relay (in_job_window). GPU via with_gpu_lock.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/_job.sh
+in_job_window run2-e2e "$@"
+if [[ ${1:-} == --build ]]; then
+    shift
+    bash scripts/build_seg_variant.sh data/models/seg_closed_hr/segmenter.onnx data/bin/brandmask-e2e.exe
+fi
+(cd ml && "$PY" real_ads_heldout_videos.py --root ../data/real_ads --out ../data/heldout_videos --jobs 3)
+log "held-out videos: $(ls data/heldout_videos/*.mp4 | wc -l); C: $(c_free_gb) GB free"
+out=$BM_ROOT/data/runs/run2_e2e
+mkdir -p "$out"
+for spec in "$@"; do
+    label=${spec%%=*}; rest=${spec#*=}
+    bin=${rest%%:*}; args=()
+    [[ $rest == *:* ]] && IFS=, read -r -a args <<< "${rest#*:}"
+    d=$out/$label
+    if [[ ! -f $d/e2e.json ]]; then
+        log "run2 $label ($bin ${args[*]:-}) on the held-out videos: waiting for the GPU lock"
+        with_gpu_lock "$bin" run2 --input "$(w "$BM_ROOT/data/heldout_videos")" --out "$(w "$d")" --masks-only "${args[@]}" 2>&1 \
+            | tr -d '\r' | grep -E "ms/frame|warm-up|decision|rror" || true
+        (cd ml && "$PY" run2_e2e_eval.py --run "$d" --videos ../data/heldout_videos --root ../data/real_ads)
+        rm -rf "$d"/*/masks
+    fi
+done
+"$PY" - "$out" <<'EOF' | tee "$out/summary.md"
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+keys = [("masked", "logos masked", 1), ("small_masked", "small logos masked", 1), ("brand_ok", "right brand", 1),
+        ("false_masks_per_frame", "false masks / frame", 0), ("false_area_pct", "masked area off logos (%)", 0),
+        ("masked_area_pct", "masked area (%)", 0)]
+print("| configuration | " + " | ".join(k[1] for k in keys) + " | frames scored |")
+print("|---" * (len(keys) + 2) + "|")
+for d in sorted(root.iterdir()):
+    f = d / "e2e.json"
+    if f.exists():
+        r = json.loads(f.read_text())
+        cells = [f"{100 * r[k]:.1f}%" if pct else f"{r[k]:.2f}" for k, _, pct in keys]
+        print(f"| {d.name} | " + " | ".join(cells) + f" | {r['frames']} |")
+EOF
+log "done"
