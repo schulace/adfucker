@@ -131,8 +131,30 @@ gpu_lock_release() {
     return 0
 }
 # with_gpu_lock CMD...: run CMD holding the GPU lock; returns CMD's status.
+#
+# With the claudash dashboard up (claudash health), the lock is an exclusive claudash lease on resource
+# $CLAUDASH_GPU (gpu0), visible and queued in its UI: acquired (waiting up to 48 h), renewed every
+# minute while this shell lives (if the job dies, the lease expires 5 min later), released after CMD.
+# Without claudash, the directory lock above.
+CLAUDASH_GPU=${CLAUDASH_GPU:-gpu0}
 with_gpu_lock() {
-    local rc=0
+    local rc=0 lease="" renewer holder note
+    if ! gpu_lock_dir >/dev/null; then "$@"; return; fi  # BM_SOFT=1 / BM_GPU_LOCK=none: no lock
+    if command -v claudash >/dev/null 2>&1 && claudash health >/dev/null 2>&1; then
+        holder="brandmask/$(basename "${LOG:-shell-$$}" .log)"
+        note="${*:1}"; note=${note:0:160}
+        lease=$(claudash relay acquire --exclusive --timeout 48h --ttl 5m --note "$note" --holder "$holder" "$CLAUDASH_GPU" 2>/dev/null) || lease=""
+        if [[ $lease =~ ^[0-9]+$ ]]; then
+            ( while sleep 60 && kill -0 $$ 2>/dev/null; do claudash relay renew "$lease" >/dev/null 2>&1 || true; done ) &
+            renewer=$!
+            "$@" || rc=$?
+            kill "$renewer" 2>/dev/null || true
+            wait "$renewer" 2>/dev/null || true
+            claudash relay release "$lease" >/dev/null 2>&1 || true
+            return $rc
+        fi
+        echo "claudash lease on $CLAUDASH_GPU not granted; using the directory lock" >&2
+    fi
     gpu_lock_acquire
     "$@" || rc=$?
     gpu_lock_release
