@@ -21,7 +21,7 @@ w() { cygpath -w "$1"; }
 # Variables carried into the job's tab (the tab does not inherit this shell's environment).
 BM_CARRY_VARS=(BM_CPUS BM_THREADS BM_WIN_PREFIX BM_GPU_LOCK BM_SOFT CL_PREFIX CL_MOVIE_TRAIN CL_MOVIE_TEST BATCH MIN_FREE_GB
     GT_PACK PACK RUN OLD OLD_RESULTS BEFORE_ARGS BENCH_WINDOW WGPU_ADAPTER_NAME WGPU_DX12_COMPILER RUST_LOG RUST_BACKTRACE
-    CLAUDASH_OWNER CLAUDASH_URL CLAUDASH_GPU)
+    CLAUDASH_OWNER CLAUDASH_URL CLAUDASH_GPU CLAUDE_CODE_SESSION_ID)
 
 job_running() {
     local f="$BM_ROOT/logs/$1.running" pid
@@ -52,7 +52,11 @@ in_job_window() {
         echo "job $name is still running (pid $(cat "$running")); log: logs/$name.log" >&2
         exit 1
     fi
-    # The launcher is a script file: wt.exe splits its command line at every ';'.
+    # Detached and hidden, outside this session: a one-shot scheduled task (its process belongs to the
+    # Task Scheduler, not to this shell, so the job survives the session ending; it works over SSH too)
+    # runs a .vbs that starts a .cmd with no window. The .cmd sets the claudash session variables and runs
+    # the job under `claudash relay run` (brandmask/<name>-<MMDD-HHMM> on the dashboard, nested under the
+    # session that started it; status, logs, progress, process stats). Output also goes to logs/<name>.out.
     local launcher="$BM_ROOT/logs/.launch-$name.sh" v
     {
         echo "cd $(printf '%q' "$BM_ROOT")"
@@ -60,19 +64,28 @@ in_job_window() {
             [[ -z "${!v:-}" ]] || echo "export $v=$(printf '%q' "${!v}")"
         done
         echo "export BM_IN_WINDOW=1"
-        echo "printf '\\033]0;%s\\007' $(printf '%q' "$name")"
         echo "$(printf '%q ' "$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" "$@")"
-        echo "rc=\$?"
-        echo "echo; echo \"[finished, exit \$rc - press enter to close]\"; read -r _"
     } > "$launcher"
     rm -f "$running"
-    if command -v wt.exe >/dev/null; then
-        wt.exe -w brandmask new-tab --title "$name" --suppressApplicationTitle "$(cygpath -w /usr/bin/bash)" -l "$(w "$launcher")"
-        echo "started in Windows Terminal window 'brandmask', tab $name"
-    else
-        nohup bash -l "$launcher" < /dev/null > /dev/null 2>&1 &
-        echo "started in the background (no Windows Terminal)"
+    local cmdf="$BM_ROOT/logs/.launch-$name.cmd" vbs="$BM_ROOT/logs/.launch-$name.vbs" task="bm-job-$name"
+    local run="$name-$(date +%m%d-%H%M)" bash_w relay=""
+    bash_w=$(cygpath -aw /usr/bin/bash)
+    if command -v claudash >/dev/null 2>&1; then
+        relay="\"$(cygpath -aw "$(command -v claudash)")\" relay run --source brandmask --run $run -- "
     fi
+    {
+        printf '@echo off\r\n'
+        for v in CLAUDASH_OWNER CLAUDE_CODE_SESSION_ID CLAUDASH_URL; do
+            [[ -z "${!v:-}" ]] || printf 'set "%s=%s"\r\n' "$v" "${!v}"
+        done
+        printf '%s"%s" -l "%s" > "%s" 2>&1\r\n' "$relay" "$bash_w" "$(cygpath -aw "$launcher")" "$(cygpath -aw "$BM_ROOT/logs/$name.out")"
+    } > "$cmdf"
+    printf 'CreateObject("WScript.Shell").Run """%s""", 0, False\r\n' "$(cygpath -aw "$cmdf")" > "$vbs"
+    MSYS_NO_PATHCONV=1 schtasks /create /f /tn "$task" /sc once /st 23:59 /it /tr "wscript.exe \"$(cygpath -aw "$vbs")\"" > /dev/null
+    MSYS_NO_PATHCONV=1 schtasks /run /tn "$task" > /dev/null
+    sleep 3
+    MSYS_NO_PATHCONV=1 schtasks /delete /f /tn "$task" > /dev/null
+    echo "started detached (scheduled task $task)${relay:+, on the claudash dashboard as brandmask/$run}"
     echo "  follow:  tail -f logs/$name.log"
     exit 0
 }

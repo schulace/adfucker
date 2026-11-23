@@ -605,7 +605,7 @@ These are the user's standing rules, recorded here because they shape the design
 ### 6.5 Visible progress
 - **When:** 2026-11-16 and 2026-11-19. **By:** user.
 - **What:**
-  - Long jobs run in named, resumable job windows with a log.
+  - Long jobs run detached and resumable, watched on the claudash dashboard (2026-11-23, user: no tmux windows or terminal tabs). `in_job_window` starts each one from a one-shot scheduled task, hidden, under `claudash relay run`, with the session variables carried so it nests under the session that started it; logs stay in `logs/`.
   - Preview images show input | output | ground truth, 4 examples.
   - A demo video after every significant step, sent in chat.
   - Models are described in plain words, not codenames.
