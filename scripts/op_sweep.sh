@@ -15,8 +15,8 @@ out=$BM_ROOT/data/runs/op_sweep
 mkdir -p "$out"
 log "before the closed loop: waiting for the GPU lock"
 with_gpu_lock "$PY" ml/train_joint.py --seg data/real_ads/models/seg_l6_aug.pt --cls "$(cygpath -w "$cls")" "${lib[@]}" \
-    --out "$out/before" --eval-only --no-prob --hr --nb-bias-sweep "$biases" 2>&1 | sed -u 's/\r$//'
+    --out "$out/before" --eval-only --no-prob --hr --nb-bias-sweep="$biases" 2>&1 | sed -u 's/\r$//'
 log "after the closed loop: waiting for the GPU lock"
 with_gpu_lock "$PY" ml/train_joint.py --seg data/runs/closed_hr/ckpt.pt --cls data/runs/closed_hr/ckpt.pt "${lib[@]}" \
-    --out "$out/after" --eval-only --no-prob --hr --nb-bias-sweep "$biases" 2>&1 | sed -u 's/\r$//'
+    --out "$out/after" --eval-only --no-prob --hr --nb-bias-sweep="$biases" 2>&1 | sed -u 's/\r$//'
 log "done"
