@@ -452,7 +452,7 @@ def main():
     if a.eval_only:
         res, pics = evaluate(seg, cls, hier, held, a, dev, nb, preview)
         emit(**{k: v for k, v in res.items() if isinstance(v, (int, float))})
-        log("eval done", out=str(out / "eval.json"))
+        log(f"eval done: {out / 'eval.json'}")
         (out / "eval.json").write_text(json.dumps({"args": vars(a), **res}, indent=1))
         sheet(pics).save(out / "previews" / "eval.png")
         return
