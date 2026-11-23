@@ -138,61 +138,50 @@ gpu_lock_release() {
 }
 # with_gpu_lock CMD...: run CMD holding the GPU lock; returns CMD's status.
 #
-# With the claudash dashboard up (claudash health), the lock is an exclusive claudash lease on resource
-# $CLAUDASH_GPU (gpu0), visible and queued in its UI: acquired (waiting up to 48 h), renewed every
-# minute while this shell lives (if the job dies, the lease expires 5 min later), released after CMD.
-# When CMD is a program (not a shell function), it also runs through `claudash relay run` as run
-# brandmask/<job>-<MMDD-HHMM>: its output passes through unchanged, its key=value lines (ml/dash.py: epoch /
-# epoch_total, step / step_total, losses, validation metrics) become metric series and progress bars, and
-# the relay samples its process metrics (GPU, memory, CPU). The lease is held by that run.
-# Without claudash, the directory lock above.
+# With the claudash dashboard up, the lock is `claudash relay lock --exclusive gpu0`: an exclusive lease
+# held by the lock's own relay run brandmask/<job>-<MMDD-HHMM> (visible and queued in the dashboard;
+# renewed by claudash while CMD runs; released, and any queued request cancelled, when the run ends).
+# That run also passes CMD's output through and parses its key=value lines (ml/dash.py: epoch /
+# epoch_total, step / step_total, losses, metrics) and samples its process metrics. Inside an outer relay
+# run (CLAUDASH_RUN set) the lock run nests under it and leaves the parsing to it (--format text).
+# CMD runs in a child bash that first loads this shell's functions and variables, so shell functions
+# (win_cargo, run_py) work too; it also takes the directory lock, so a job that had to fall back to the
+# directory lock alone (dashboard down) still excludes it. If the lock fails before CMD starts (the server
+# was slow to answer), it is retried every 10 s while the dashboard is up.
+# Without claudash: the directory lock above.
 CLAUDASH_GPU=${CLAUDASH_GPU:-gpu0}
 with_gpu_lock() {
-    local rc=0 lease="" renewer holder note
+    local rc=0
     if ! gpu_lock_dir >/dev/null; then "$@"; return; fi  # BM_SOFT=1 / BM_GPU_LOCK=none: no lock
     if command -v claudash >/dev/null 2>&1 && claudash health >/dev/null 2>&1; then
-        local run cmd=("$@")
-        run="$(basename "${LOG:-shell-$$}" .log)-$(date +%m%d-%H%M)"
-        holder="brandmask/$run"
+        local run env marker note tries=0 fmt=()
+        run="$(basename "${LOG:-shell}" .log)-$(date +%m%d-%H%M)"
         note="${*:1}"; note=${note:0:160}
-        if [[ -n ${CLAUDASH_RUN:-} ]]; then
-            # already inside a relay run (the whole job runs under `claudash relay run`): its lines
-            # reach the relay through it; hold the lease as that run, don't nest another
-            holder=$CLAUDASH_RUN
-        elif [[ $(type -t "$1") == file ]]; then
-            cmd=(claudash relay run --source brandmask --run "$run" --expect 2m -- "$@")
-        fi
-        # The server can be slow to answer (the acquire call then fails with "can't reach the claudash
-        # server ... timed out"): retry until the lease is granted, never fall back to another lock while
-        # the server is up (other jobs hold only the lease). Fall back only once health fails.
-        local err tries=0
+        [[ -n ${CLAUDASH_RUN:-} ]] && fmt=(--format text --no-stats)
+        env=$(mktemp); marker=$(mktemp -u)
+        { declare -p 2>/dev/null | grep -vE '^declare -[a-zA-Z]*r'; declare -f; } > "$env"
         while :; do
-            err=$(mktemp)
-            lease=$(claudash relay acquire --exclusive --timeout 48h --ttl 5m --note "$note" --holder "$holder" "$CLAUDASH_GPU" 2>"$err") || lease=""
-            if [[ $lease =~ ^[0-9]+$ ]]; then rm -f "$err"; break; fi
+            rm -f "$marker"
+            rc=0
+            claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m "${fmt[@]}" \
+                "$CLAUDASH_GPU" -- "$(cygpath -m /usr/bin/bash)" -c 'source "$1" 2>/dev/null; : > "$2"; shift 2; gpu_lock_acquire; rc=0; "$@" || rc=$?; gpu_lock_release; exit $rc' \
+                _ "$(cygpath -m "$env")" "$(cygpath -m "$marker")" "$@" || rc=$?
+            [[ -e $marker ]] && break  # CMD ran: rc is its status
             tries=$((tries + 1))
-            printf 'level=warn msg="claudash lease on %s not granted, retrying" try=%d error="%s"\n' "$CLAUDASH_GPU" "$tries" \
-                "$(tr -d '"\r' < "$err" | tr '\n' ' ' | cut -c1-200)" >&2
-            rm -f "$err"
-            if ! claudash health >/dev/null 2>&1 && ! { sleep 10; claudash health >/dev/null 2>&1; }; then
-                lease=""
-                break
-            fi
+            printf 'level=warn msg="GPU lock on %s not granted (exit %d), retrying" try=%d\n' "$CLAUDASH_GPU" "$rc" "$tries" >&2
             sleep 10
+            if ! claudash health >/dev/null 2>&1; then
+                printf 'level=warn msg="claudash server down; using the directory lock only"\n' >&2
+                rm -f "$env" "$marker"
+                rc=0
+                gpu_lock_acquire
+                "$@" || rc=$?
+                gpu_lock_release
+                return $rc
+            fi
         done
-        if [[ $lease =~ ^[0-9]+$ ]]; then
-            ( while sleep 60 && kill -0 $$ 2>/dev/null; do claudash relay renew "$lease" >/dev/null 2>&1 || true; done ) &
-            renewer=$!
-            # the directory lock too: a job that had to fall back (server down) still excludes this one
-            gpu_lock_acquire
-            "${cmd[@]}" || rc=$?
-            gpu_lock_release
-            kill "$renewer" 2>/dev/null || true
-            wait "$renewer" 2>/dev/null || true
-            claudash relay release "$lease" >/dev/null 2>&1 || true
-            return $rc
-        fi
-        printf 'level=warn msg="claudash server down; using the directory lock only"\n' >&2
+        rm -f "$env" "$marker"
+        return $rc
     fi
     gpu_lock_acquire
     "$@" || rc=$?
