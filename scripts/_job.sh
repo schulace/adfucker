@@ -93,7 +93,7 @@ in_job_window() {
     bash_w=$(cygpath -aw /usr/bin/bash)
     if command -v claudash >/dev/null 2>&1; then
         # dashboard title = the job name; goal from BM_GOAL (one sentence) when set
-        relay="\"$(cygpath -aw "$(command -v claudash)")\" relay run --source brandmask --run $run --title \"$name\"${BM_GOAL:+ --goal \"${BM_GOAL//\"/\'}\"} -- "
+        relay="\"$(cygpath -aw "$(command -v claudash)")\" relay run --awaited --source brandmask --run $run --title \"$name\"${BM_GOAL:+ --goal \"${BM_GOAL//\"/\'}\"} -- "
     fi
     {
         printf '@echo off\r\n'
