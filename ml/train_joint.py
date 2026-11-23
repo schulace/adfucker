@@ -71,7 +71,8 @@ SUPER = 2  # crops are sampled at SUPER x 48 and area-averaged down (antialiasin
 KIND_POS, KIND_UNK, KIND_NB = 0, 1, 2
 
 
-from dash import log  # noqa: E402  (logfmt records for the claudash relay)
+def log(msg):
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
 
 
 # ---------------------------------------------------------------- data

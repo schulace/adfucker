@@ -16,8 +16,6 @@ BM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WIN_HOME="$(cygpath -u "$USERPROFILE")"
 PY="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 export PYTHONUNBUFFERED=1
-# Python warnings are plain-text lines; jobs report through the claudash relay in logfmt only.
-export PYTHONWARNINGS=ignore
 w() { cygpath -w "$1"; }
 
 # Variables carried into the job's tab (the tab does not inherit this shell's environment).
@@ -79,11 +77,8 @@ in_job_window() {
     exit 0
 }
 
-# log MSG...: one logfmt record (ts, level, msg), the form the claudash relay parses (ml/dash.py).
 log() {
-    local m="$*"
-    m=${m//\"/\'}
-    printf 'ts=%s level=info msg="%s"\n' "$(date '+%FT%T')" "$m" | tee -a "$LOG"
+    printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"
 }
 
 c_free_gb() { df -BG --output=avail /c | tail -n 1 | tr -dc '0-9'; }
@@ -143,7 +138,7 @@ gpu_lock_release() {
 # renewed by claudash while CMD runs; released, and any queued request cancelled, when the run ends).
 # That run also passes CMD's output through and parses its key=value lines (ml/dash.py: epoch /
 # epoch_total, step / step_total, losses, metrics) and samples its process metrics. Inside an outer relay
-# run (CLAUDASH_RUN set) the lock run nests under it and leaves the parsing to it (--format text).
+# run the lock run becomes its child run (claudash handles the nesting).
 # CMD runs in a child bash that first loads this shell's functions and variables, so shell functions
 # (win_cargo, run_py) work too; it also takes the directory lock, so a job that had to fall back to the
 # directory lock alone (dashboard down) still excludes it. If the lock fails before CMD starts (the server
@@ -154,16 +149,15 @@ with_gpu_lock() {
     local rc=0
     if ! gpu_lock_dir >/dev/null; then "$@"; return; fi  # BM_SOFT=1 / BM_GPU_LOCK=none: no lock
     if command -v claudash >/dev/null 2>&1 && claudash health >/dev/null 2>&1; then
-        local run env marker note tries=0 fmt=()
+        local run env marker note tries=0
         run="$(basename "${LOG:-shell}" .log)-$(date +%m%d-%H%M)"
         note="${*:1}"; note=${note:0:160}
-        [[ -n ${CLAUDASH_RUN:-} ]] && fmt=(--format text --no-stats)
         env=$(mktemp); marker=$(mktemp -u)
         { declare -p 2>/dev/null | grep -vE '^declare -[a-zA-Z]*r'; declare -f; } > "$env"
         while :; do
             rm -f "$marker"
             rc=0
-            claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m "${fmt[@]}" \
+            claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m \
                 "$CLAUDASH_GPU" -- "$(cygpath -m /usr/bin/bash)" -c 'source "$1" 2>/dev/null; : > "$2"; shift 2; gpu_lock_acquire; rc=0; "$@" || rc=$?; gpu_lock_release; exit $rc' \
                 _ "$(cygpath -m "$env")" "$(cygpath -m "$marker")" "$@" || rc=$?
             [[ -e $marker ]] && break  # CMD ran: rc is its status

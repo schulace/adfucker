@@ -7,10 +7,8 @@ Without the relay the lines just land in the log.
 
     from dash import emit
     emit(epoch=3, epoch_total=60, loss=0.81, brand_48=0.66)
-    log("saved ckpt", path=p)          # level=info msg="saved ckpt" path=...
 
-Every line a job prints should be one of these (or JSON): plain text reaches the dashboard only as a message,
-its numbers are not parsed.
+Other output (log messages, warnings) can stay plain text: the relay records it as messages.
 """
 import math
 
@@ -34,7 +32,3 @@ def key(name):
 def emit(**kv):
     print(" ".join(f"{key(k)}={_fmt(v)}" for k, v in kv.items() if v is not None), flush=True)
 
-
-def log(msg, level="info", **kv):
-    """A message as a logfmt record: level=... msg="..." plus any fields (the relay timestamps it)."""
-    emit(level=level, msg=str(msg), **kv)
