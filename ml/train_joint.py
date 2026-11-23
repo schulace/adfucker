@@ -20,6 +20,11 @@ Loss = segmenter loss (BCE + per-logo focal Tversky, as seg_l6_aug: train_segmen
      + --kd * T^2 KL(frozen 3-channel classifier || classifier) on the variant logits (keeps the variant
        and design structure the real crops cannot teach).
 
+--hr: the classifier's crops (and the deskew angle) come from 1280x720 copies of the frames
+(data/real_ads/frames_hr, ml/real_ads_hr_frames.py: same frame, same letterbox, every coordinate x2), as
+run2 crops from the full-resolution frame; the segmenter still sees the 640x360 frame. They are kept as JPEG
+bytes in memory and decoded per batch; frames without a 1280x720 copy are left out.
+
 --no-prob: the probability channel is zero (the classifier still has 4 inputs) and the segmenter only
 gets its own loss: the closed loop without the gradient coupling (ablation of option 1).
 --eval-only: evaluates --seg / --cls (3- or 4-channel) end to end on the held-out ads and exits.
@@ -81,10 +86,11 @@ def split_of(video, val):
     return 1 if video in val else (2 if zlib.crc32(video.encode()) % 10 == 0 else 0)
 
 
-def load_frames(root, labels, want_splits):
+def load_frames(root, labels, want_splits, hr=False):
     """Frames of the wanted splits: x uint8 [N,H,W,3], y uint8 [N,H,W] (0 / 250 / 255), inst uint8 [N,H,W],
     cell uint8 [N,H,W] (per-logo Tversky cells), and per frame a dict instance id -> brand index (-1 =
-    branding the classifier does not know)."""
+    branding the classifier does not know). With hr, a 7th element: the 1280x720 JPEG bytes of each frame
+    (frames without one are left out)."""
     from concurrent.futures import ThreadPoolExecutor
 
     val = set((root / "val_videos.txt").read_text().split())
@@ -102,6 +108,12 @@ def load_frames(root, labels, want_splits):
         p = root / "frames" / video / f"{fname}.png"
         if not p.exists():
             return None
+        hb = None
+        if hr:
+            ph = root / "frames_hr" / video / f"{fname}.jpg"
+            if not ph.exists():
+                return None
+            hb = ph.read_bytes()
         x = np.asarray(Image.open(p).convert("RGB"))
         if x.shape != (H, W, 3):
             return None
@@ -109,12 +121,23 @@ def load_frames(root, labels, want_splits):
         slugs = entry.get("brand_names", [None] * len(entry.get("brand", [])))
         br = {j: (bi.get(ALIASES.get(s, s), -1) if s else -1) for j, s in enumerate(slugs, start=1)}
         cell, _, _ = prep_one(y.copy(), inst)
-        return x, y, inst, (cell if cell is not None else np.zeros_like(inst)), br, f"{video}/{fname}"
+        return x, y, inst, (cell if cell is not None else np.zeros_like(inst)), br, f"{video}/{fname}", hb
 
     with ThreadPoolExecutor(8) as ex:
         got = [r for r in ex.map(one, jobs) if r is not None]
-    xs, ys, ins, cells, brands, names = (list(c) for c in zip(*got))
-    return np.stack(xs), np.stack(ys), np.stack(ins), np.stack(cells), brands, names
+    xs, ys, ins, cells, brands, names, hbs = (list(c) for c in zip(*got))
+    out = (np.stack(xs), np.stack(ys), np.stack(ins), np.stack(cells), brands, names)
+    return out + (hbs,) if hr else out
+
+
+def decode_hr(hbs, idx, dev):
+    """1280x720 frames idx of the JPEG bytes list -> float [B,3,720,1280] in 0..1 on dev."""
+    from concurrent.futures import ThreadPoolExecutor
+    import io
+
+    with ThreadPoolExecutor(8) as ex:
+        arr = list(ex.map(lambda i: np.asarray(Image.open(io.BytesIO(hbs[i])).convert("RGB")), idx))
+    return torch.from_numpy(np.stack(arr)).to(dev).permute(0, 3, 1, 2).float() / 255
 
 
 # ---------------------------------------------------------------- regions and crops
@@ -188,7 +211,7 @@ def skew(gray, boxes, min_strength, n=64, sigma=0.35):
     return torch.where(strength >= min_strength, theta, torch.zeros_like(theta))
 
 
-def sample_crops(img, prob, bidx, boxes, theta, jitter=None):
+def sample_crops(img, prob, bidx, boxes, theta, jitter=None, sup=SUPER):
     """Crops of [B,3,H,W] images (0..1) and [B,1,H,W] probabilities: for each crop (frame index bidx,
     square box cx, cy, side, angle theta) the square rotated by theta, sampled at SUPER x N_IN and
     area-averaged to N_IN. RGB edges replicate (as crop_square), the probability is 0 outside.
@@ -203,7 +226,7 @@ def sample_crops(img, prob, bidx, boxes, theta, jitter=None):
         side = side * dsc
         cx, cy = cx + dx * side, cy + dy * side
     c, s = torch.cos(th), torch.sin(th)
-    r = SUPER * N_IN
+    r = sup * N_IN
     t = (torch.arange(r, device=img.device) + 0.5) / r - 0.5
     yy, xx = torch.meshgrid(t, t, indexing="ij")
     u, v = xx[None] * side[:, None, None], yy[None] * side[:, None, None]
@@ -213,7 +236,7 @@ def sample_crops(img, prob, bidx, boxes, theta, jitter=None):
     bi = torch.as_tensor(bidx, device=img.device)
     rgb = F.grid_sample(img[bi], grid, align_corners=False, padding_mode="border")
     p = F.grid_sample(prob[bi], grid, align_corners=False, padding_mode="zeros")
-    return F.avg_pool2d(rgb, SUPER), F.avg_pool2d(p, SUPER)
+    return F.avg_pool2d(rgb, sup), F.avg_pool2d(p, sup)
 
 
 def square(box):
@@ -227,12 +250,13 @@ def rotate_frames(img, maps, ang):
     [B,C,H,W] bilinear (0 outside), maps: list of uint8 [B,H,W] label / id maps, nearest (0 outside)."""
     B = img.shape[0]
     dev = img.device
-    ys, xs = torch.meshgrid(torch.arange(H, device=dev) + 0.5, torch.arange(W, device=dev) + 0.5, indexing="ij")
-    cx, cy = W / 2, H / 2
+    h, w = img.shape[-2:]
+    ys, xs = torch.meshgrid(torch.arange(h, device=dev) + 0.5, torch.arange(w, device=dev) + 0.5, indexing="ij")
+    cx, cy = w / 2, h / 2
     c, s = torch.cos(-ang)[:, None, None], torch.sin(-ang)[:, None, None]
     u, v = xs[None] - cx, ys[None] - cy
     px, py = cx + c * u - s * v, cy + s * u + c * v
-    grid = torch.stack([2 * px / W - 1, 2 * py / H - 1], -1)
+    grid = torch.stack([2 * px / w - 1, 2 * py / h - 1], -1)
     out = F.grid_sample(img, grid, mode="bilinear", align_corners=False, padding_mode="zeros")
     rot = [F.grid_sample(m[:, None].float(), grid, mode="nearest", align_corners=False, padding_mode="zeros")[:, 0].round().to(torch.uint8) for m in maps]
     return out, rot
@@ -241,7 +265,7 @@ def rotate_frames(img, maps, ang):
 def rotate_held(data, deg, seed, dev):
     """The held-out frames and their masks rotated by U(-deg, deg) each (fixed seed: every run sees the
     same angles)."""
-    x, y, inst, cell, brands, names = data
+    x, y, inst, cell, brands, names = data[:6]
     g = np.random.default_rng(seed)
     angs = g.uniform(-deg, deg, len(x)) * math.pi / 180
     xs, ys, ins = [], [], []
@@ -252,7 +276,9 @@ def rotate_held(data, deg, seed, dev):
         xs.append(r.round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy())
         ys.append(ry.cpu().numpy())
         ins.append(ri.cpu().numpy())
-    return np.concatenate(xs), np.concatenate(ys), np.concatenate(ins), cell, brands, names
+    out = (np.concatenate(xs), np.concatenate(ys), np.concatenate(ins), cell, brands, names)
+    # the 1280x720 copies are rotated by the same angles when decoded (evaluate)
+    return out + (data[6], angs) if len(data) > 6 else out
 
 
 def cls_input(rgb, p, use_prob):
@@ -302,7 +328,9 @@ def evaluate(seg, cls, hier, data, a, dev, nb, preview=None):
     """End-to-end metrics on held-out frames (see module docs); optionally draws `preview` (4 frames)."""
     seg.eval()
     cls.eval()
-    x, y, inst, _, brands, names = data
+    x, y, inst, _, brands, names = data[:6]
+    hbs = data[6] if len(data) > 6 else None
+    hr_angs = data[7] if len(data) > 7 else None
     st = {"logos": 0, "found": 0, "masked": 0, "brand_n": 0, "brand_ok": 0, "small": 0, "small_masked": 0,
           "frames": 0, "false_masks": 0, "regions": 0}
     pics = []
@@ -321,7 +349,12 @@ def evaluate(seg, cls, hier, data, a, dev, nb, preview=None):
                 crops.append((k, square(box)))
                 meta.append((f, rid, lab))
         if crops:
-            gray = img.mean(1)
+            src = img
+            if hbs is not None:
+                src = decode_hr(hbs, range(i, i + len(xb)), dev)
+                if hr_angs is not None:
+                    src, _ = rotate_frames(src, [], torch.from_numpy(hr_angs[i:i + len(xb)]).float().to(dev))
+            gray = src.mean(1)
             boxes = [c[1] for c in crops]
             bidx = [c[0] for c in crops]
             theta = torch.zeros(len(crops), device=dev)
@@ -329,7 +362,7 @@ def evaluate(seg, cls, hier, data, a, dev, nb, preview=None):
                 for k in set(bidx):
                     sel = [j for j, bk in enumerate(bidx) if bk == k]
                     theta[sel] = skew(gray[k], [boxes[j] for j in sel], a.deskew_min)
-            rgb, pc = sample_crops(img, prob, bidx, boxes, theta)
+            rgb, pc = sample_crops(src, prob, bidx, boxes, theta, sup=4 if hbs is not None else SUPER)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 e = cls.embed(cls_input(rgb, pc, a.prob))
             _, _, lb = hier.levels(cls.proto_logits(e))
@@ -421,6 +454,7 @@ def main():
     ap.add_argument("--no-prob", dest="prob", action="store_false")
     ap.add_argument("--pos-weight", type=float, default=2.0)
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--hr", action="store_true", help="classifier crops from the 1280x720 frames (data/real_ads/frames_hr)")
     ap.add_argument("--eval-rotate", type=float, default=0.0, help="evaluate on the held-out frames rotated by U(-DEG, DEG)")
     ap.add_argument("--train-rotate", type=float, default=0.0, help="rotate training frames (and masks) by U(-DEG, DEG)")
     ap.add_argument("--train-rotate-p", type=float, default=0.5, help="share of training frames rotated")
@@ -440,7 +474,7 @@ def main():
     root = Path(a.root)
 
     t0 = time.time()
-    held = load_frames(root, labels, {1, 2})
+    held = load_frames(root, labels, {1, 2}, hr=a.hr)
     log(f"held-out frames: {len(held[0])} ({time.time() - t0:.0f} s)")
     if a.eval_rotate > 0:
         held = rotate_held(held, a.eval_rotate, 12345, dev)
@@ -458,8 +492,9 @@ def main():
         return
 
     t0 = time.time()
-    tr = load_frames(root, labels, {0})
-    x, y, inst, cell, brands, _ = tr
+    tr = load_frames(root, labels, {0}, hr=a.hr)
+    x, y, inst, cell, brands, _ = tr[:6]
+    hbs = tr[6] if a.hr else None
     log(f"train frames: {len(x)} ({(x.nbytes + y.nbytes + inst.nbytes + cell.nbytes) / 2**30:.1f} GB, {time.time() - t0:.0f} s)")
     area = np.stack([np.bincount(f.ravel(), minlength=256) for f in inst])
 
@@ -501,18 +536,27 @@ def main():
             ib = torch.from_numpy(inst[idx]).to(dev)
             img = xb.permute(0, 3, 1, 2).float() / 255
             B = len(idx)
+            rot_ang = None
             if a.train_rotate > 0:
                 # rotation (with the masks); no mirroring: logos must not be flipped
                 ang = torch.empty(B, device=dev).uniform_(-a.train_rotate, a.train_rotate) * math.pi / 180
                 ang = ang * (torch.rand(B, device=dev) < a.train_rotate_p)
                 img, (yb, ib, cb8) = rotate_frames(img, [yb, ib, cb8], ang)
+                rot_ang = ang
             cb = cb8.long()[:, None]
             yk, ik = yb.cpu().numpy(), ib.cpu().numpy()
             ak = [np.bincount(f.ravel(), minlength=256) for f in ik]
             u = lambda lo, hi: torch.empty(B, 1, 1, 1, device=dev).uniform_(lo, hi)
+            fc, fg, fch = u(0.75, 1.25), u(0.8, 1.2), torch.empty(B, 3, 1, 1, device=dev).uniform_(0.9, 1.1)
             m = img.mean((1, 2, 3), keepdim=True)
-            img = ((img - m) * u(0.75, 1.25) + m) * u(0.8, 1.2) * torch.empty(B, 3, 1, 1, device=dev).uniform_(0.9, 1.1)
-            img = img.clamp(0, 1)
+            img = (((img - m) * fc + m) * fg * fch).clamp(0, 1)
+            src = img
+            if hbs is not None:
+                src = decode_hr(hbs, idx, dev)
+                ms = src.mean((1, 2, 3), keepdim=True)
+                src = (((src - ms) * fc + ms) * fg * fch).clamp(0, 1)
+                if rot_ang is not None:
+                    src, _ = rotate_frames(src, [], rot_ang)
             inp = F.pad(img - 0.5, (0, 0, 0, 384 - H))
             logits = seg(inp)[:, :, :H]
             prob = torch.sigmoid(logits)
@@ -544,14 +588,14 @@ def main():
                 theta = torch.zeros(len(crops), device=dev)
                 if a.deskew:
                     with torch.no_grad():
-                        gray = img.mean(1)
+                        gray = src.mean(1)
                         for k in set(bidx):
                             sel = [j for j, bk in enumerate(bidx) if bk == k]
                             theta[sel] = skew(gray[k], [boxes[j] for j in sel], a.deskew_min)
                 n = len(crops)
                 jit = (torch.empty(n, device=dev).uniform_(-0.09, 0.09), torch.empty(n, device=dev).uniform_(0.9, 1.1),
                        torch.empty(n, device=dev).uniform_(-0.05, 0.05), torch.empty(n, device=dev).uniform_(-0.05, 0.05))
-                rgb, pc = sample_crops(img, prob if a.prob else prob.detach(), bidx, boxes, theta, jit)
+                rgb, pc = sample_crops(src, prob if a.prob else prob.detach(), bidx, boxes, theta, jit, sup=4 if hbs is not None else SUPER)
                 kinds = np.array([t[0] for t in tgt])
                 bb = np.array([t[1] for t in tgt])
                 pos = kinds == KIND_POS
