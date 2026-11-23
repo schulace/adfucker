@@ -19,6 +19,7 @@ use burn::tensor::{activation, s, Tensor};
 use serde::Deserialize;
 
 use crate::burn_gpu::BurnGpu;
+use crate::crops::Deskew;
 use crate::model::{CropBatch, EmbedModel, Embeddings};
 use crate::weights::SafetensorsFile;
 
@@ -28,6 +29,9 @@ struct InputSpec {
     h: usize,
     layout: String,
     channels: String,
+    /// Students trained on deskewed views (train_student.py --rot deskew) get their crops deskewed.
+    #[serde(default)]
+    deskew: Option<Deskew>,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +162,7 @@ pub struct StudentNet {
     /// For each slot, the index of the last layer reading it (values are dropped after).
     last_use: Vec<usize>,
     conv_mode: ConvMode,
+    deskew: Option<Deskew>,
 }
 
 /// Conv weight [cout, cin/groups, k, k] and BatchNorm folded: w * g / sqrt(v + eps),
@@ -242,6 +247,7 @@ impl StudentNet {
         let scale: Vec<f32> = spec.normalize.std.iter().map(|s| (1.0 / s) as f32).collect();
         let shift: Vec<f32> = spec.normalize.mean.iter().zip(&spec.normalize.std).map(|(m, s)| (-m / s) as f32).collect();
         Ok(StudentNet {
+            deskew: spec.input.deskew,
             arch: spec.arch,
             side: spec.input.w,
             dim,
@@ -311,6 +317,10 @@ impl EmbedModel for StudentNet {
 
     fn dim(&self) -> usize {
         self.dim
+    }
+
+    fn deskew(&self) -> Option<Deskew> {
+        self.deskew
     }
 
     fn embed(&self, crops: &CropBatch) -> Embeddings {

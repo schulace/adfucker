@@ -467,11 +467,12 @@ impl TwoStageModels {
         tracker.warm_up()?;
         let probe = ops.upload_rgb(&RgbImage::new(256, 256));
         let b = BBox { x0: 64.0, y0: 64.0, x1: 160.0, y1: 160.0 };
+        cls.warm_up_crops(&probe)?;
         for &n in &BATCHES {
             cls.classify(&probe, &vec![b; n])?;
         }
         segmenter.segment(&probe)?;
-        log(&format!("warm-up {:.0} ms", t_warm.elapsed().as_secs_f64() * 1000.0));
+        log(&format!("warm-up {:.0} ms; crop deskew {}", t_warm.elapsed().as_secs_f64() * 1000.0, if cls.deskew().is_some() { "on" } else { "off" }));
         Ok(TwoStageModels { ops, motion, segmenter, _gpu: gpu, cls, masker, tracker, load_ms: t_load.elapsed().as_secs_f64() * 1000.0 })
     }
 }

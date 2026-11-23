@@ -99,7 +99,23 @@ impl Classifier {
 
     /// The model-input crops of `boxes` (GPU).
     pub fn crops(&self, frame: &GpuRgb, boxes: &[BBox]) -> Result<CropBatch> {
-        self.cropper.crops(frame, boxes, self.model.input_side())
+        match self.model.deskew() {
+            Some(d) => self.cropper.crops_deskewed(frame, boxes, self.model.input_side(), &d),
+            None => self.cropper.crops(frame, boxes, self.model.input_side()),
+        }
+    }
+
+    /// The crop deskew in use (the student's `input.deskew`).
+    pub fn deskew(&self) -> Option<crate::crops::Deskew> {
+        self.model.deskew()
+    }
+
+    /// Compiles the crop kernels this classifier uses beyond the plain crop (deskew). Blocking.
+    pub fn warm_up_crops(&self, frame: &GpuRgb) -> Result<()> {
+        if self.model.deskew().is_some() {
+            self.cropper.warm_up_deskew(frame)?;
+        }
+        Ok(())
     }
 
     pub fn embed(&self, crops: &CropBatch) -> Embeddings {

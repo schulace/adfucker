@@ -68,6 +68,10 @@ pub trait EmbedModel {
     fn input_side(&self) -> usize;
     /// Embedding dimension (128).
     fn dim(&self) -> usize;
+    /// Crop deskew the network was trained with (None: crops as cut).
+    fn deskew(&self) -> Option<crate::crops::Deskew> {
+        None
+    }
     /// Embeds `crops` (side must be `input_side`). Records GPU work only; nothing is read back.
     fn embed(&self, crops: &CropBatch) -> Embeddings;
 }

@@ -405,7 +405,7 @@ def main():
         os.replace(str(resume) + ".tmp", resume)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"arch": a.arch, "nv": labels.nv, "input": n_in, "alpha": a.alpha, "epochs": a.epochs,
+    torch.save({"arch": a.arch, "nv": labels.nv, "input": n_in, "alpha": a.alpha, "epochs": a.epochs, "rot": a.rot,
                 "state": model.state_dict(), "history": hist, "n_params": n_params, "net_cfg": model.net.cfg,
                 "train_counts": counts.tolist(), "seen_variants": seen_v.tolist(), "n_extra_refs": n_extra,
                 "train_sets": tr["names"]["sets"] + tr["names"]["refs"],

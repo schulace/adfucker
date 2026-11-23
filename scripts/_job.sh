@@ -162,17 +162,37 @@ with_gpu_lock() {
         elif [[ $(type -t "$1") == file ]]; then
             cmd=(claudash relay run --source brandmask --run "$run" --expect 2m -- "$@")
         fi
-        lease=$(claudash relay acquire --exclusive --timeout 48h --ttl 5m --note "$note" --holder "$holder" "$CLAUDASH_GPU" 2>/dev/null) || lease=""
+        # The server can be slow to answer (the acquire call then fails with "can't reach the claudash
+        # server ... timed out"): retry until the lease is granted, never fall back to another lock while
+        # the server is up (other jobs hold only the lease). Fall back only once health fails.
+        local err tries=0
+        while :; do
+            err=$(mktemp)
+            lease=$(claudash relay acquire --exclusive --timeout 48h --ttl 5m --note "$note" --holder "$holder" "$CLAUDASH_GPU" 2>"$err") || lease=""
+            if [[ $lease =~ ^[0-9]+$ ]]; then rm -f "$err"; break; fi
+            tries=$((tries + 1))
+            printf 'level=warn msg="claudash lease on %s not granted, retrying" try=%d error="%s"\n' "$CLAUDASH_GPU" "$tries" \
+                "$(tr -d '"\r' < "$err" | tr '\n' ' ' | cut -c1-200)" >&2
+            rm -f "$err"
+            if ! claudash health >/dev/null 2>&1 && ! { sleep 10; claudash health >/dev/null 2>&1; }; then
+                lease=""
+                break
+            fi
+            sleep 10
+        done
         if [[ $lease =~ ^[0-9]+$ ]]; then
             ( while sleep 60 && kill -0 $$ 2>/dev/null; do claudash relay renew "$lease" >/dev/null 2>&1 || true; done ) &
             renewer=$!
+            # the directory lock too: a job that had to fall back (server down) still excludes this one
+            gpu_lock_acquire
             "${cmd[@]}" || rc=$?
+            gpu_lock_release
             kill "$renewer" 2>/dev/null || true
             wait "$renewer" 2>/dev/null || true
             claudash relay release "$lease" >/dev/null 2>&1 || true
             return $rc
         fi
-        echo "claudash lease on $CLAUDASH_GPU not granted; using the directory lock" >&2
+        printf 'level=warn msg="claudash server down; using the directory lock only"\n' >&2
     fi
     gpu_lock_acquire
     "$@" || rc=$?
