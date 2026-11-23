@@ -411,7 +411,8 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
 - **What:** the closed-loop model (`data/runs/closed_hr`: deskew student trained on flow crops, closed loop on 1280×720 crops), with 2 subtracted from the not-branding logit before the decision.
 - **Why:** at every false-mask rate the closed-loop model masks far more logos than the student it started from (e.g. 80.6% vs 64.4% at about 1 false mask per frame) and names the right brand far more often (45% vs 33%). Bias 0 was too conservative for recall first; bias 2 gives 77.8% of logos masked (61.4% of small ones) at 0.68 false masks per frame on the held-out ads. Recall flattens at about 84%, the segmenter's "found" rate.
 - **Also measured:** training the closed loop on 1280×720 instead of 640×360 crops changed nothing (64.4% / 44% either way); evaluating with 1280×720 crops gave about +2 points of right brands.
-- **Status:** chosen; export and run2 integration in progress.
+- **Status:** integrated for demos, not shipped (2026-11-23). `head.json` `not_branding_bias` (exporter `--not-branding-bias`) makes run2 decide as the evaluation did: subtract the bias from the not-branding logit, argmax; a brand or unknown branding masks. The reject threshold and the head's branding mass are not used with it; exports without the field behave as before. The closed-loop segmenter runs only in a separate binary (`scripts/build_seg_variant.sh` -> `data/bin/brandmask-e2e.exe`); the shipped segmenter is unchanged (7.1). Demo: `scripts/e2e_demo.sh` -> `reports/demo/side_by_side_e2e_{tide,coke}.mp4`.
+- **run2 settings for it:** `--seg-threshold 0.3 --model data/models/stage2_closed_hr`, and `--max-classify 64` so nothing is deferred (4.5): the evaluation's "top 8 regions per frame" has no run2 equivalent, and `--max-classify 8` deferred classification in 1052 of 1806 frames of the Tide ad (about 10 segments per frame at threshold 0.3).
 
 ---
 

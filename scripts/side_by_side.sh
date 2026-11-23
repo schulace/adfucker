@@ -21,7 +21,7 @@ for side in left right; do
     if [[ $side == left ]]; then args=$la; bin=${BIN_LEFT:-target/release/brandmask.exe}; else args=$ra; bin=${BIN_RIGHT:-target/release/brandmask.exe}; fi
     log "run2 $side ($bin $args): waiting for the GPU lock"
     # shellcheck disable=SC2086
-    with_gpu_lock "$bin" run2 --input "$(w "$input")" --out "$runs/$side" --video --fps "$fps" --force $args 2>&1 | tr -d '\r' | grep -E "ms/frame|rror" | tee -a "$LOG"
+    with_gpu_lock "$bin" run2 --input "$(w "$input")" --out "$runs/$side" --video --fps "$fps" --force $args 2>&1 | tr -d '\r' | grep -E "warm-up|two-stage:|ms/frame|stage busy|rror" | tee -a "$LOG"
 done
 out=$BM_ROOT/reports/demo/side_by_side_$name.mp4
 mkdir -p "$(dirname "$out")"
