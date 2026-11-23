@@ -40,8 +40,8 @@ score, student, arm = best
 json.dump({"arm": arm, "student": student, "score": score, "deskew": arm == "deskew"}, open(sys.argv[1], "w"), indent=1)
 print(f"chosen: {student} (arm {arm}, {score:.3f})")
 EOF
-student=$("$PY" -c "import json;print(json.load(open('$runs/choice.json'))['student'])" | tr -d '\r')
-deskew=$("$PY" -c "import json;print(json.load(open('$runs/choice.json'))['deskew'])" | tr -d '\r')
+student=$("$PY" -c "import json;print(json.load(open(r'$(cygpath -w "$runs/choice.json")'))['student'])" | tr -d '\r')
+deskew=$("$PY" -c "import json;print(json.load(open(r'$(cygpath -w "$runs/choice.json")'))['deskew'])" | tr -d '\r')
 cls=$cache/ckpt/$student.pt
 dflag=(); [[ $deskew == True ]] || dflag=(--no-deskew)
 log "classifier $student, deskew $deskew"
