@@ -614,7 +614,8 @@ These are the user's standing rules, recorded here because they shape the design
 
 ### 6.8 GPU lock through claudash leases
 - **When:** 2026-11-23. **By:** user: claudash (a dashboard for agents and their jobs) provides hardware locks; use it to grab the GPU.
-- **What:** `with_gpu_lock` (`scripts/_job.sh`) takes an exclusive claudash lease on `gpu0`, renewed every minute while the job's shell lives (it expires 5 min after the job dies), and falls back to the directory lock `logs/gpu.lock.d` when the dashboard is down. `scripts/hold_gpu.sh JOB` holds the lease for a job started before.
+- **What:** `with_gpu_lock` (`scripts/_job.sh`) runs the command under `claudash relay lock --exclusive gpu0`: the lease is held by the lock's own relay run, which claudash renews and which releases (or cancels) the lease when it ends. It retries if the lock fails before the command starts, also takes the directory lock `logs/gpu.lock.d`, and falls back to that alone only when the dashboard is down. Whole jobs run under `claudash relay run` and print only logfmt records (`ml/dash.py`), so their progress and metrics reach the dashboard.
+- **History:** a first version used `relay acquire` / `renew` with a made-up holder name. A slow server made one acquire fail on the client while the request stayed queued; it was granted later to a holder that never renewed, and showed as a lost run. A lease's holder must be a real relay run.
 - **Instead of:** the directory lock alone, invisible outside the scripts and left stale by crashes.
 - **Status:** in force.
 
