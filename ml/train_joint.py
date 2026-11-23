@@ -366,6 +366,9 @@ def evaluate(seg, cls, hier, data, a, dev, nb, preview=None):
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 e = cls.embed(cls_input(rgb, pc, a.prob))
             _, _, lb = hier.levels(cls.proto_logits(e))
+            if getattr(a, "nb_bias", 0.0):
+                lb = lb.clone()
+                lb[:, nb + 1] -= a.nb_bias  # > 0: mask more readily (not branding needs a larger margin)
             pred = lb.argmax(1).cpu().numpy()
         else:
             pred = np.zeros(0, int)
@@ -454,6 +457,8 @@ def main():
     ap.add_argument("--no-prob", dest="prob", action="store_false")
     ap.add_argument("--pos-weight", type=float, default=2.0)
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--nb-bias", type=float, default=0.0, help="subtracted from the not-branding logit at evaluation (> 0 masks more)")
+    ap.add_argument("--nb-bias-sweep", default="", help="eval-only: comma-separated --nb-bias values -> sweep.json")
     ap.add_argument("--hr", action="store_true", help="classifier crops from the 1280x720 frames (data/real_ads/frames_hr)")
     ap.add_argument("--eval-rotate", type=float, default=0.0, help="evaluate on the held-out frames rotated by U(-DEG, DEG)")
     ap.add_argument("--train-rotate", type=float, default=0.0, help="rotate training frames (and masks) by U(-DEG, DEG)")
@@ -483,6 +488,16 @@ def main():
 
     seg = load_seg(a.seg, dev)
     cls = load_cls(a.cls, dev)
+    if a.eval_only and a.nb_bias_sweep:
+        rows = []
+        for b in [float(v) for v in a.nb_bias_sweep.split(",")]:
+            a.nb_bias = b
+            res, _ = evaluate(seg, cls, hier, held, a, dev, nb)
+            emit(nb_bias=b, **{k: v for k, v in res.items() if isinstance(v, (int, float))})
+            rows.append({"nb_bias": b, **res})
+        (out / "sweep.json").write_text(json.dumps({"args": vars(a), "rows": rows}, indent=1))
+        log(f"sweep done: {out / 'sweep.json'}")
+        return
     if a.eval_only:
         res, pics = evaluate(seg, cls, hier, held, a, dev, nb, preview)
         emit(**{k: v for k, v in res.items() if isinstance(v, (int, float))})
