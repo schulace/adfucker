@@ -28,6 +28,7 @@ BUCKETS = [(0, 30), (30, 60), (60, 120), (120, 150), (150, 181)]
 
 @torch.no_grad()
 def predict(model, hier, crops_u8, ang, deskew, n_in=48):
+    r = 48 if n_in == 48 else 128  # students see 48 px crops; teachers (112 px input) the full 128 px crop
     """Brand-level argmax of crops (uint8 [N,S,S,3] on the GPU) rotated by ang (radians; None = upright),
     optionally deskewed."""
     out = []
@@ -40,7 +41,7 @@ def predict(model, hier, crops_u8, ang, deskew, n_in=48):
             x = rotate_crops(x, a)
         x = (x * 255).round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            e = model.embed(eval_batch(x, 48, n_in))
+            e = model.embed(eval_batch(x, r, n_in))
         _, _, lb = hier.levels(model.proto_logits(e.float()))
         out.append(lb.argmax(1))
     return torch.cat(out)
@@ -79,7 +80,8 @@ def main():
     res = {}
     for spec in a.ckpt:
         name, path = spec.split("=", 1)
-        model, _ = load_checkpoint(path, dev)
+        model, ck = load_checkpoint(path, dev)
+        n_in = ck["input"]
         r = {}
         for cond, rotated in (("upright", False), ("rotated", True)):
             for prep in ("direct", "deskew"):
@@ -87,7 +89,7 @@ def main():
                 m = {}
                 for set_name, d in (("real", real), ("syn", syn)):
                     ang = angs[set_name] if rotated else None
-                    p = predict(model, hier, d["crops"], ang, prep == "deskew")
+                    p = predict(model, hier, d["crops"], ang, prep == "deskew", n_in)
                     pos = d["kind"] == KIND_POS
                     m[f"{set_name}_brand"] = (p[pos] == d["tb"][pos]).float().mean().item()
                     if set_name == "real":

@@ -7,6 +7,9 @@ Usage: python train_classifier.py --cache C --arch dino|mnv3|resnet [--input N] 
            [--pack C/packs/NAME]
 --pack trains on a memory-mapped pack (ml/cls_pack.py) instead of --train-sets/--extra-refs; crops
 that do not fit the GPU are gathered by background threads (cls_common.HostBatches).
+--rot none|any|deskew: rotation training views (cls_common.rotate_views; teachers for train_student.py --rot).
+--real DIR: the real-ad crop export's train split (ml/real_ads_cls_export.py; brand-only positives, as
+train_student.py --real) joins training, kept on the GPU and mixed into every batch in proportion.
 Resumable: the state after every epoch is kept in <out>.resume.pt until the run finishes.
 """
 import argparse
@@ -63,6 +66,8 @@ def main():
                     help="keep training crops on the GPU up to this size; beyond it in pinned host memory")
     ap.add_argument("--extra-refs", default="", help="npz of rendered template views (cls_refs.py) added as clean positives")
     ap.add_argument("--pack", default="", help="packed training set (cls_pack.py); replaces --train-sets / --extra-refs")
+    ap.add_argument("--rot", default="none", choices=["none", "any", "deskew"])
+    ap.add_argument("--real", default="", help="real-ad crop export dir (ml/real_ads_cls_export.py)")
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     dev = torch.device("cuda")
@@ -125,6 +130,18 @@ def main():
     warm = steps_per_epoch
     n_params = sum(p.numel() for p in model.net.parameters())
     log(f"{n_params / 1e6:.2f} M embedding params; {steps_per_epoch} steps/epoch, {total} steps")
+    real = None
+    if a.real:
+        from train_student import load_real, real_targets
+        rc, rm = load_real(a.real, labels)
+        sel = (rm["split"] == 0) & np.isin(rm["kind"], [KIND_POS, 1, 2])
+        rtv, rtd, rtb, rw = real_targets(labels, rm, a.alpha)
+        ii = np.nonzero(sel)[0]
+        real = {"crops": torch.from_numpy(np.ascontiguousarray(rc[ii])).to(dev), "tv": torch.from_numpy(rtv[sel]).to(dev),
+                "td": torch.from_numpy(rtd[sel]).to(dev), "tb": torch.from_numpy(rtb[sel]).to(dev),
+                "w": torch.from_numpy(rw[sel]).float().to(dev)}
+        log(f"real-ad crops {a.real}: {len(ii)} train crops mixed into every batch ({len(ii) / (n + len(ii)):.1%})")
+    log(f"rotation views: {a.rot}")
 
     g = torch.Generator(device=dev)
     g.manual_seed(a.seed)
@@ -154,12 +171,18 @@ def main():
             f = min(1.0, (step + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, step / total)))
             for pg, b0 in zip(opt.param_groups, base):
                 pg["lr"] = b0 * f
+            btv, btd, btb, bw = tv_t[idx], td_t[idx], tb_t[idx], w_t[idx]
+            if real is not None:
+                k = max(1, round(len(idx) * len(real["tb"]) / n))
+                ri = torch.randint(0, len(real["tb"]), (k,), device=dev, generator=g)
+                cb = torch.cat([cb, real["crops"][ri]])
+                btv, btd, btb, bw = (torch.cat([u, real[key][ri]]) for u, key in ((btv, "tv"), (btd, "td"), (btb, "tb"), (bw, "w")))
             with torch.no_grad():
-                x = train_batch(cb, n_in, g).contiguous(memory_format=torch.channels_last)
+                x = train_batch(cb, n_in, g, rot=a.rot).contiguous(memory_format=torch.channels_last)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 e = model.embed(x)
             lv = model.proto_logits(e)
-            loss = hier_loss(lv, hier, tv_t[idx], td_t[idx], tb_t[idx], w_t[idx])
+            loss = hier_loss(lv, hier, btv, btd, btb, bw)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
@@ -182,7 +205,7 @@ def main():
     torch.save({"arch": a.arch, "nv": labels.nv, "input": n_in, "alpha": a.alpha, "epochs": a.epochs,
                 "state": model.state_dict(), "history": hist, "n_params": n_params,
                 "train_counts": counts.tolist(), "seen_variants": seen_v.tolist(), "n_extra_refs": n_extra,
-                "train_sets": a.train_sets}, out)
+                "train_sets": a.train_sets, "rot": a.rot, "real": a.real}, out)
     json.dump(hist, open(out.with_suffix(".history.json"), "w"), indent=1)
     utils = [h["gpu_util"] for h in hist if not math.isnan(h["gpu_util"])]
     resume.unlink(missing_ok=True)

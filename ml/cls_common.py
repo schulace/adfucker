@@ -275,10 +275,23 @@ def augment_small(x, g, p_blur=0.5, p_jpeg=0.5):
     return x
 
 
-def train_batch(crops_u8, n_in, g, sizes=SIZES):
+def rotate_views(x, mode, g):
+    """Rotation training views (FUTURE_WORK §3) of crops x [B,3,S,S] in [0,1]: `none` leaves them; `any`
+    rotates each by U(0, 360) deg; `deskew` does the same and then levels it with the gradient-histogram
+    rotater (crop_skew) as at inference, so it ends up at a multiple of 90 deg from upright, the same for a
+    given logo every time. One resampling either way."""
+    if mode == "none":
+        return x
+    ang = torch.rand(x.shape[0], device=x.device, generator=g) * (2 * math.pi)
+    if mode == "deskew":
+        ang = ang + crop_skew(rotate_crops(x, ang))
+    return rotate_crops(x, ang)
+
+
+def train_batch(crops_u8, n_in, g, sizes=SIZES, rot="none"):
     """Mixed-resolution augmented batch: each crop is area-downscaled to a random size from
-    `sizes`, augmented, and resized to the model input n_in."""
-    x = augment_128(to_float(crops_u8), g)
+    `sizes`, augmented, and resized to the model input n_in. rot: rotate_views mode."""
+    x = rotate_views(augment_128(to_float(crops_u8), g), rot, g)
     B = x.shape[0]
     pick = torch.randint(0, len(sizes), (B,), device=x.device, generator=g)
     out = torch.empty(B, 3, n_in, n_in, device=x.device)
