@@ -53,6 +53,7 @@ def main():
     ap.add_argument("--real", required=True)
     ap.add_argument("--cache", required=True)
     ap.add_argument("--val-set", default="cls_val_fg")
+    ap.add_argument("--hand-only", action="store_true", help="only hand-masked crops (meta offset 0) of a flow export")
     ap.add_argument("--library", required=True)
     ap.add_argument("--spend", required=True)
     ap.add_argument("--out", required=True)
@@ -64,6 +65,8 @@ def main():
 
     rc, rm = load_real(a.real, labels)
     sel = np.isin(rm["split"], [1, 2]) & np.isin(rm["kind"], [KIND_POS, 1, 2])
+    if a.hand_only and "offset" in rm:
+        sel &= rm["offset"] == 0
     _, _, rtb, _ = real_targets(labels, rm, 0.5)
     real = {"crops": torch.from_numpy(np.ascontiguousarray(rc[np.nonzero(sel)[0]])).to(dev),
             "tb": torch.from_numpy(rtb[sel]).to(dev), "kind": torch.from_numpy(rm["kind"][sel]).to(dev)}

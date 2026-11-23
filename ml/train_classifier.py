@@ -137,7 +137,8 @@ def main():
         sel = (rm["split"] == 0) & np.isin(rm["kind"], [KIND_POS, 1, 2])
         rtv, rtd, rtb, rw = real_targets(labels, rm, a.alpha)
         ii = np.nonzero(sel)[0]
-        real = {"crops": torch.from_numpy(np.ascontiguousarray(rc[ii])).to(dev), "tv": torch.from_numpy(rtv[sel]).to(dev),
+        # crops stay in host memory (the flow export is several GB); each batch's share is copied over
+        real = {"crops": torch.from_numpy(np.ascontiguousarray(rc[ii])).pin_memory(), "tv": torch.from_numpy(rtv[sel]).to(dev),
                 "td": torch.from_numpy(rtd[sel]).to(dev), "tb": torch.from_numpy(rtb[sel]).to(dev),
                 "w": torch.from_numpy(rw[sel]).float().to(dev)}
         log(f"real-ad crops {a.real}: {len(ii)} train crops mixed into every batch ({len(ii) / (n + len(ii)):.1%})")
@@ -175,7 +176,7 @@ def main():
             if real is not None:
                 k = max(1, round(len(idx) * len(real["tb"]) / n))
                 ri = torch.randint(0, len(real["tb"]), (k,), device=dev, generator=g)
-                cb = torch.cat([cb, real["crops"][ri]])
+                cb = torch.cat([cb, real["crops"][ri.cpu()].to(dev, non_blocking=True)])
                 btv, btd, btb, bw = (torch.cat([u, real[key][ri]]) for u, key in ((btv, "tv"), (btd, "td"), (btb, "tb"), (bw, "w")))
             with torch.no_grad():
                 x = train_batch(cb, n_in, g, rot=a.rot).contiguous(memory_format=torch.channels_last)
