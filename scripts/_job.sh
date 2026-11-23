@@ -21,7 +21,7 @@ w() { cygpath -w "$1"; }
 # Variables carried into the job's tab (the tab does not inherit this shell's environment).
 BM_CARRY_VARS=(BM_CPUS BM_THREADS BM_WIN_PREFIX BM_GPU_LOCK BM_SOFT CL_PREFIX CL_MOVIE_TRAIN CL_MOVIE_TEST BATCH MIN_FREE_GB
     GT_PACK PACK RUN OLD OLD_RESULTS BEFORE_ARGS BENCH_WINDOW WGPU_ADAPTER_NAME WGPU_DX12_COMPILER RUST_LOG RUST_BACKTRACE
-    CLAUDASH_OWNER CLAUDASH_URL CLAUDASH_GPU CLAUDE_CODE_SESSION_ID RIGHT_ARGS SUFFIX CAP)
+    CLAUDASH_OWNER CLAUDASH_URL CLAUDASH_GPU CLAUDE_CODE_SESSION_ID RIGHT_ARGS SUFFIX CAP BM_GOAL)
 
 job_running() {
     local f="$BM_ROOT/logs/$1.running" pid
@@ -71,7 +71,8 @@ in_job_window() {
     local run="$name-$(date +%m%d-%H%M)" bash_w relay=""
     bash_w=$(cygpath -aw /usr/bin/bash)
     if command -v claudash >/dev/null 2>&1; then
-        relay="\"$(cygpath -aw "$(command -v claudash)")\" relay run --source brandmask --run $run -- "
+        # dashboard title = the job name; goal from BM_GOAL (one sentence) when set
+        relay="\"$(cygpath -aw "$(command -v claudash)")\" relay run --source brandmask --run $run --title \"$name\"${BM_GOAL:+ --goal \"${BM_GOAL//\"/\'}\"} -- "
     fi
     {
         printf '@echo off\r\n'
