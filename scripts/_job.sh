@@ -16,6 +16,8 @@ BM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WIN_HOME="$(cygpath -u "$USERPROFILE")"
 PY="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
 export PYTHONUNBUFFERED=1
+# Python warnings are plain-text lines; jobs report through the claudash relay in logfmt only.
+export PYTHONWARNINGS=ignore
 w() { cygpath -w "$1"; }
 
 # Variables carried into the job's tab (the tab does not inherit this shell's environment).
@@ -77,8 +79,11 @@ in_job_window() {
     exit 0
 }
 
+# log MSG...: one logfmt record (ts, level, msg), the form the claudash relay parses (ml/dash.py).
 log() {
-    printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"
+    local m="$*"
+    m=${m//\"/\'}
+    printf 'ts=%s level=info msg="%s"\n' "$(date '+%FT%T')" "$m" | tee -a "$LOG"
 }
 
 c_free_gb() { df -BG --output=avail /c | tail -n 1 | tr -dc '0-9'; }
@@ -150,7 +155,11 @@ with_gpu_lock() {
         run="$(basename "${LOG:-shell-$$}" .log)-$(date +%m%d-%H%M)"
         holder="brandmask/$run"
         note="${*:1}"; note=${note:0:160}
-        if [[ $(type -t "$1") == file ]]; then
+        if [[ -n ${CLAUDASH_RUN:-} ]]; then
+            # already inside a relay run (the whole job runs under `claudash relay run`): its lines
+            # reach the relay through it; hold the lease as that run, don't nest another
+            holder=$CLAUDASH_RUN
+        elif [[ $(type -t "$1") == file ]]; then
             cmd=(claudash relay run --source brandmask --run "$run" --expect 2m -- "$@")
         fi
         lease=$(claudash relay acquire --exclusive --timeout 48h --ttl 5m --note "$note" --holder "$holder" "$CLAUDASH_GPU" 2>/dev/null) || lease=""
