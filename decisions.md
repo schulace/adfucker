@@ -406,6 +406,13 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
   The teachers gained as much (upright 59.7% → 66.6%; deskew 54.5% → 61.5% upright, 52.5% → 61.4% rotated). Other branding recognised as branding rose (deskew student 88% → 94%); background left alone fell about 1 point.
 - **Status:** in force: the flow export (`data/real_ads/cls_export_flow`) replaces the 640×360 export for classifier training.
 
+### 3.19 Ship the closed-loop classifier at not-branding bias 2
+- **When:** 2026-11-23. **By:** user ("bias 2"), from Claude's operating-point sweep (`scripts/op_sweep.sh`, `data/runs/op_sweep/curves.png`).
+- **What:** the closed-loop model (`data/runs/closed_hr`: deskew student trained on flow crops, closed loop on 1280×720 crops), with 2 subtracted from the not-branding logit before the decision.
+- **Why:** at every false-mask rate the closed-loop model masks far more logos than the student it started from (e.g. 80.6% vs 64.4% at about 1 false mask per frame) and names the right brand far more often (45% vs 33%). Bias 0 was too conservative for recall first; bias 2 gives 77.8% of logos masked (61.4% of small ones) at 0.68 false masks per frame on the held-out ads. Recall flattens at about 84%, the segmenter's "found" rate.
+- **Also measured:** training the closed loop on 1280×720 instead of 640×360 crops changed nothing (64.4% / 44% either way); evaluating with 1280×720 crops gave about +2 points of right brands.
+- **Status:** chosen; export and run2 integration in progress.
+
 ---
 
 ## 4. Masking, tracking and policy
@@ -645,7 +652,7 @@ These are the user's standing rules, recorded here because they shape the design
 - `--max-classify 16` defers crops beyond 16 per frame, which conflicts with 4.5. Lift the cap, or keyframe.
 
 ### 7.3 Joint training adoption
-- The probability channel is settled (3.15): unused. What remains is shipping the closed-loop classifier (3 channels, no Rust change for the channel), at an operating point picked for a fixed false-mask rate.
+- Settled by 3.19.
 
 ### 7.5 Which 1.6 M student: upright or deskew
 - Upright-only is better on level logos (45.5% vs 38.5% brand top-1 on real crops); deskew holds 37.5% at any rotation, against 10.6% (3.14). Deskew also needs the Sobel + histogram kernel in Rust.
