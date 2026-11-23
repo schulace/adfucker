@@ -396,7 +396,15 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
 - **When:** 2026-11-23. **By:** user (chosen over masking new ads for the thin brands).
 - **What:** `ml/real_ads_flow_export.py`. Each masked ad is re-downloaded (≤ 720p); RAFT carries the hand masks ±2 frames (~1/6 s apart) with a forward-backward consistency check; crops are cut at native resolution (the old crops came from the 640×360 frames, 4× less detail than the runtime crops at 1440p).
 - **Why:** about 4× more logo crops with natural blur, motion and occlusion, no labelling. It adds no new logo forms, so it helps robustness more than the brands with few examples.
-- **Status:** export done; teachers and 1.6 M students retrained on it; evaluation running (`scripts/flow_cls.sh`).
+- **Result** (1.6 M students, real-ad brand top-1 on the old 640×360 held-out crops, each fed as trained; `data/runs/flowcls/`):
+
+  | student | upright, before → after | rotated, before → after |
+  |---|---|---|
+  | upright only | 45.5% → 54.6% | 10.6% → 12.4% |
+  | deskew | 38.5% → 46.7% | 37.5% → 45.8% |
+
+  The teachers gained as much (upright 59.7% → 66.6%; deskew 54.5% → 61.5% upright, 52.5% → 61.4% rotated). Other branding recognised as branding rose (deskew student 88% → 94%); background left alone fell about 1 point.
+- **Status:** in force: the flow export (`data/real_ads/cls_export_flow`) replaces the 640×360 export for classifier training.
 
 ---
 
@@ -640,7 +648,7 @@ These are the user's standing rules, recorded here because they shape the design
 
 ### 7.5 Which 1.6 M student: upright or deskew
 - Upright-only is better on level logos (45.5% vs 38.5% brand top-1 on real crops); deskew holds 37.5% at any rotation, against 10.6% (3.14). Deskew also needs the Sobel + histogram kernel in Rust.
-- Waiting on the flow-crop retrain (3.18), which trains both.
+- After the flow-crop retrain (3.18): upright 54.6% upright / 12.4% rotated; deskew 46.7% upright / 45.8% rotated.
 
 ### 7.4 fp16 storage, fp32 compute for the inference kernels
 - Proposed in FUTURE_WORK §2: the segmenter is memory-bound, and fp16 didn't change solo recall.
