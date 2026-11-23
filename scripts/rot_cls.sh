@@ -9,7 +9,7 @@
 # Teachers: ml/train_classifier.py dino 112 (dino_r2's recipe + real crops + --rot), 20 epochs, one each:
 #   cls_cache/ckpt/dino_rot_<arm>.pt. Students: ml/train_student.py from scratch, EPOCHS (60) epochs,
 #   distilled from their arm's teacher on the same view (--teacher-view same): rotS_<arm>_s<seed>.pt,
-#   2 seeds for any / deskew, 1 for none.
+#   one seed per arm (seed noise has been ~0.5 point, far below the effects tested here).
 # Then ml/rot_cls_eval.py on all students and c6r: upright and rotated crops, direct and deskewed.
 # All resumable per epoch. Results: data/runs/rotcls/. Window brandmask:rot-cls, log logs/rot-cls.log.
 set -euo pipefail
@@ -33,7 +33,7 @@ for arm in deskew any none; do
     [[ -f $t ]] || { log "teacher dino_rot_$arm failed"; exit 1; }
 done
 
-runs=(deskew:1 any:1 deskew:2 any:2 none:1)
+runs=(deskew:1 any:1 none:1)
 for r in "${runs[@]}"; do
     arm=${r%%:*}; seed=${r#*:}
     out=$cache/ckpt/rotS_${arm}_s$seed.pt
