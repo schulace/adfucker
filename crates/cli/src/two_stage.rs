@@ -80,6 +80,10 @@ pub struct TwoStageOptions {
     /// Most crops classified per frame: new tracks first, then the stalest re-checks; the
     /// rest wait for later frames (keeps bursts of new tracks from spiking the frame time).
     pub max_classify_per_frame: usize,
+    /// Segments kept per frame: the ones with the highest peak probability; the rest are dropped this
+    /// frame, not deferred (0 = all). The closed-loop operating point (decisions.md 3.19) was measured
+    /// with the top 8.
+    pub top_segments: usize,
     /// How masked tracks are followed between frames (flow modes lock them, see the module
     /// docs; `block` is the earlier block-matched carry).
     pub track_mode: TrackMode,
@@ -537,6 +541,10 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
         let mut seg = timer.time("segment", || segmenter.segment(&rgb))?;
         if opts.merge_gap_frac > 0.0 {
             seg.segments = merge_fragments(mem::take(&mut seg.segments), opts.merge_gap_frac, MERGE_MIN_GAP_PX);
+        }
+        if opts.top_segments > 0 && seg.segments.len() > opts.top_segments {
+            seg.segments.sort_by(|a, b| b.max_prob.total_cmp(&a.max_prob).then(b.area_cells.cmp(&a.area_cells)));
+            seg.segments.truncate(opts.top_segments);
         }
         // Flow: move every locked track's mask (and box, for matching) to this frame.
         let small_w = small.w;

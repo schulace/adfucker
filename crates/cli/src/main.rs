@@ -266,6 +266,10 @@ enum Cmd {
         /// Most crops classified per frame (new tracks first; the rest wait).
         #[arg(long, default_value_t = 16)]
         max_classify: usize,
+        /// Keep only each frame's N segments with the highest peak probability; the rest are dropped,
+        /// not deferred (0 = keep all). The closed-loop model's operating point was measured with 8.
+        #[arg(long, default_value_t = 0)]
+        top_segments: usize,
         /// Masked pieces with the same verdict at most this x their short side apart share one
         /// hull (letters of a wordmark; 0 = one hull per segment).
         #[arg(long, default_value_t = 0.6)]
@@ -473,6 +477,7 @@ fn main() -> Result<()> {
                 margin_frac: 0.04,
                 merge_gap_frac: 0.0,
                 max_classify_per_frame: 16,
+                top_segments: 0,
                 // run2's mask shapes; no carry-forward or decision hold (single short clips)
                 group_gap_frac: 0.6,
                 hull_fill_frac: 0.35,
@@ -524,7 +529,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -543,6 +548,7 @@ fn main() -> Result<()> {
                 margin_frac: 0.04,
                 merge_gap_frac: merge_gap,
                 max_classify_per_frame: max_classify,
+                top_segments,
                 group_gap_frac: group_gap,
                 hull_fill_frac: hull_fill,
                 carry_frames,
