@@ -30,6 +30,27 @@ job_running() {
     [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null
 }
 
+# stop_job NAME: stops a running job cleanly. Its processes are killed leaves first, but never the
+# claudash relay processes (`relay run` / `relay lock`): they see their command end, then release their
+# GPU lease and close their run, so no lease is left to expire. Works from the job's pid file, never by
+# matching command lines (which can match the caller's own shell).
+stop_job() {
+    local f="$BM_ROOT/logs/$1.running" pid wpid
+    pid=$(cat "$f" 2>/dev/null || true)
+    if [[ -z $pid ]] || ! kill -0 "$pid" 2>/dev/null; then echo "job $1 is not running"; return 0; fi
+    wpid=$(cat "/proc/$pid/winpid" 2>/dev/null || true)
+    [[ -n $wpid ]] || { echo "no Windows pid for job $1 (msys pid $pid)" >&2; return 1; }
+    powershell.exe -NoProfile -Command "
+        \$all = Get-CimInstance Win32_Process
+        function Kill-Tree([int]\$p) {
+            foreach (\$c in (\$all | Where-Object { \$_.ParentProcessId -eq \$p })) { Kill-Tree \$c.ProcessId }
+            \$proc = \$all | Where-Object { \$_.ProcessId -eq \$p }
+            if (\$proc -and \$proc.Name -ne 'claudash.exe') { Stop-Process -Id \$p -Force -ErrorAction SilentlyContinue; 'stopped ' + \$proc.Name + ' ' + \$p }
+        }
+        Kill-Tree $wpid" | tr -d '\r'
+    rm -f "$f"
+}
+
 wait_job() {
     # give a just-launched tab a moment to write its pid
     local i
