@@ -221,6 +221,39 @@ def square(box):
     return ((x0 + x1) / 2, (y0 + y1) / 2, max(8.0, 1.2 * max(x1 - x0, y1 - y0)))
 
 
+def rotate_frames(img, maps, ang):
+    """Rotates frames about their centre by ang (radians, per frame, image coordinates): img float
+    [B,C,H,W] bilinear (0 outside), maps: list of uint8 [B,H,W] label / id maps, nearest (0 outside)."""
+    B = img.shape[0]
+    dev = img.device
+    ys, xs = torch.meshgrid(torch.arange(H, device=dev) + 0.5, torch.arange(W, device=dev) + 0.5, indexing="ij")
+    cx, cy = W / 2, H / 2
+    c, s = torch.cos(-ang)[:, None, None], torch.sin(-ang)[:, None, None]
+    u, v = xs[None] - cx, ys[None] - cy
+    px, py = cx + c * u - s * v, cy + s * u + c * v
+    grid = torch.stack([2 * px / W - 1, 2 * py / H - 1], -1)
+    out = F.grid_sample(img, grid, mode="bilinear", align_corners=False, padding_mode="zeros")
+    rot = [F.grid_sample(m[:, None].float(), grid, mode="nearest", align_corners=False, padding_mode="zeros")[:, 0].round().to(torch.uint8) for m in maps]
+    return out, rot
+
+
+def rotate_held(data, deg, seed, dev):
+    """The held-out frames and their masks rotated by U(-deg, deg) each (fixed seed: every run sees the
+    same angles)."""
+    x, y, inst, cell, brands, names = data
+    g = np.random.default_rng(seed)
+    angs = g.uniform(-deg, deg, len(x)) * math.pi / 180
+    xs, ys, ins = [], [], []
+    for i in range(0, len(x), 32):
+        img = torch.from_numpy(x[i:i + 32]).to(dev).permute(0, 3, 1, 2).float()
+        r, (ry, ri) = rotate_frames(img, [torch.from_numpy(y[i:i + 32]).to(dev), torch.from_numpy(inst[i:i + 32]).to(dev)],
+                                    torch.from_numpy(angs[i:i + 32]).float().to(dev))
+        xs.append(r.round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy())
+        ys.append(ry.cpu().numpy())
+        ins.append(ri.cpu().numpy())
+    return np.concatenate(xs), np.concatenate(ys), np.concatenate(ins), cell, brands, names
+
+
 def cls_input(rgb, p, use_prob):
     return torch.cat([normalise(rgb), (p * 2 - 1) if use_prob else torch.zeros_like(p)], 1)
 
@@ -387,6 +420,9 @@ def main():
     ap.add_argument("--no-prob", dest="prob", action="store_false")
     ap.add_argument("--pos-weight", type=float, default=2.0)
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--eval-rotate", type=float, default=0.0, help="evaluate on the held-out frames rotated by U(-DEG, DEG)")
+    ap.add_argument("--train-rotate", type=float, default=0.0, help="rotate training frames (and masks) by U(-DEG, DEG)")
+    ap.add_argument("--train-rotate-p", type=float, default=0.5, help="share of training frames rotated")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     # segmenter loss settings of seg_l6_aug (L6: per-logo focal Tversky)
@@ -405,6 +441,9 @@ def main():
     t0 = time.time()
     held = load_frames(root, labels, {1, 2})
     log(f"held-out frames: {len(held[0])} ({time.time() - t0:.0f} s)")
+    if a.eval_rotate > 0:
+        held = rotate_held(held, a.eval_rotate, 12345, dev)
+        log(f"held-out frames rotated by U(-{a.eval_rotate}, {a.eval_rotate}) deg")
     preview = set(np.linspace(0, len(held[0]) - 1, 4).astype(int).tolist())
 
     seg = load_seg(a.seg, dev)
@@ -456,10 +495,18 @@ def main():
             idx = rng.choice(len(x), a.batch, replace=False)
             xb = torch.from_numpy(x[idx]).to(dev)
             yb = torch.from_numpy(y[idx]).to(dev)
-            cb = torch.from_numpy(cell[idx]).to(dev).long()[:, None]
-            # photometric augmentation only: geometry would need the masks and the logos must not be mirrored
+            cb8 = torch.from_numpy(cell[idx]).to(dev)
+            ib = torch.from_numpy(inst[idx]).to(dev)
             img = xb.permute(0, 3, 1, 2).float() / 255
             B = len(idx)
+            if a.train_rotate > 0:
+                # rotation (with the masks); no mirroring: logos must not be flipped
+                ang = torch.empty(B, device=dev).uniform_(-a.train_rotate, a.train_rotate) * math.pi / 180
+                ang = ang * (torch.rand(B, device=dev) < a.train_rotate_p)
+                img, (yb, ib, cb8) = rotate_frames(img, [yb, ib, cb8], ang)
+            cb = cb8.long()[:, None]
+            yk, ik = yb.cpu().numpy(), ib.cpu().numpy()
+            ak = [np.bincount(f.ravel(), minlength=256) for f in ik]
             u = lambda lo, hi: torch.empty(B, 1, 1, 1, device=dev).uniform_(lo, hi)
             m = img.mean((1, 2, 3), keepdim=True)
             img = ((img - m) * u(0.75, 1.25) + m) * u(0.8, 1.2) * torch.empty(B, 3, 1, 1, device=dev).uniform_(0.9, 1.1)
@@ -477,14 +524,14 @@ def main():
                 fi = idx[k]
                 lab, regs = regions(pn[k], a.thr, a.topk)
                 for rid, box in regs:
-                    lbl = region_label(lab, rid, inst[fi], y[fi], brands[fi], area[fi])
+                    lbl = region_label(lab, rid, ik[k], yk[k], brands[fi], ak[k])
                     if lbl is not None:
                         crops.append((k, square(box)))
                         tgt.append(lbl)
-                for lid in np.nonzero(area[fi][1:])[0] + 1:
-                    if area[fi][lid] < 16:
+                for lid in np.nonzero(ak[k][1:])[0] + 1:
+                    if ak[k][lid] < 16:
                         continue
-                    ys_, xs_ = np.nonzero(inst[fi] == lid)
+                    ys_, xs_ = np.nonzero(ik[k] == lid)
                     crops.append((k, square((xs_.min(), ys_.min(), xs_.max() + 1, ys_.max() + 1))))
                     b = brands[fi].get(lid, -1)
                     tgt.append((KIND_POS, b) if b >= 0 else (KIND_UNK, -1))
