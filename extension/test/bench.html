@@ -24,7 +24,7 @@ const out = document.getElementById('out');
 const log = (s) => { out.textContent += '\n' + s; console.info('[bench]', s); };
 out.textContent = '';
 window.benchResult = runBench({
-  pkgUrl: new URL('../pkg/', import.meta.url).href,
+  pkgUrl: new URL(`../${q.get('pkg') || 'pkg'}/`, import.meta.url).href,
   media: new URL('./media/', import.meta.url).href,
   n: +(q.get('n') || 200),
   split: q.get('split') !== '0',

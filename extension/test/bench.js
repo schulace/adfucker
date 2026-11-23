@@ -160,11 +160,15 @@ export async function runBench({ pkgUrl, media, n, split, pipe, trace, log }) {
 
   // 1. Correctness: the net on the hash input, then the whole pipeline on the reference frames.
   const ref = await (await fetch(media + 'reference.json')).json();
-  const hash = await seg.netOnHashInput();
-  let worst = 0;
-  for (let k = 0; k < ref.hash.length; k++) worst = Math.max(worst, Math.abs(hash[k * ref.stride] - ref.hash[k]));
-  result.hashMaxDiff = worst;
-  log(`hash input: max |web - pytorch| = ${worst.toExponential(2)} over ${ref.hash.length} values (native test bound 1e-4) ${worst < 1e-4 ? 'OK' : 'FAIL'}`);
+  // Older builds (?pkg=...) lack the profiling and check methods: skip what they lack.
+  if (!seg.setSplit) seg.setSplit = () => {};
+  if (seg.netOnHashInput) {
+    const hash = await seg.netOnHashInput();
+    let worst = 0;
+    for (let k = 0; k < ref.hash.length; k++) worst = Math.max(worst, Math.abs(hash[k * ref.stride] - ref.hash[k]));
+    result.hashMaxDiff = worst;
+    log(`hash input: max |web - pytorch| = ${worst.toExponential(2)} over ${ref.hash.length} values (native test bound 1e-4) ${worst < 1e-4 ? 'OK' : 'FAIL'}`);
+  }
   result.frames = [];
   for (let f = 0; f < ref.frames.length; f++) {
     const bmp = await bitmap(media + `ref${f}.png`);
