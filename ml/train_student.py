@@ -36,6 +36,11 @@ Real-ad crops (--real DIR, ml/real_ads_cls_export.py; hand-masked shapes of real
     the teacher never saw real ads);
   * the val split is reported every epoch (real_brand@48: brand top-1 on positives, real_unk_ok@48: other
     branding taken for branding (any brand or unknown), real_foot_ok@48: background taken for not branding).
+--rot (rotation training, FUTURE_WORK §3): `any` rotates every student view by U(0, 360) deg (the
+classifier learns rotation itself); `deskew` rotates it by U(0, 360) deg, measures its skew with the
+gradient-histogram rotater (cls_common.crop_skew) and undoes it, as at inference: the crop comes out level
+but possibly at 90 / 180 / 270 deg. The teacher always sees the upright crop, so distillation teaches the
+student the same answer at every rotation. `none` (default): the usual +-10 deg only.
 --init CKPT starts the student from a student checkpoint (fine-tuning) instead of from scratch.
 
 Checkpoints are compatible with eval_classifier.py (load_checkpoint). Resumable after every epoch.
@@ -55,7 +60,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from cls_common import (KIND_POS, MODELS, SOURCE_SEGMENT, Classifier, GpuUtil, Hierarchy, Labels, augment_128,
+from cls_common import (crop_skew, rotate_crops, KIND_POS, MODELS, SOURCE_SEGMENT, Classifier, GpuUtil, Hierarchy, Labels, augment_128,
                         augment_small, embed_all, hier_loss, load_checkpoint, load_pack, load_shards, log, normalise,
                         to_float)
 
@@ -206,6 +211,7 @@ def main():
     ap.add_argument("--real-weight", type=float, default=1.0, help="hard-loss weight multiplier, real-ad crops")
     ap.add_argument("--kd-real", type=float, default=0.0, help="distillation weight on real-ad crops")
     ap.add_argument("--init", default="", help="student checkpoint to start from (fine-tuning)")
+    ap.add_argument("--rot", default="none", choices=["none", "any", "deskew"])
     ap.add_argument("--max-steps", type=int, default=0, help="stop after this many steps (smoke tests)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
@@ -340,7 +346,13 @@ def main():
                 pg["lr"] = a.lr * f
             with torch.no_grad():
                 x = augment_128(to_float(store[idx]), g)
-                xs = student_view(x, n_in, g, sizes, probs).contiguous(memory_format=torch.channels_last)
+                xr = x
+                if a.rot != "none":
+                    ang = torch.rand(len(idx), device=dev, generator=g) * (2 * math.pi)
+                    if a.rot == "deskew":
+                        ang = ang + crop_skew(rotate_crops(x, ang))  # level, up to a multiple of 90 deg
+                    xr = rotate_crops(x, ang)
+                xs = student_view(xr, n_in, g, sizes, probs).contiguous(memory_format=torch.channels_last)
                 if teacher is not None:
                     xt = normalise(F.interpolate(x, size=(t_in, t_in), mode="bilinear", align_corners=False))
                     with torch.autocast("cuda", dtype=torch.bfloat16):

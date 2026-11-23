@@ -26,7 +26,7 @@ train() {  # NAME ARGS...
     mkdir -p "$runs/$name"
     log "train $name ($*): waiting for the GPU lock"
     with_gpu_lock "$PY" ml/train_joint.py --seg $seg --cls "$(cygpath -w "$c6")" "${lib[@]}" --out "$runs/$name" --no-prob "$@" 2>&1 \
-        | tr -d '\r' | tee -a "$runs/$name/train.log" | grep --line-buffered -E "epoch|done|Error|Traceback" | tee -a "$LOG"
+        | sed -u 's/\r$//' | tee -a "$runs/$name/train.log" | grep --line-buffered -E "epoch|done|Error|Traceback" | tee -a "$LOG"
 }
 train deskew_s2 --seed 2
 train nodeskew_s1 --seed 1 --no-deskew

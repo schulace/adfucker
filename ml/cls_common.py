@@ -203,6 +203,40 @@ def gaussian_blur(x, sigma):
     return xx.view(B, C, H, W)
 
 
+def rotate_crops(x, ang):
+    """Square crops x [B,C,S,S] rotated about their centre by ang (radians, per crop; image coordinates,
+    y down), bilinear, edge pixels replicated."""
+    B = x.shape[0]
+    c, s = torch.cos(ang), torch.sin(ang)
+    theta = torch.zeros(B, 2, 3, device=x.device)
+    theta[:, 0, 0], theta[:, 0, 1], theta[:, 1, 0], theta[:, 1, 1] = c, -s, s, c
+    grid = F.affine_grid(theta, list(x.shape), align_corners=False)
+    return F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False)
+
+
+def crop_skew(x, sigma=0.35, min_strength=0.15):
+    """Skew (radians, |theta| <= pi/4) of square crops x [B,3,S,S] in [0,1], FUTURE_WORK §3 option b'
+    (as ml/train_joint.py skew, on a whole crop): magnitude-weighted circular mean of exp(i 4 phi) of the
+    Sobel gradients under a Gaussian window (sigma = 0.35 side); 0 where the peak strength is below
+    min_strength. Rotating the crop by -theta (rotate_crops) levels its dominant edges, modulo 90 deg."""
+    g = x.mean(1, keepdim=True)
+    kx = torch.tensor([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]], dtype=x.dtype, device=x.device)[None, None] / 8
+    gx = F.conv2d(g, kx, padding=1)[:, 0]
+    gy = F.conv2d(g, kx.transpose(2, 3), padding=1)[:, 0]
+    S = x.shape[-1]
+    t = (torch.arange(S, device=x.device) + 0.5) / S - 0.5
+    yy, xx = torch.meshgrid(t, t, indexing="ij")
+    win = torch.exp(-(xx ** 2 + yy ** 2) / (2 * sigma ** 2))[None]
+    mag = torch.sqrt(gx ** 2 + gy ** 2)
+    phi = torch.atan2(gy, gx)
+    wm = win * mag
+    zc = (wm * torch.cos(4 * phi)).sum((1, 2))
+    zs = (wm * torch.sin(4 * phi)).sum((1, 2))
+    strength = torch.sqrt(zc ** 2 + zs ** 2) / wm.sum((1, 2)).clamp_min(1e-8)
+    theta = torch.atan2(zs, zc) / 4
+    return torch.where(strength >= min_strength, theta, torch.zeros_like(theta))
+
+
 def augment_128(x, g):
     """Rotation (+-10 deg) and colour jitter at 128 px. x [B,3,128,128] in [0,1]."""
     B = x.shape[0]
