@@ -361,6 +361,43 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
 - **What:** real-footage scores and synthetic benchmark scores aren't comparable. The deciding test is segmenter + classifier end to end on real ads, such as the user's Coca-Cola ad.
 - **Status:** in force. The first end-to-end runs are in 3.8 and 3.10.
 
+### 3.14 Rotation: classifiers trained on deskewed views, teacher and student on the same view
+- **When:** 2026-11-22/23. **By:** user.
+- **What:**
+  - Train the classifier from scratch on rotated crops, either "any" (U(0, 360°), it learns rotation itself) or "deskew" (rotated, then levelled by 3.11, so it may land 90/180/270° off upright but in the same orientation for a given logo every time). Fine-tuning an upright classifier was rejected as unfair to deskew.
+  - The user: the DINO teacher must see the same view as the student ("otherwise the inputs to teacher and student aren't comparable"), so each arm gets its own teacher trained on its views (`train_classifier.py --rot`, `train_student.py --teacher-view same`).
+- **Result** (1.6 M students, real-ad crops of held-out ads, each fed as trained; `data/runs/rotcls/results.md`):
+
+  | student | upright | rotated 0–360° |
+  |---|---|---|
+  | upright only | 45.5% | 10.6% |
+  | learned rotation | 36.5% | 35.8% |
+  | deskew | 38.5% | 37.5% |
+
+  Deskew beats learned rotation by about 2 points (one seed). Both cost about 7 points on upright logos, and most real logos are level.
+- **Status:** experiment done. Which 1.6 M student to ship (upright or deskew) is open (7.5).
+
+### 3.15 Probability channel: tested by ablation, unused
+- **When:** 2026-11-23. **By:** user: "train up with the probability channel and we'll evaluate if its useful by ablating the weights at the end". It was re-tested because the first comparison (3.10) started from a classifier whose teacher never saw real ads.
+- **Result** (joint training from the real-ad-aware deskew student; `data/runs/joint2/summary.md`): zeroing the channel at evaluation changes masked logos and right brands by under 1 point, level or rotated. The channel's stem weights grew to only 15% of the RGB channels'. The back-flowing gradient left segment coverage unchanged (found 80% → 84%, as without it).
+- **Status:** the probability channel is not worth the 4-channel crop kernel. The closed loop (3.4) carries the gain.
+
+### 3.16 Keep the 1.6 M student; a 2.8 M one isn't worth it
+- **When:** 2026-11-23. **By:** user: "the performance boost for doubling params is just not worth it".
+- **Evidence:** `s_wide` (2.8 M) on the deskew recipe: +1.8 points upright, +3.8 rotated real-ad brand top-1, at about 1.8× the classifier's GFLOPs (`data/runs/wide/`).
+- **Status:** in force: `s_plain` (1.6 M).
+
+### 3.17 Keep the brand-vs-unknown cut-off; don't trade it for brand accuracy
+- **When:** 2026-11-23. **By:** Claude, after the user asked for the tuning.
+- **Why:** most of the classifier's misses on real crops of known brands are "unknown branding", not a wrong brand (teacher: 30% vs 7%). Lowering the unknown score gains known-brand accuracy (teacher 58 → 70%) but names other companies' logos as one of the 133 brands 2–3× as often (9 → 45%). That is harmless for masking but would let unrelated logos through under a per-brand allow rule (4.6). `ml/reject_sweep.py`, `data/runs/reject/`.
+- **Status:** in force. The fix is more real examples (3.18).
+
+### 3.18 More real crops: hand masks carried to nearby frames by optical flow, at native resolution
+- **When:** 2026-11-23. **By:** user (chosen over masking new ads for the thin brands).
+- **What:** `ml/real_ads_flow_export.py`. Each masked ad is re-downloaded (≤ 720p); RAFT carries the hand masks ±2 frames (~1/6 s apart) with a forward-backward consistency check; crops are cut at native resolution (the old crops came from the 640×360 frames, 4× less detail than the runtime crops at 1440p).
+- **Why:** about 4× more logo crops with natural blur, motion and occlusion, no labelling. It adds no new logo forms, so it helps robustness more than the brands with few examples.
+- **Status:** export done; teachers and 1.6 M students retrained on it; evaluation running (`scripts/flow_cls.sh`).
+
 ---
 
 ## 4. Masking, tracking and policy
@@ -550,7 +587,12 @@ These are the user's standing rules, recorded here because they shape the design
 
 ### 6.4 Experiments: two seeds per cell, no early cut-offs, every cell justified
 - **When:** 2026-11-21/22. **By:** user.
-- **Status:** in force. Grids are trimmed once a winner is clear.
+- **Status:** superseded for seeds by 6.4a; no early cut-offs and justified cells still in force. Grids are trimmed once a winner is clear.
+
+### 6.4a One seed per cell
+- **When:** 2026-11-22. **By:** user: "do u _really_ need to try different seeds? we've yet to see a seed difference be the make or break", then "drop them everywhere".
+- **Evidence:** seed spread has been about 0.5 point; the effects decided on were larger, except the probability channel, which was then settled by ablation instead (3.15).
+- **Status:** in force.
 
 ### 6.5 Visible progress
 - **When:** 2026-11-16 and 2026-11-19. **By:** user.
@@ -560,6 +602,12 @@ These are the user's standing rules, recorded here because they shape the design
   - A demo video after every significant step, sent in chat.
   - Models are described in plain words, not codenames.
   - A watcher on long runs: if GPU utilisation drops, investigate; keep the machine awake.
+- **Status:** in force.
+
+### 6.8 GPU lock through claudash leases
+- **When:** 2026-11-23. **By:** user: claudash (a dashboard for agents and their jobs) provides hardware locks; use it to grab the GPU.
+- **What:** `with_gpu_lock` (`scripts/_job.sh`) takes an exclusive claudash lease on `gpu0`, renewed every minute while the job's shell lives (it expires 5 min after the job dies), and falls back to the directory lock `logs/gpu.lock.d` when the dashboard is down. `scripts/hold_gpu.sh JOB` holds the lease for a job started before.
+- **Instead of:** the directory lock alone, invisible outside the scripts and left stale by crashes.
 - **Status:** in force.
 
 ### 6.7 Small calls
@@ -588,10 +636,11 @@ These are the user's standing rules, recorded here because they shape the design
 - `--max-classify 16` defers crops beyond 16 per frame, which conflicts with 4.5. Lift the cap, or keyframe.
 
 ### 7.3 Joint training adoption
-- Two seeds agree (3.10): the closed loop gives the gain; the probability channel adds nothing measurable.
-- **Options:**
-  - ship the closed-loop classifier (3 channels, no Rust change), at an operating point picked for a fixed false-mask rate;
-  - or keep testing the probability channel (e.g. a stronger classifier weight) before paying for the 4-channel crop and the deskew kernel in Rust.
+- The probability channel is settled (3.15): unused. What remains is shipping the closed-loop classifier (3 channels, no Rust change for the channel), at an operating point picked for a fixed false-mask rate.
+
+### 7.5 Which 1.6 M student: upright or deskew
+- Upright-only is better on level logos (45.5% vs 38.5% brand top-1 on real crops); deskew holds 37.5% at any rotation, against 10.6% (3.14). Deskew also needs the Sobel + histogram kernel in Rust.
+- Waiting on the flow-crop retrain (3.18), which trains both.
 
 ### 7.4 fp16 storage, fp32 compute for the inference kernels
 - Proposed in FUTURE_WORK §2: the segmenter is memory-bound, and fp16 didn't change solo recall.
