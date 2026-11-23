@@ -467,6 +467,16 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
   End to end: leaked logo pixels 17.1% → 15.1%, flicker IoU 0.77 → 0.82, over-masking 0.26 → 0.32 of logo area, at ~0.7 ms per frame.
 - **Status:** in force on branch `flow-lock`.
 
+### 4.4a The flow lock locks only named brands, and re-checks
+- **When:** 2026-11-23. **By:** user: "as long as we don't carry forward the 'unknown branding' label frame to frame i think we're OK ... we definitely have the compute bandwidth ... for re-checking locked segments".
+- **Why:** end to end on a held-out ad (Tide), the closed-loop pipeline masked 11.9% of the frame, against 4.9% for the old pipeline. A one-change-at-a-time diagnosis (`scripts/diag_overmask.sh`) traced it to the flow lock (lock off: 4.7%); bias 0 gave 8.8%, and hull merging, the segmenter threshold and a top-8 cap barely mattered. The lock turned every false "unknown branding" verdict on clothing or skin into a mask lasting seconds. The per-frame evaluation (0.68 false masks per frame) could not see this.
+- **What** (flow modes only; `--track block` unchanged):
+  - only named-brand verdicts lock;
+  - a track whose latest verdict is unknown branding is re-classified every frame, and that latest verdict alone decides (no majority, no mask hold);
+  - locked tracks are re-checked every 5 frames while seen; 2 "not branding" verdicts in a row unlock them, and a different named brand relabels them.
+- **Result** (Tide): masked area 11.9% → 7.2% of the frame, unknown-branding masks 9,283 → 2,229, the real Tide logo still covered (1,908 Tide masks, from 1,876). The user: "fixed version is a LOT better".
+- **Status:** in force (`--lock-recheck 5 --lock-unlock-strikes 2 --unknown-reclassify 1`).
+
 ### 4.5 Never delay classification to smooth frame times
 - **When:** 2026-11-19. **By:** user.
 - **What:**
