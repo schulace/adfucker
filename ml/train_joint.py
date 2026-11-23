@@ -71,8 +71,7 @@ SUPER = 2  # crops are sampled at SUPER x 48 and area-averaged down (antialiasin
 KIND_POS, KIND_UNK, KIND_NB = 0, 1, 2
 
 
-def log(msg):
-    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
+from dash import log  # noqa: E402  (logfmt records for the claudash relay)
 
 
 # ---------------------------------------------------------------- data
@@ -451,7 +450,8 @@ def main():
     cls = load_cls(a.cls, dev)
     if a.eval_only:
         res, pics = evaluate(seg, cls, hier, held, a, dev, nb, preview)
-        log("eval " + json.dumps(res))
+        emit(**{k: v for k, v in res.items() if isinstance(v, (int, float))})
+        log("eval done", out=str(out / "eval.json"))
         (out / "eval.json").write_text(json.dumps({"args": vars(a), **res}, indent=1))
         sheet(pics).save(out / "previews" / "eval.png")
         return
@@ -481,7 +481,7 @@ def main():
         log(f"resumed after epoch {ep0}")
     else:
         res, pics = evaluate(seg, cls, hier, held, a, dev, nb, preview)
-        log("epoch   0 (start) " + " ".join(f"{k} {v:.3f}" for k, v in res.items() if isinstance(v, float)))
+        emit(epoch=0, epoch_total=a.epochs, step=0, step_total=a.epochs * a.steps, **{k: v for k, v in res.items() if isinstance(v, (int, float))})
         sheet(pics).save(out / "previews" / "ep000.png")
         hist.append({"epoch": 0, **res})
     rng = np.random.default_rng(a.seed + ep0)
@@ -583,8 +583,6 @@ def main():
         rec = {"epoch": ep + 1, "loss": L[0], "bce": L[1], "tversky": L[2], "cls": L[3], "kd": L[4],
                "crops_per_step": n_crops / a.steps, "seconds": el, **res}
         hist.append(rec)
-        log(f"epoch {ep + 1:3d} loss {L[0]:.3f} (bce {L[1]:.3f} tv {L[2]:.3f} cls {L[3]:.3f} kd {L[4]:.3f}, "
-            f"{n_crops / a.steps:.0f} crops/step) | " + " ".join(f"{k} {v:.3f}" for k, v in res.items() if isinstance(v, float)) + f" | {el:.0f}s")
         emit(epoch=ep + 1, epoch_total=a.epochs, step=step, step_total=total, **{k: v for k, v in rec.items() if k != "epoch" and isinstance(v, (int, float))})
         sheet(pics).save(out / "previews" / f"ep{ep + 1:03d}.png")
         state = {"seg": seg.state_dict(), "cls": cls.state_dict(), "cls_arch": cls.arch, "nv": cls.nv, "arch": seg.arch,

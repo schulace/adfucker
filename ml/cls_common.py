@@ -25,8 +25,7 @@ KIND_POS, KIND_UNK, KIND_FOOT, KIND_LOOK = 0, 1, 2, 3
 SURFACES = ["flat", "cylinder", "cloth"]
 
 
-def log(msg):
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+from dash import log  # noqa: E402,F401  (logfmt records for the claudash relay)
 
 
 # ---------------------------------------------------------------- labels

@@ -200,8 +200,6 @@ def main():
         v = validate(model, hier, val, n_in)
         gpu.take()  # drop validation samples
         hist.append({"epoch": ep + 1, "loss": tot / cnt, "gpu_util": util, **v})
-        log(f"epoch {ep + 1:3d} loss {tot / cnt:.4f} | " + " ".join(f"{k} {x:.3f}" for k, x in v.items())
-            + f" | GPU {util:.0f}% ({ns} samples) {time.time() - t0:.1f}s")
         emit(epoch=ep + 1, epoch_total=a.epochs, step=step, step_total=total, loss=tot / cnt, gpu_util=util,
              epoch_s=time.time() - t0, **v)
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "g": g.get_state(), "gperm": gperm.get_state(),

@@ -52,8 +52,7 @@ FIELDS = {"kind": np.int8, "brand": np.int16, "split": np.int8, "video": np.int1
           "shape_px": np.float32, "slug": np.int16, "offset": np.int8, "scale": np.float32}
 
 
-def log(msg):
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+from dash import log  # noqa: E402  (logfmt records for the claudash relay)
 
 
 def probe(path):

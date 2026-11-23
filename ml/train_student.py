@@ -396,8 +396,6 @@ def main():
         L = (sums / cnt).tolist()
         hist.append({"epoch": ep + 1, "loss": L[0], "hard": L[1], "kd": L[2], "emb": L[3], "gpu_util": util,
                      "seconds": el, **v})
-        log(f"epoch {ep + 1:3d} loss {L[0]:.4f} (hard {L[1]:.4f} kd {L[2]:.4f} emb {L[3]:.4f}) | "
-            + " ".join(f"{k} {x:.3f}" for k, x in v.items()) + f" | GPU {util:.0f}% ({ns} samples) {el:.1f}s")
         emit(epoch=ep + 1, epoch_total=a.epochs, step=step, step_total=total, loss=L[0], hard=L[1], kd=L[2], emb=L[3],
              gpu_util=util, epoch_s=el, **v)
         if a.max_steps and step >= a.max_steps:

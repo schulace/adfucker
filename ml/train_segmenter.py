@@ -37,8 +37,7 @@ PAD_H = 384
 SIZE_BINS = ((0, 40), (40, 80), (80, 200), (200, 1e9))
 
 
-def log(msg):
-    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
+from dash import log  # noqa: E402  (logfmt records for the claudash relay)
 
 
 class GpuUtil:
