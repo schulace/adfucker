@@ -132,6 +132,12 @@ gpu_lock_acquire() {
     d=$(gpu_lock_dir) || return 0
     # Written for callers under `set -e`: no bare failing command substitutions or && chains.
     local age
+    # The parent (logs/) is gitignored and missing in a fresh worktree: without it mkdir fails forever
+    # and the loop below would wait silently while the caller holds the claudash GPU lease.
+    if ! mkdir -p "$(dirname "$d")"; then
+        echo "GPU lock: cannot create $(dirname "$d")" >&2
+        return 1
+    fi
     until mkdir "$d" 2>/dev/null; do
         owner=$(cat "$d/owner" 2>/dev/null || true)
         pid=${owner%% *}
