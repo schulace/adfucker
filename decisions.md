@@ -597,7 +597,8 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
 - **What:**
   - run2's per-frame logic moved out of `crates/cli` into `crates/engine` (`Engine::frame`, a state machine over tracks and locks). Native run2 and the extension (`crates/web`) run the same code.
   - Every GPU read-back on the frame path (segmenter maps, classifier scores, optical flow, block matching) is written once, as an `async fn`; native calls it through `brandmask_gpu::block_on` (pollster, which is what CubeCL's own blocking reads do), the browser awaits it.
-  - The gate: native run2's detections.jsonl and every mask PNG stay byte-identical to `data/bin/brandmask-e2e.exe` on held-out clips (`scripts/engine_parity.sh`; result in reports/web_extension.md §7).
+  - The gate: native run2's detections.jsonl and every mask PNG stay byte-identical to `data/bin/brandmask-e2e.exe` on held-out clips (`scripts/engine_parity.sh`). Passed: 3 clips, 1,970 frames, 13,310 detection lines, 0 mask PNGs differing (reports/web_extension.md §7.1).
+  - GPU kernels with barriers must keep them in uniform control flow (WGSL uniformity analysis): the LK flow kernel's convergence exit made WebGPU drop the pipeline silently; its loop now runs all iterations with gated updates, natively byte-identical (§7.2).
 - **Instead of:** a JS reimplementation of tracks/policy/hulls (logic twice), or a worker-based port.
 - **Status:** in force.
 
