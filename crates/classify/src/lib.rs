@@ -29,8 +29,8 @@ pub mod weights;
 
 pub use burn_gpu::BurnGpu;
 pub use classifier::{Classifier, LevelConfig, DEFAULT_MODEL_DIR};
-pub use crops::{crop_square, CropSquare, GpuCropper};
-pub use head::{Decision, Head, Label, LevelHead, Scores};
+pub use crops::{crop_square, CropSquare, Deskew, GpuCropper};
+pub use head::{biased_brand_argmax, Decision, Head, Label, LevelHead, Scores};
 pub use levels::{BrandGroups, Grouping, Labels, Level};
 pub use model::{CropBatch, EmbedModel, Embeddings};
 pub use student::{ConvMode, StudentNet};

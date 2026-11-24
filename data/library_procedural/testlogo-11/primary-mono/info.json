@@ -1,0 +1,17 @@
+{
+  "brand": "testlogo-11",
+  "variant": "primary-mono",
+  "kind": "mono",
+  "width": 813,
+  "height": 331,
+  "texture": {
+    "corners": 0,
+    "corner_density": 0.0,
+    "grad_energy": 0.0,
+    "route": "shape"
+  },
+  "views": 18,
+  "keypoints": 0,
+  "edge_templates": 576,
+  "extractor": "orb-lite"
+}

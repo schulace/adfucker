@@ -1,0 +1,7 @@
+brand = "testlogo-05"
+variant = "primary"
+kind = "primary"
+display_name = "Procedural test logo 5"
+licence = "generated (brandmask synth-logos)"
+no_generated_variants = false
+manual_mask = false

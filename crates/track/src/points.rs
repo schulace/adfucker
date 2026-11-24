@@ -55,6 +55,11 @@ fn in_frame(p: &Pt, w: u32, h: u32, margin: f64) -> bool {
 /// border). Small regions get a finer grid, down to one point per pixel.
 pub fn region_points(polys: &[Vec<Pt>], w: u32, h: u32, max: usize) -> Vec<Pt> {
     let Some(b) = bounds(polys) else { return Vec::new() };
+    // Only the part inside the frame is sampled (a mask far outside it would grid forever).
+    let b = [b[0].max(0.0), b[1].max(0.0), b[2].min(w as f64 - 1.0), b[3].min(h as f64 - 1.0)];
+    if b[0] > b[2] || b[1] > b[3] {
+        return Vec::new();
+    }
     let area: f64 = polys.iter().map(|p| signed_area(p).abs()).sum::<f64>().max(1.0);
     let mut step = (area / max.max(1) as f64).sqrt().max(1.0);
     loop {

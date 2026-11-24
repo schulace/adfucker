@@ -3,6 +3,7 @@
 mod bg_ignore;
 mod classify;
 mod compose;
+mod flow_lock;
 mod inputs;
 mod npz;
 mod seg_pack;
@@ -33,6 +34,7 @@ use brandmask_synth::{run_synth, ClipBackground, SynthConfig, SynthTemplate};
 
 use crate::classify::ClassifyOptions;
 use crate::inputs::resolve_inputs;
+use crate::flow_lock::{TrackMode, TrackModel};
 
 #[derive(Parser)]
 #[command(name = "brandmask", version, about = "Detect and mask known brand logos in video (classical CV)")]
@@ -264,6 +266,10 @@ enum Cmd {
         /// Most crops classified per frame (new tracks first; the rest wait).
         #[arg(long, default_value_t = 16)]
         max_classify: usize,
+        /// Keep only each frame's N segments with the highest peak probability; the rest are dropped,
+        /// not deferred (0 = keep all). The closed-loop model's operating point was measured with 8.
+        #[arg(long, default_value_t = 0)]
+        top_segments: usize,
         /// Masked pieces with the same verdict at most this x their short side apart share one
         /// hull (letters of a wordmark; 0 = one hull per segment).
         #[arg(long, default_value_t = 0.6)]
@@ -282,9 +288,36 @@ enum Cmd {
         /// Frames a masked track stays masked after its decision flips (0 = off).
         #[arg(long, default_value_t = 2)]
         mask_hold: usize,
-        /// Carry only tracks masked in at least this many consecutive frames.
+        /// Carry only tracks masked in at least this many consecutive frames (flow modes: lock
+        /// them).
         #[arg(long, default_value_t = 3)]
         carry_min_streak: usize,
+        /// How masked logos are followed: region / region-kp (optical flow; locked tracks stay
+        /// masked until they leave the frame), auto (region-kp, region while over
+        /// --frame-budget-ms) or block (block-matched carry for --carry-frames, re-classified).
+        #[arg(long, value_enum, default_value_t = TrackMode::RegionKp)]
+        track: TrackMode,
+        /// Motion model of the flow modes. Affine by default: on the long synth sets it had the
+        /// best recall and mask stability and the cheapest fit (reports/flow_run2.md).
+        #[arg(long, value_enum, default_value_t = TrackModel::Affine)]
+        track_model: TrackModel,
+        /// Frame-time budget for --track auto (ms).
+        #[arg(long, default_value_t = 33.3)]
+        frame_budget_ms: f64,
+        /// A locked logo the segmenter misses is dropped after this many frames of untrusted flow
+        /// since the segmenter last saw it.
+        #[arg(long, default_value_t = 5)]
+        track_lost: usize,
+        /// Flow modes: re-classify a locked logo every this many frames while the segmenter sees it
+        /// (0 = never); --lock-unlock-strikes "not branding" verdicts in a row unlock it.
+        #[arg(long, default_value_t = 5)]
+        lock_recheck: usize,
+        #[arg(long, default_value_t = 2)]
+        lock_unlock_strikes: usize,
+        /// Re-classify a track whose latest verdict is unknown branding every this many frames (such
+        /// tracks are never locked and their verdict is never carried).
+        #[arg(long, default_value_t = 1)]
+        unknown_reclassify: usize,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -341,10 +374,12 @@ struct ClassifierArgs {
     #[arg(long, default_value = DEFAULT_GROUPS_FILE)]
     groups: PathBuf,
     /// Reject threshold on the decided group's probability (default: the head's calibrated one).
+    /// Not used when the head sets not_branding_bias (the biased argmax decides).
     #[arg(long)]
     threshold: Option<f32>,
     /// A crop that is not an accepted group counts as unknown branding (masked by default) when
-    /// 1 - P(not branding) is at least this (default: the head's `branding_mass`; > 1 = off).
+    /// 1 - P(not branding) is at least this (default: the head's `branding_mass`, off when the head
+    /// sets not_branding_bias; > 1 = off).
     #[arg(long)]
     branding_mass: Option<f32>,
 }
@@ -452,6 +487,7 @@ fn main() -> Result<()> {
                 margin_frac: 0.04,
                 merge_gap_frac: 0.0,
                 max_classify_per_frame: 16,
+                top_segments: 0,
                 // run2's mask shapes; no carry-forward or decision hold (single short clips)
                 group_gap_frac: 0.6,
                 hull_fill_frac: 0.35,
@@ -459,6 +495,13 @@ fn main() -> Result<()> {
                 carry_max_mad: 20.0,
                 mask_hold: 0,
                 carry_min_streak: 3,
+                track_mode: TrackMode::Block,
+                track_model: TrackModel::Homography,
+                frame_budget_ms: 33.3,
+                track_lost: 5,
+                lock_recheck: 0,
+                lock_unlock_strikes: 2,
+                unknown_reclassify: 15,
             };
             let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
             bg_ignore::cmd_bg_ignore(&sets, &models, &opts, &mut |m| stamp(m))
@@ -499,7 +542,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, lock_recheck, lock_unlock_strikes, unknown_reclassify, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -518,12 +561,20 @@ fn main() -> Result<()> {
                 margin_frac: 0.04,
                 merge_gap_frac: merge_gap,
                 max_classify_per_frame: max_classify,
+                top_segments,
                 group_gap_frac: group_gap,
                 hull_fill_frac: hull_fill,
                 carry_frames,
                 carry_max_mad,
                 mask_hold,
                 carry_min_streak,
+                track_mode: track,
+                track_model,
+                frame_budget_ms,
+                track_lost,
+                lock_recheck,
+                lock_unlock_strikes,
+                unknown_reclassify,
             };
             let inputs = resolve_inputs(&input, &out)?;
             let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();

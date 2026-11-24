@@ -1,0 +1,185 @@
+]7700;claudash:44d06260c4c334a1:begin]7700;claudash:44d06260c4c334a1:begin[2026-11-23 20:17:49] held-out frames: 995 (52 s)
+[2026-11-23 20:26:46] train frames: 7431 (9.6 GB, 537 s)
+epoch=0 epoch_total=20 step=0 step_total=8000 found=0.801429 masked=0.763571 brand_ok=0.381895 small_masked=0.619048 false_masks_per_frame=2.24523 regions_per_frame=7.0995 logos=1400 brand_logos=707
+step=50 step_total=8000 train_loss=1.02132 train_cls=0.554576
+step=100 step_total=8000 train_loss=1.59583 train_cls=0.704406
+step=150 step_total=8000 train_loss=0.776678 train_cls=0.368143
+step=200 step_total=8000 train_loss=1.40514 train_cls=0.794896
+step=250 step_total=8000 train_loss=1.48379 train_cls=0.804077
+step=300 step_total=8000 train_loss=0.832012 train_cls=0.368835
+step=350 step_total=8000 train_loss=0.991497 train_cls=0.440534
+step=400 step_total=8000 train_loss=1.07525 train_cls=0.526108
+epoch=1 epoch_total=20 step=400 step_total=8000 loss=1.25966 bce=0.0965707 tversky=0.226593 cls=0.724568 kd=0.423864 crops_per_step=55.4325 seconds=111.282 found=0.842857 masked=0.45 brand_ok=0.381895 small_masked=0.280423 false_masks_per_frame=0.190955 regions_per_frame=6.87839 logos=1400 brand_logos=707
+step=450 step_total=8000 train_loss=1.05619 train_cls=0.436364
+step=500 step_total=8000 train_loss=1.26871 train_cls=0.768486
+step=550 step_total=8000 train_loss=2.21816 train_cls=1.55615
+step=600 step_total=8000 train_loss=1.12369 train_cls=0.658633
+step=650 step_total=8000 train_loss=0.823374 train_cls=0.417987
+step=700 step_total=8000 train_loss=0.761298 train_cls=0.333701
+step=750 step_total=8000 train_loss=1.38475 train_cls=0.841673
+step=800 step_total=8000 train_loss=1.12113 train_cls=0.445752
+epoch=2 epoch_total=20 step=800 step_total=8000 loss=1.06954 bce=0.0950471 tversky=0.215925 cls=0.539302 kd=0.438539 crops_per_step=53.445 seconds=105.898 found=0.835714 masked=0.674286 brand_ok=0.340877 small_masked=0.470899 false_masks_per_frame=0.525628 regions_per_frame=6.67739 logos=1400 brand_logos=707
+step=850 step_total=8000 train_loss=0.943586 train_cls=0.287871
+step=900 step_total=8000 train_loss=0.887744 train_cls=0.363478
+step=950 step_total=8000 train_loss=0.96372 train_cls=0.456141
+step=1000 step_total=8000 train_loss=0.710653 train_cls=0.22472
+step=1050 step_total=8000 train_loss=1.07782 train_cls=0.681321
+step=1100 step_total=8000 train_loss=1.11742 train_cls=0.701674
+step=1150 step_total=8000 train_loss=1.00883 train_cls=0.527456
+step=1200 step_total=8000 train_loss=1.50577 train_cls=0.944497
+epoch=3 epoch_total=20 step=1200 step_total=8000 loss=1.0104 bce=0.0842071 tversky=0.200764 cls=0.498513 kd=0.453841 crops_per_step=53.2925 seconds=107.199 found=0.830714 masked=0.547857 brand_ok=0.360679 small_masked=0.460317 false_masks_per_frame=0.215075 regions_per_frame=6.4804 logos=1400 brand_logos=707
+step=1250 step_total=8000 train_loss=0.748194 train_cls=0.497487
+step=1300 step_total=8000 train_loss=1.12805 train_cls=0.463408
+step=1350 step_total=8000 train_loss=0.648713 train_cls=0.212068
+step=1400 step_total=8000 train_loss=1.38296 train_cls=0.803934
+step=1450 step_total=8000 train_loss=1.14907 train_cls=0.58728
+step=1500 step_total=8000 train_loss=1.45498 train_cls=0.879652
+step=1550 step_total=8000 train_loss=1.08488 train_cls=0.485574
+step=1600 step_total=8000 train_loss=0.672428 train_cls=0.200994
+epoch=4 epoch_total=20 step=1600 step_total=8000 loss=0.981734 bce=0.0908237 tversky=0.204211 cls=0.454792 kd=0.463814 crops_per_step=52.4175 seconds=105.167 found=0.856429 masked=0.622857 brand_ok=0.438472 small_masked=0.529101 false_masks_per_frame=0.315578 regions_per_frame=6.55176 logos=1400 brand_logos=707
+step=1650 step_total=8000 train_loss=1.43081 train_cls=0.924196
+step=1700 step_total=8000 train_loss=1.05255 train_cls=0.514653
+step=1750 step_total=8000 train_loss=0.628092 train_cls=0.255446
+step=1800 step_total=8000 train_loss=0.82865 train_cls=0.318346
+step=1850 step_total=8000 train_loss=0.545807 train_cls=0.196524
+step=1900 step_total=8000 train_loss=0.712308 train_cls=0.247443
+step=1950 step_total=8000 train_loss=0.995568 train_cls=0.412121
+step=2000 step_total=8000 train_loss=1.08617 train_cls=0.593448
+epoch=5 epoch_total=20 step=2000 step_total=8000 loss=0.954 bce=0.0875774 tversky=0.206794 cls=0.431735 kd=0.455789 crops_per_step=52.76 seconds=106.021 found=0.865714 masked=0.624286 brand_ok=0.404526 small_masked=0.492063 false_masks_per_frame=0.282412 regions_per_frame=6.68844 logos=1400 brand_logos=707
+step=2050 step_total=8000 train_loss=0.942967 train_cls=0.486055
+step=2100 step_total=8000 train_loss=2.10257 train_cls=1.44759
+step=2150 step_total=8000 train_loss=0.978052 train_cls=0.529912
+step=2200 step_total=8000 train_loss=1.06667 train_cls=0.475636
+step=2250 step_total=8000 train_loss=1.1224 train_cls=0.56759
+step=2300 step_total=8000 train_loss=0.712034 train_cls=0.262415
+step=2350 step_total=8000 train_loss=1.36542 train_cls=0.711812
+step=2400 step_total=8000 train_loss=0.856664 train_cls=0.396118
+epoch=6 epoch_total=20 step=2400 step_total=8000 loss=0.914503 bce=0.0841798 tversky=0.192144 cls=0.409256 kd=0.457845 crops_per_step=51.24 seconds=104.336 found=0.849286 masked=0.623571 brand_ok=0.435644 small_masked=0.470899 false_masks_per_frame=0.340704 regions_per_frame=6.35879 logos=1400 brand_logos=707
+step=2450 step_total=8000 train_loss=1.02222 train_cls=0.558839
+step=2500 step_total=8000 train_loss=0.551545 train_cls=0.1831
+step=2550 step_total=8000 train_loss=0.777429 train_cls=0.25297
+step=2600 step_total=8000 train_loss=0.838097 train_cls=0.348791
+step=2650 step_total=8000 train_loss=0.638249 train_cls=0.254919
+step=2700 step_total=8000 train_loss=0.909822 train_cls=0.434688
+step=2750 step_total=8000 train_loss=0.481611 train_cls=0.17809
+step=2800 step_total=8000 train_loss=0.724107 train_cls=0.401736
+epoch=7 epoch_total=20 step=2800 step_total=8000 loss=0.896039 bce=0.0847761 tversky=0.193359 cls=0.389947 kd=0.455915 crops_per_step=51.995 seconds=105.812 found=0.861429 masked=0.687857 brand_ok=0.407355 small_masked=0.539683 false_masks_per_frame=0.394975 regions_per_frame=6.61407 logos=1400 brand_logos=707
+step=2850 step_total=8000 train_loss=0.661331 train_cls=0.290688
+step=2900 step_total=8000 train_loss=0.772297 train_cls=0.357097
+step=2950 step_total=8000 train_loss=0.906014 train_cls=0.287482
+step=3000 step_total=8000 train_loss=0.497591 train_cls=0.110103
+step=3050 step_total=8000 train_loss=1.02276 train_cls=0.493896
+step=3100 step_total=8000 train_loss=0.603863 train_cls=0.160448
+step=3150 step_total=8000 train_loss=1.10613 train_cls=0.53169
+step=3200 step_total=8000 train_loss=0.675314 train_cls=0.250817
+epoch=8 epoch_total=20 step=3200 step_total=8000 loss=0.865755 bce=0.0797598 tversky=0.193175 cls=0.367495 kd=0.450651 crops_per_step=52.1425 seconds=104.692 found=0.834286 masked=0.530714 brand_ok=0.404526 small_masked=0.380952 false_masks_per_frame=0.161809 regions_per_frame=6.47839 logos=1400 brand_logos=707
+step=3250 step_total=8000 train_loss=0.638006 train_cls=0.190833
+step=3300 step_total=8000 train_loss=0.811797 train_cls=0.400583
+step=3350 step_total=8000 train_loss=0.574015 train_cls=0.200635
+step=3400 step_total=8000 train_loss=0.546034 train_cls=0.18517
+step=3450 step_total=8000 train_loss=0.591111 train_cls=0.165774
+step=3500 step_total=8000 train_loss=0.713478 train_cls=0.223703
+step=3550 step_total=8000 train_loss=1.06274 train_cls=0.616093
+step=3600 step_total=8000 train_loss=0.515195 train_cls=0.0832294
+epoch=9 epoch_total=20 step=3600 step_total=8000 loss=0.822148 bce=0.077351 tversky=0.183982 cls=0.343552 kd=0.434527 crops_per_step=51.7725 seconds=106.299 found=0.837143 masked=0.672857 brand_ok=0.429986 small_masked=0.560847 false_masks_per_frame=0.334673 regions_per_frame=6.23417 logos=1400 brand_logos=707
+step=3650 step_total=8000 train_loss=1.07442 train_cls=0.490371
+step=3700 step_total=8000 train_loss=1.34536 train_cls=0.724107
+step=3750 step_total=8000 train_loss=0.742235 train_cls=0.273661
+step=3800 step_total=8000 train_loss=0.622395 train_cls=0.120378
+step=3850 step_total=8000 train_loss=0.546828 train_cls=0.0877363
+step=3900 step_total=8000 train_loss=0.735982 train_cls=0.358534
+step=3950 step_total=8000 train_loss=0.928079 train_cls=0.457548
+step=4000 step_total=8000 train_loss=0.585175 train_cls=0.212653
+epoch=10 epoch_total=20 step=4000 step_total=8000 loss=0.798032 bce=0.0771929 tversky=0.184895 cls=0.321541 kd=0.428806 crops_per_step=51.0075 seconds=104.446 found=0.848571 masked=0.59 brand_ok=0.455446 small_masked=0.449735 false_masks_per_frame=0.21407 regions_per_frame=6.54372 logos=1400 brand_logos=707
+step=4050 step_total=8000 train_loss=0.452229 train_cls=0.0766386
+step=4100 step_total=8000 train_loss=0.981273 train_cls=0.597429
+step=4150 step_total=8000 train_loss=1.16206 train_cls=0.540186
+step=4200 step_total=8000 train_loss=0.461647 train_cls=0.164106
+step=4250 step_total=8000 train_loss=0.569318 train_cls=0.234579
+step=4300 step_total=8000 train_loss=0.58141 train_cls=0.140553
+step=4350 step_total=8000 train_loss=0.857445 train_cls=0.371446
+step=4400 step_total=8000 train_loss=1.49825 train_cls=0.935089
+epoch=11 epoch_total=20 step=4400 step_total=8000 loss=0.756165 bce=0.0741533 tversky=0.182271 cls=0.28811 kd=0.423259 crops_per_step=51.4275 seconds=106.143 found=0.837857 masked=0.621429 brand_ok=0.439887 small_masked=0.481481 false_masks_per_frame=0.196985 regions_per_frame=6.1799 logos=1400 brand_logos=707
+step=4450 step_total=8000 train_loss=0.668598 train_cls=0.313295
+step=4500 step_total=8000 train_loss=0.705087 train_cls=0.252117
+step=4550 step_total=8000 train_loss=0.900279 train_cls=0.302468
+step=4600 step_total=8000 train_loss=0.813244 train_cls=0.398731
+step=4650 step_total=8000 train_loss=0.42621 train_cls=0.0829668
+step=4700 step_total=8000 train_loss=0.839279 train_cls=0.290181
+step=4750 step_total=8000 train_loss=0.96465 train_cls=0.229221
+step=4800 step_total=8000 train_loss=0.920151 train_cls=0.310706
+epoch=12 epoch_total=20 step=4800 step_total=8000 loss=0.735399 bce=0.0788155 tversky=0.179015 cls=0.274843 kd=0.40545 crops_per_step=51.385 seconds=104.622 found=0.830714 masked=0.628571 brand_ok=0.428571 small_masked=0.486772 false_masks_per_frame=0.209045 regions_per_frame=6.38794 logos=1400 brand_logos=707
+step=4850 step_total=8000 train_loss=0.689588 train_cls=0.228626
+step=4900 step_total=8000 train_loss=0.920661 train_cls=0.477489
+step=4950 step_total=8000 train_loss=0.468201 train_cls=0.132578
+step=5000 step_total=8000 train_loss=0.957163 train_cls=0.29982
+step=5050 step_total=8000 train_loss=1.09185 train_cls=0.478582
+step=5100 step_total=8000 train_loss=0.579916 train_cls=0.131833
+step=5150 step_total=8000 train_loss=0.595949 train_cls=0.227711
+step=5200 step_total=8000 train_loss=0.574744 train_cls=0.168244
+epoch=13 epoch_total=20 step=5200 step_total=8000 loss=0.707847 bce=0.069907 tversky=0.172254 cls=0.263331 kd=0.40471 crops_per_step=50.0325 seconds=105.868 found=0.846429 masked=0.704286 brand_ok=0.429986 small_masked=0.57672 false_masks_per_frame=0.365829 regions_per_frame=6.32563 logos=1400 brand_logos=707
+step=5250 step_total=8000 train_loss=1.02235 train_cls=0.474165
+step=5300 step_total=8000 train_loss=0.524605 train_cls=0.228525
+step=5350 step_total=8000 train_loss=0.504624 train_cls=0.107178
+step=5400 step_total=8000 train_loss=0.756578 train_cls=0.261842
+step=5450 step_total=8000 train_loss=0.655881 train_cls=0.13948
+step=5500 step_total=8000 train_loss=0.735984 train_cls=0.151756
+step=5550 step_total=8000 train_loss=1.16603 train_cls=0.625745
+step=5600 step_total=8000 train_loss=0.818155 train_cls=0.4565
+epoch=14 epoch_total=20 step=5600 step_total=8000 loss=0.696995 bce=0.0780692 tversky=0.170605 cls=0.248555 kd=0.399532 crops_per_step=51.64 seconds=104.06 found=0.856429 masked=0.675714 brand_ok=0.452617 small_masked=0.550265 false_masks_per_frame=0.239196 regions_per_frame=6.35176 logos=1400 brand_logos=707
+step=5650 step_total=8000 train_loss=0.555737 train_cls=0.127705
+step=5700 step_total=8000 train_loss=0.575467 train_cls=0.135683
+step=5750 step_total=8000 train_loss=0.701785 train_cls=0.265136
+step=5800 step_total=8000 train_loss=0.504677 train_cls=0.121969
+step=5850 step_total=8000 train_loss=0.571789 train_cls=0.230011
+step=5900 step_total=8000 train_loss=0.61091 train_cls=0.137169
+step=5950 step_total=8000 train_loss=0.514731 train_cls=0.146404
+step=6000 step_total=8000 train_loss=0.974461 train_cls=0.48482
+epoch=15 epoch_total=20 step=6000 step_total=8000 loss=0.667155 bce=0.076548 tversky=0.166678 cls=0.227296 kd=0.393265 crops_per_step=51.33 seconds=105.987 found=0.845714 masked=0.620714 brand_ok=0.442716 small_masked=0.486772 false_masks_per_frame=0.176884 regions_per_frame=6.33166 logos=1400 brand_logos=707
+step=6050 step_total=8000 train_loss=0.629515 train_cls=0.210109
+step=6100 step_total=8000 train_loss=0.541493 train_cls=0.0834804
+step=6150 step_total=8000 train_loss=0.411797 train_cls=0.0842221
+step=6200 step_total=8000 train_loss=0.805692 train_cls=0.153864
+step=6250 step_total=8000 train_loss=0.680172 train_cls=0.251294
+step=6300 step_total=8000 train_loss=1.1636 train_cls=0.612545
+step=6350 step_total=8000 train_loss=0.718516 train_cls=0.207663
+step=6400 step_total=8000 train_loss=0.540148 train_cls=0.106009
+epoch=16 epoch_total=20 step=6400 step_total=8000 loss=0.673867 bce=0.0722105 tversky=0.181803 cls=0.226816 kd=0.386076 crops_per_step=51.63 seconds=104.965 found=0.839286 masked=0.621429 brand_ok=0.44413 small_masked=0.497354 false_masks_per_frame=0.196985 regions_per_frame=6.33166 logos=1400 brand_logos=707
+step=6450 step_total=8000 train_loss=0.516902 train_cls=0.146419
+step=6500 step_total=8000 train_loss=0.769745 train_cls=0.0629011
+step=6550 step_total=8000 train_loss=0.593345 train_cls=0.111514
+step=6600 step_total=8000 train_loss=0.428824 train_cls=0.0951871
+step=6650 step_total=8000 train_loss=0.637564 train_cls=0.187408
+step=6700 step_total=8000 train_loss=0.985809 train_cls=0.520819
+step=6750 step_total=8000 train_loss=1.07618 train_cls=0.533815
+step=6800 step_total=8000 train_loss=1.05845 train_cls=0.204641
+epoch=17 epoch_total=20 step=6800 step_total=8000 loss=0.658752 bce=0.0717792 tversky=0.171064 cls=0.224415 kd=0.382986 crops_per_step=51.145 seconds=107.535 found=0.836429 masked=0.597857 brand_ok=0.463932 small_masked=0.47619 false_masks_per_frame=0.167839 regions_per_frame=6.37789 logos=1400 brand_logos=707
+step=6850 step_total=8000 train_loss=0.567048 train_cls=0.174782
+step=6900 step_total=8000 train_loss=0.607297 train_cls=0.100998
+step=6950 step_total=8000 train_loss=0.501542 train_cls=0.105112
+step=7000 step_total=8000 train_loss=0.362186 train_cls=0.0754973
+step=7050 step_total=8000 train_loss=0.630584 train_cls=0.135394
+step=7100 step_total=8000 train_loss=0.608156 train_cls=0.155642
+step=7150 step_total=8000 train_loss=0.49697 train_cls=0.126065
+step=7200 step_total=8000 train_loss=0.61627 train_cls=0.252215
+epoch=18 epoch_total=20 step=7200 step_total=8000 loss=0.631923 bce=0.0719532 tversky=0.167382 cls=0.201382 kd=0.38241 crops_per_step=51.4025 seconds=104.638 found=0.834286 masked=0.635714 brand_ok=0.462518 small_masked=0.481481 false_masks_per_frame=0.19196 regions_per_frame=6.32563 logos=1400 brand_logos=707
+step=7250 step_total=8000 train_loss=0.819705 train_cls=0.433075
+step=7300 step_total=8000 train_loss=0.597678 train_cls=0.169949
+step=7350 step_total=8000 train_loss=0.619243 train_cls=0.138277
+step=7400 step_total=8000 train_loss=0.521843 train_cls=0.0638373
+step=7450 step_total=8000 train_loss=0.617615 train_cls=0.167523
+step=7500 step_total=8000 train_loss=0.699402 train_cls=0.240614
+step=7550 step_total=8000 train_loss=0.738018 train_cls=0.258398
+step=7600 step_total=8000 train_loss=0.829377 train_cls=0.424257
+epoch=19 epoch_total=20 step=7600 step_total=8000 loss=0.657895 bce=0.078109 tversky=0.177287 cls=0.214881 kd=0.375237 crops_per_step=51.9575 seconds=106.536 found=0.846429 masked=0.643571 brand_ok=0.45686 small_masked=0.47619 false_masks_per_frame=0.205025 regions_per_frame=6.35678 logos=1400 brand_logos=707
+step=7650 step_total=8000 train_loss=0.426764 train_cls=0.121264
+step=7700 step_total=8000 train_loss=0.820663 train_cls=0.241761
+step=7750 step_total=8000 train_loss=0.777707 train_cls=0.356462
+step=7800 step_total=8000 train_loss=0.869907 train_cls=0.191699
+step=7850 step_total=8000 train_loss=0.876328 train_cls=0.377081
+step=7900 step_total=8000 train_loss=0.721596 train_cls=0.279464
+step=7950 step_total=8000 train_loss=0.712223 train_cls=0.304879
+step=8000 step_total=8000 train_loss=0.594225 train_cls=0.107486
+epoch=20 epoch_total=20 step=8000 step_total=8000 loss=0.64946 bce=0.0743202 tversky=0.17257 cls=0.213261 kd=0.378618 crops_per_step=51.63 seconds=104.431 found=0.842857 masked=0.641429 brand_ok=0.45686 small_masked=0.518519 false_masks_per_frame=0.201005 regions_per_frame=6.31256 logos=1400 brand_logos=707
+[2026-11-23 21:08:22] done; best masked + brand_ok 1.134
+]7700;claudash:44d06260c4c334a1:end]7700;claudash:44d06260c4c334a1:end

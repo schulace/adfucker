@@ -4,6 +4,10 @@
 //! old ones every few frames, the policy decides per track, and the GPU masker fills the
 //! masked segments. No keyframes and no template matching.
 //!
+//! A track masked for a few frames in a row is *locked* (flow modes, [`TrackMode`]): it stays
+//! masked without re-classification, its mask follows the logo by optical flow while the
+//! segmenter misses it, until it leaves the frame or the flow loses it (crate::flow_lock).
+//!
 //! Output matches `brandmask run` (masks/, frames/ or masked.mp4, detections.jsonl,
 //! timing.json), so `brandmask eval` and scripts/demo_compare.sh work on it unchanged.
 
@@ -26,13 +30,16 @@ use brandmask_core::frame::Frame;
 use brandmask_core::video::{frame_name, open_source, FfmpegSink, PngDirSink, SourceOptions, VideoSink, VideoSource};
 #[cfg(doc)]
 use brandmask_core::video::MemorySource;
-use brandmask_core::warp::{Geometry, Homography, Similarity};
+use brandmask_core::warp::{Geometry, Homography, Similarity, Warp};
 use brandmask_gpu::{GpuBlockMatcher, GpuContext, GpuFill, GpuFrameOps, GpuGray, GpuMasker, GpuRgb, MaskJob, MaskPoly};
+use brandmask_track::tracker::TrackFrame;
+use brandmask_track::{Carried, Tracker, TrackerConfig};
 use brandmask_policy::log::{DetectionLog, DetectionRecord};
 use brandmask_policy::{Action, Profile, Subject};
 use brandmask_segment::{merge_fragments, Segment, SegmentConfig, Segmenter, MERGE_MIN_GAP_PX};
 
 use crate::classify::ClassifyOptions;
+use crate::flow_lock::{job_polys, plausible_acc, region_method, to_frame, warp_job, ModeSwitch, TrackMode, TrackModel};
 
 pub struct TwoStageOptions {
     pub fps: f64,
@@ -73,6 +80,47 @@ pub struct TwoStageOptions {
     /// Most crops classified per frame: new tracks first, then the stalest re-checks; the
     /// rest wait for later frames (keeps bursts of new tracks from spiking the frame time).
     pub max_classify_per_frame: usize,
+    /// Segments kept per frame: the ones with the highest peak probability; the rest are dropped this
+    /// frame, not deferred (0 = all). The closed-loop operating point (decisions.md 3.19) was measured
+    /// with the top 8.
+    pub top_segments: usize,
+    /// How masked tracks are followed between frames (flow modes lock them, see the module
+    /// docs; `block` is the earlier block-matched carry).
+    pub track_mode: TrackMode,
+    /// Motion model of the flow paths.
+    pub track_model: TrackModel,
+    /// `auto` track mode: frame-time budget (ms) above which tracking drops to plain region flow.
+    pub frame_budget_ms: f64,
+    /// A locked track the segmenter misses is dropped after this many frames of untrusted flow
+    /// (or of its mask being covered by another one) since the segmenter last saw it.
+    pub track_lost: usize,
+    /// Flow modes: a locked track the segmenter sees is classified again every this many frames
+    /// (0 = never); `lock_unlock_strikes` "not branding" verdicts in a row unlock it, a different named
+    /// brand relabels it.
+    pub lock_recheck: usize,
+    pub lock_unlock_strikes: usize,
+    /// A track whose latest verdict is unknown branding is classified again every this many frames
+    /// (it is never locked and its verdict is never carried: as it comes into focus the classifier
+    /// can name the brand or reject it).
+    pub unknown_reclassify: usize,
+}
+
+/// A locked track's mask: the mask of the last frame the segmenter saw it in (`anchor`), its
+/// accumulated motion since (`acc`, frame px), and the flow state.
+struct Lock {
+    brand: String,
+    anchor: MaskJob,
+    anchor_frame: usize,
+    acc: Homography,
+    /// Frames since the segmenter last saw it with untrusted flow, or with its mask covered by
+    /// another one.
+    lost: usize,
+    /// Last step's motion (tracking px): the prior of `region-kp`.
+    prior: Option<Homography>,
+    /// Points carried between steps (`region-kp`).
+    carried: Carried,
+    /// Re-checks in a row that said "not branding".
+    strikes: usize,
 }
 
 /// Classifications kept per track; the track's label is the majority of these.
@@ -159,12 +207,15 @@ struct Track {
     last_masked: Option<(usize, String)>,
     /// Consecutive frames (up to the last masked one) the track was masked with a segment.
     masked_streak: usize,
+    /// Set once the track was masked `carry_min_streak` frames in a row (flow modes).
+    lock: Option<Lock>,
 }
 
 impl Track {
     /// Majority label of the recent classifications (ties: the latest), with its mean
-    /// probability; accepted when most of those agreeing classifications were accepted.
-    fn verdict(&self) -> Option<(Decision, f32)> {
+    /// probability; accepted when most of those agreeing classifications were accepted. Without
+    /// `carry_unknown` (flow modes), a latest verdict of unknown branding stands alone.
+    fn verdict(&self, carry_unknown: bool) -> Option<(Decision, f32)> {
         let mut votes: HashMap<&str, (usize, f32, usize)> = HashMap::new();
         for d in &self.history {
             let e = votes.entry(d.name.as_str()).or_default();
@@ -173,6 +224,11 @@ impl Track {
             e.2 += d.accepted as usize;
         }
         let latest = self.history.last()?;
+        // Unknown branding is not carried: the latest classification alone decides (the next one, with
+        // the logo in better view, may name the brand or reject it).
+        if !carry_unknown && matches!(latest.label, Label::UnknownBranding) {
+            return Some((latest.clone(), latest.prob));
+        }
         let (name, &(n, p, acc)) = votes.iter().max_by_key(|(name, (n, _, _))| (*n, **name == latest.name.as_str()))?;
         let mut d = self.history.iter().rev().find(|d| d.name == *name)?.clone();
         d.accepted = acc * 2 > n;
@@ -306,6 +362,77 @@ fn group_masked(boxes: &[[f32; 4]], keys: &[Option<String>], gap_frac: f64) -> V
     out
 }
 
+/// One flow step (previous frame -> this one) of every locked track: accumulates each lock's
+/// motion and moves the track's box (so the segment matching sees it where it is now).
+/// Tracks of one group share one mask: it is measured once.
+#[allow(clippy::too_many_arguments)]
+fn step_locks(tracker: &Tracker, mode: TrackMode, model: TrackModel, prev: &TrackFrame, cur: &TrackFrame, tracks: &mut [Track], f: f64, rng: &mut brandmask_core::rng::Rng) -> Result<()> {
+    let kp = mode == TrackMode::RegionKp;
+    // One mask per distinct (anchor, anchor frame): the first locked track owning it.
+    let mut owners: Vec<usize> = Vec::new();
+    let mut owner_of: Vec<Option<usize>> = vec![None; tracks.len()];
+    for ti in 0..tracks.len() {
+        let (Some(l), Some(_)) = (&tracks[ti].lock, &tracks[ti].last_job) else { continue };
+        let k = owners.iter().position(|&o| {
+            let lo = tracks[o].lock.as_ref().unwrap();
+            lo.anchor_frame == l.anchor_frame && lo.anchor.roi == l.anchor.roi
+        });
+        owner_of[ti] = Some(match k {
+            Some(k) => k,
+            None => {
+                owners.push(ti);
+                owners.len() - 1
+            }
+        });
+    }
+    if owners.is_empty() {
+        return Ok(());
+    }
+    // Masks in the previous frame, at tracking resolution.
+    let masks: Vec<Vec<Vec<brandmask_core::geom::Pt>>> = owners
+        .iter()
+        .map(|&o| job_polys(tracks[o].last_job.as_ref().unwrap()).into_iter().map(|p| p.into_iter().map(|q| pt(q.x / f, q.y / f)).collect()).collect())
+        .collect();
+    let priors: Vec<Homography> = owners.iter().map(|&o| tracks[o].lock.as_ref().unwrap().prior.unwrap_or_else(Homography::identity)).collect();
+    let mut carried: Vec<Carried> = owners.iter().map(|&o| if kp { tracks[o].lock.as_ref().unwrap().carried.clone() } else { Carried::default() }).collect();
+    let steps = tracker.step(&region_method(model), prev, cur, &masks, kp.then_some(&priors[..]), if kp { Some(&mut carried[..]) } else { None }, rng)?;
+    for ti in 0..tracks.len() {
+        let Some(k) = owner_of[ti] else { continue };
+        let r = &steps[k];
+        let hf = to_frame(&r.h, f);
+        let t = &mut tracks[ti];
+        let l = t.lock.as_mut().unwrap();
+        l.carried = if kp { carried[k].clone() } else { Carried::default() };
+        if !r.ok {
+            // Untrusted (occluder, blur, coasting on the prior): the mask holds still. Applying
+            // a coasted motion compounds it frame after frame.
+            l.lost += 1;
+            continue;
+        }
+        let acc = hf.compose(&l.acc);
+        if !plausible_acc(&acc, &l.anchor) {
+            // Drifted or blown up since the segmenter last saw it: the lock ends.
+            t.lock = None;
+            t.last_job = None;
+            continue;
+        }
+        l.acc = acc;
+        l.prior = Some(r.h);
+        // The track's own box (its segment's, not the group's), moved.
+        let b = t.bbox;
+        let c = [pt(b[0] as f64, b[1] as f64), pt(b[2] as f64, b[1] as f64), pt(b[0] as f64, b[3] as f64), pt(b[2] as f64, b[3] as f64)].map(|p| hf.map(&p));
+        if c.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            t.bbox = [
+                c.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) as f32,
+                c.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) as f32,
+                c.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) as f32,
+                c.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) as f32,
+            ];
+        }
+    }
+    Ok(())
+}
+
 /// Policy for one track's verdict: (masked?, brand for the log, matching rule).
 fn decide(profile: &Profile, verdict: Option<&(Decision, f32)>, time_s: f64) -> (bool, String, Option<usize>) {
     let Some((d, _)) = verdict else { return (false, "unclassified".into(), None) };
@@ -335,6 +462,7 @@ pub struct TwoStageModels {
     _gpu: BurnGpu,
     cls: Classifier,
     masker: GpuMasker,
+    tracker: Tracker,
     /// Wall-clock time of loading and warming up, in ms.
     pub load_ms: f64,
 }
@@ -350,20 +478,23 @@ impl TwoStageModels {
         cls.set_level(&opts.classify.level_config(opts.classify.level))?;
         let masker = GpuMasker::new(ctx.clone(), FEATHER_PX);
         let motion = GpuBlockMatcher::new(ctx.clone());
+        let tracker = Tracker::new(ctx.clone(), TrackerConfig::default());
         // Warm-up before any clock runs: compile / autotune the networks for every batch size,
         // and compile our kernels (CubeCL compiles a kernel at its first launch).
         let t_warm = Instant::now();
         ops.warm_up()?;
         motion.warm_up()?;
         masker.warm_up()?;
+        tracker.warm_up()?;
         let probe = ops.upload_rgb(&RgbImage::new(256, 256));
         let b = BBox { x0: 64.0, y0: 64.0, x1: 160.0, y1: 160.0 };
+        cls.warm_up_crops(&probe)?;
         for &n in &BATCHES {
             cls.classify(&probe, &vec![b; n])?;
         }
         segmenter.segment(&probe)?;
-        log(&format!("warm-up {:.0} ms", t_warm.elapsed().as_secs_f64() * 1000.0));
-        Ok(TwoStageModels { ops, motion, segmenter, _gpu: gpu, cls, masker, load_ms: t_load.elapsed().as_secs_f64() * 1000.0 })
+        log(&format!("warm-up {:.0} ms; crop deskew {}", t_warm.elapsed().as_secs_f64() * 1000.0, if cls.deskew().is_some() { "on" } else { "off" }));
+        Ok(TwoStageModels { ops, motion, segmenter, _gpu: gpu, cls, masker, tracker, load_ms: t_load.elapsed().as_secs_f64() * 1000.0 })
     }
 }
 
@@ -380,7 +511,12 @@ pub fn run_two_stage(models: &TwoStageModels, input: &Path, out: &Path, profile:
 pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, out: &Path, profile: &Profile, opts: &TwoStageOptions, log: &mut dyn FnMut(&str)) -> Result<()> {
     fs::create_dir_all(out.join("masks"))?;
     let t_clip = Instant::now();
-    let TwoStageModels { ops, segmenter, cls, masker, .. } = models;
+    let TwoStageModels { ops, segmenter, cls, masker, tracker, .. } = models;
+    let flow = opts.track_mode.uses_flow();
+    let mut switch = ModeSwitch::new(opts.track_mode, opts.frame_budget_ms);
+    let mut prev_tf: Option<TrackFrame> = None;
+    let mut flow_rng = brandmask_core::rng::Rng::new(1);
+    let mut kp_frames = 0usize;
     let info = src.info();
     let (w, h) = (info.width, info.height);
     let fps = if info.fps > 0.0 { info.fps } else { opts.fps };
@@ -403,7 +539,11 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
     let mut idx = 0usize;
     let mut classified = 0usize;
     let mass = cls.branding_mass().map_or("off".to_string(), |m| format!("{m}"));
-    log(&format!("two-stage: {}x{}, classifier level {}, reject threshold {}, branding mass {mass}, reclassify every {} frames", w, h, cls.grouping().level, cls.threshold(), opts.reclassify_every));
+    let rule = match cls.head.not_branding_bias {
+        Some(b) => format!("biased argmax (not-branding bias {b})"),
+        None => format!("reject threshold {}", cls.threshold()),
+    };
+    log(&format!("two-stage: {}x{}, classifier level {}, {rule}, branding mass {mass}, reclassify every {} frames, tracking {:?}", w, h, cls.grouping().level, opts.reclassify_every, opts.track_mode));
     loop {
         let t0 = Instant::now();
         if !timer.time("decode", || src.read_frame(&mut frame))? {
@@ -419,6 +559,27 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
         if opts.merge_gap_frac > 0.0 {
             seg.segments = merge_fragments(mem::take(&mut seg.segments), opts.merge_gap_frac, MERGE_MIN_GAP_PX);
         }
+        if opts.top_segments > 0 && seg.segments.len() > opts.top_segments {
+            seg.segments.sort_by(|a, b| b.max_prob.total_cmp(&a.max_prob).then(b.area_cells.cmp(&a.area_cells)));
+            seg.segments.truncate(opts.top_segments);
+        }
+        // Flow: move every locked track's mask (and box, for matching) to this frame.
+        let small_w = small.w;
+        let f = w as f64 / small_w as f64;
+        let mode = switch.current();
+        let mut small = Some(small);
+        let cur_tf = if flow {
+            let t_flow = Instant::now();
+            let tf = tracker.prepare(small.take().unwrap(), true);
+            if let Some(prev) = &prev_tf {
+                kp_frames += (mode == TrackMode::RegionKp) as usize;
+                step_locks(tracker, mode, opts.track_model, prev, &tf, &mut tracks, f, &mut flow_rng)?;
+            }
+            timer.add("flow", t_flow.elapsed().as_secs_f64() * 1000.0);
+            Some(tf)
+        } else {
+            None
+        };
         // Match segments to tracks (greedy, best IoU first).
         let t_track = Instant::now();
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
@@ -443,7 +604,7 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
             let ti = match seg_track[si] {
                 Some(ti) => ti,
                 None => {
-                    tracks.push(Track { id: next_id, bbox: s.bbox, last_seen: idx, classified_at: usize::MAX, history: Vec::new(), last_job: None, last_job_frame: 0, last_masked: None, masked_streak: 0 });
+                    tracks.push(Track { id: next_id, bbox: s.bbox, last_seen: idx, classified_at: usize::MAX, history: Vec::new(), last_job: None, last_job_frame: 0, last_masked: None, masked_streak: 0, lock: None });
                     next_id += 1;
                     tracks.len() - 1
                 }
@@ -458,7 +619,13 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
             .filter_map(|si| {
                 let t = &tracks[seg_track[si].unwrap()];
                 let age = if t.classified_at == usize::MAX { usize::MAX } else { idx - t.classified_at };
-                (age >= opts.reclassify_every).then_some((age, si))
+                if t.lock.is_some() {
+                    // Locked: masked until it leaves the frame, re-checked every lock_recheck frames.
+                    return (opts.lock_recheck > 0 && age >= opts.lock_recheck).then_some((age, si));
+                }
+                let unknown = flow && t.history.last().is_some_and(|d| matches!(d.label, Label::UnknownBranding));
+                let every = if unknown { opts.unknown_reclassify.max(1) } else { opts.reclassify_every };
+                (age >= every).then_some((age, si))
             })
             .collect();
         due.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -473,11 +640,31 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
             classified += decisions.len();
             for (&si, d) in due.iter().zip(decisions) {
                 let t = &mut tracks[seg_track[si].unwrap()];
+                t.classified_at = idx;
+                if let Some(l) = &mut t.lock {
+                    match d.label {
+                        Label::NotBranding => {
+                            l.strikes += 1;
+                            if l.strikes >= opts.lock_unlock_strikes.max(1) {
+                                // Unlocked: the track starts over from this verdict, with no hold.
+                                t.lock = None;
+                                t.history = vec![d];
+                                t.last_masked = None;
+                                t.masked_streak = 0;
+                                continue;
+                            }
+                        }
+                        Label::Group(_) if d.accepted => {
+                            l.strikes = 0;
+                            l.brand = d.brand.clone().unwrap_or_else(|| d.name.clone());
+                        }
+                        _ => l.strikes = 0,
+                    }
+                }
                 t.history.push(d);
                 if t.history.len() > HISTORY {
                     t.history.remove(0);
                 }
-                t.classified_at = idx;
             }
         }
         // Policy, then masks: masked pieces of one logo share one hull (group_masked, group_job).
@@ -488,11 +675,14 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
             .enumerate()
             .map(|(si, _)| {
                 let t = &tracks[seg_track[si].unwrap()];
-                let d = decide(profile, t.verdict().as_ref(), time_s);
+                if let Some(l) = &t.lock {
+                    return (true, l.brand.clone(), None);
+                }
+                let d = decide(profile, t.verdict(!flow).as_ref(), time_s);
                 // Decision hold: a track masked within the last `mask_hold` frames stays masked
                 // (a single reclassification flip does not make the logo pop out).
                 match (&d, &t.last_masked) {
-                    ((false, _, _), Some((f, brand))) if idx - f <= opts.mask_hold => (true, brand.clone(), None),
+                    ((false, _, _), Some((f, brand))) if idx - f <= opts.mask_hold && (!flow || brand != "unknown-branding") => (true, brand.clone(), None),
                     _ => d,
                 }
             })
@@ -525,13 +715,28 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
                         t.masked_streak = 1;
                     }
                     t.last_masked = Some((idx, decisions[si].1.clone()));
+                    if flow {
+                        match &mut t.lock {
+                            // Seen again: re-anchor on the segmenter's mask.
+                            Some(l) => {
+                                l.anchor = job.clone();
+                                l.anchor_frame = idx;
+                                l.acc = Homography::identity();
+                                l.lost = 0;
+                            }
+                            None if t.masked_streak >= opts.carry_min_streak && decisions[si].1 != "unknown-branding" => {
+                                t.lock = Some(Lock { brand: decisions[si].1.clone(), anchor: job.clone(), anchor_frame: idx, acc: Homography::identity(), lost: 0, prior: None, carried: Carried::default(), strikes: 0 });
+                            }
+                            None => {}
+                        }
+                    }
                 }
                 jobs.push(job);
             }
         }
         for (si, s) in seg.segments.iter().enumerate() {
             let t = &tracks[seg_track[si].unwrap()];
-            let verdict = t.verdict();
+            let verdict = t.verdict(!flow);
             let (masked, brand, rule) = decisions[si].clone();
             let bbox = seg_box[si];
             dlog.write(&DetectionRecord {
@@ -563,7 +768,57 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
         let t_carry = Instant::now();
         let mut carry: Vec<usize> = Vec::new();
         let mut carried_rois: Vec<[u32; 4]> = Vec::new();
+        if flow {
+            // Locked tracks the segmenter missed: their flow-moved mask, unless lost.
+            for t in tracks.iter_mut() {
+                let Some(l) = &mut t.lock else { continue };
+                if t.last_seen == idx || l.anchor_frame == idx {
+                    continue;
+                }
+                let Some(job) = warp_job(&l.anchor, &l.acc, w, h) else {
+                    // Left the frame.
+                    t.lock = None;
+                    t.last_job = None;
+                    continue;
+                };
+                if jobs.iter().any(|j| box_iou(&j.alpha_box, &job.alpha_box) >= 0.3) {
+                    l.lost += 1;
+                }
+                if l.lost > opts.track_lost {
+                    t.lock = None;
+                    t.last_job = None;
+                    continue;
+                }
+                t.last_job = Some(job.clone());
+                t.last_job_frame = idx;
+                if carried_rois.contains(&job.roi) || jobs.iter().any(|j| box_iou(&j.alpha_box, &job.alpha_box) >= 0.3) {
+                    continue;
+                }
+                carried_rois.push(job.roi);
+                let b = job.alpha_box;
+                dlog.write(&DetectionRecord {
+                    frame: idx,
+                    time_s,
+                    track_id: t.id,
+                    brand: l.brand.clone(),
+                    variant: String::new(),
+                    action: Action::Mask,
+                    rule: None,
+                    score: 0.0,
+                    inliers: 0,
+                    geometry: Geometry::Homography(l.acc),
+                    hulls: Vec::new(),
+                    bbox: Some([b[0] as f64, b[1] as f64, (b[2] + 1) as f64, (b[3] + 1) as f64]),
+                    indented: false,
+                    source: "flow".into(),
+                })?;
+                jobs.push(job);
+            }
+        }
         for (ti, t) in tracks.iter().enumerate() {
+            if flow {
+                break;
+            }
             let Some(job) = &t.last_job else { continue };
             if t.last_seen == idx || idx - t.last_seen > opts.carry_frames || t.last_job_frame + 1 != idx || t.masked_streak < opts.carry_min_streak || carried_rois.contains(&job.roi) {
                 continue;
@@ -574,13 +829,12 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
                 carry.push(ti);
             }
         }
-        if let (Some(prev), false) = (&prev_small, carry.is_empty()) {
-            let f = w as f64 / small.w as f64;
+        if let (Some(prev), Some(small), false) = (&prev_small, &small, carry.is_empty()) {
             let boxes: Vec<[u32; 4]> = carry.iter().map(|&ti| {
                 let b = tracks[ti].last_job.as_ref().unwrap().alpha_box;
                 [(b[0] as f64 / f) as u32, (b[1] as f64 / f) as u32, ((b[2] + 1) as f64 / f).ceil() as u32, ((b[3] + 1) as f64 / f).ceil() as u32]
             }).collect();
-            let motion = models.motion.match_boxes(prev, &small, &boxes, CARRY_SEARCH_PX)?;
+            let motion = models.motion.match_boxes(prev, small, &boxes, CARRY_SEARCH_PX)?;
             for (&ti, m) in carry.iter().zip(motion) {
                 let t = &mut tracks[ti];
                 if m.mad > opts.carry_max_mad {
@@ -616,10 +870,16 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
             }
         }
         timer.add("carry", t_carry.elapsed().as_secs_f64() * 1000.0);
-        prev_small = Some(small);
-        tracks.retain(|t| idx - t.last_seen <= opts.max_missing);
+        if flow {
+            prev_tf = cur_tf;
+        } else {
+            prev_small = small;
+        }
+        tracks.retain(|t| idx - t.last_seen <= opts.max_missing || t.lock.is_some());
         let (mask, out_frame) = timer.time("mask.gpu", || masker.render(&rgb, &jobs, sink.is_some()))?;
-        per_frame_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        per_frame_ms.push(frame_ms);
+        switch.frame_done(frame_ms);
         timer.time("write", || -> Result<()> {
             mask.save(out.join("masks").join(frame_name(idx)))?;
             if let (Some(s), Some(f)) = (sink.as_mut(), out_frame.as_ref()) {
@@ -639,7 +899,7 @@ pub fn run_two_stage_on(models: &TwoStageModels, mut src: Box<dyn VideoSource>, 
     let n = idx.max(1) as f64;
     fs::write(
         out.join("timing.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({ "frames": idx, "keyframes": 0, "frame_size": [w, h], "mode": "two-stage", "total_ms": total + models.load_ms, "load_ms": models.load_ms, "total_includes": "model load + warm-up (once per process, shared by its inputs), decode, upload, segment, classify, mask, write (wall clock)", "per_frame_ms": per_frame_ms, "classified_crops": classified, "stages": stages }))?,
+        serde_json::to_vec_pretty(&serde_json::json!({ "frames": idx, "keyframes": 0, "frame_size": [w, h], "mode": "two-stage", "total_ms": total + models.load_ms, "load_ms": models.load_ms, "total_includes": "model load + warm-up (once per process, shared by its inputs), decode, upload, segment, classify, mask, write (wall clock)", "per_frame_ms": per_frame_ms, "classified_crops": classified, "track_mode": format!("{:?}", opts.track_mode), "region_kp_frames": kp_frames, "stages": stages }))?,
     )?;
     fs::write(out.join("DONE"), b"")?;
     let loop_ms: f64 = per_frame_ms.iter().sum();

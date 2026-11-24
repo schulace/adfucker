@@ -1,0 +1,17 @@
+{
+  "brand": "testlogo-02",
+  "variant": "primary",
+  "kind": "primary",
+  "width": 292,
+  "height": 189,
+  "texture": {
+    "corners": 20,
+    "corner_density": 21.581957483543757,
+    "grad_energy": 0.04798282652076441,
+    "route": "shape"
+  },
+  "views": 18,
+  "keypoints": 1226,
+  "edge_templates": 576,
+  "extractor": "orb-lite"
+}

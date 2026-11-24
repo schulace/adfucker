@@ -338,7 +338,27 @@ impl GpuFrameOps {
         }
         ensure!(raw.len() as u64 <= u32::MAX as u64, "{w}x{h} {} frame too large", f.format());
         let src = self.ctx.upload_bytes(&raw);
-        let (kind, bpp, r_idx, b_idx, sx, sy) = match f.format() {
+        Ok(self.convert(&src, raw.len().div_ceil(4), w, h, f.format(), f.color(), off, stride))
+    }
+
+    /// Browser only: a frame the browser holds (a `<video>`'s current frame, a `VideoFrame`, an
+    /// `ImageBitmap`, a canvas) as a GPU RGB frame, the pixels never passing through the CPU
+    /// ([`GpuContext::upload_external`], then the RGBA convert kernel of
+    /// [`GpuFrameOps::upload_frame`]). The source must be readable (not cross-origin tainted).
+    #[cfg(target_family = "wasm")]
+    pub fn upload_external(&self, source: wgpu::ExternalImageSource) -> Result<GpuRgb> {
+        let (src, (w, h), stride) = self.ctx.upload_external(source)?;
+        ensure!(3 * w as u64 * h as u64 <= u32::MAX as u64, "{w}x{h} RGB frame too large");
+        let words = (stride as usize * h as usize).div_ceil(4);
+        Ok(self.convert(&src, words, w, h, PixelFormat::Rgba8, YuvColor::BT709_LIMITED, [0; 3], [stride, 0, 0]))
+    }
+
+    /// The convert kernel: `src` (`src_words` words) holds the planes of a `w` x `h` frame in
+    /// `format` at byte offsets `off` with row strides `stride` -> packed RGB.
+    #[allow(clippy::too_many_arguments)]
+    fn convert(&self, src: &Handle, src_words: usize, w: u32, h: u32, format: PixelFormat, color: YuvColor, off: [u32; 3], stride: [u32; 3]) -> GpuRgb {
+        let n = w as u64 * h as u64;
+        let (kind, bpp, r_idx, b_idx, sx, sy) = match format {
             PixelFormat::Rgb8 => (0, 3, 0, 2, 0, 0),
             PixelFormat::Bgr8 => (0, 3, 2, 0, 0, 0),
             PixelFormat::Rgba8 => (0, 4, 0, 2, 0, 0),
@@ -349,14 +369,14 @@ impl GpuFrameOps {
             PixelFormat::I444 => (3, 1, 0, 0, 0, 0),
         };
         let words = (3 * n).div_ceil(4);
-        let [y_off, y_scale, c_scale, rv, gu, gv, bu] = yuv_coefficients(f.color());
+        let [y_off, y_scale, c_scale, rv, gu, gv, bu] = yuv_coefficients(color);
         let out = GpuRgb { w, h, buf: self.ctx.alloc(words * 4) };
         let (count, dim) = self.grid(n.div_ceil(4));
         let params = kernel::ConvertParamsLaunch::new(
             w, n as u32, words as u32, kind, bpp, r_idx, b_idx, sx, sy, off[0], off[1], off[2], stride[0], stride[1], stride[2], y_off, y_scale, c_scale, rv, gu, gv, bu,
         );
-        kernel::convert::launch(&self.ctx.client, count, dim, self.ctx.arg(&src, raw.len().div_ceil(4)), self.ctx.arg(&out.buf, words as usize), params);
-        Ok(out)
+        kernel::convert::launch(&self.ctx.client, count, dim, self.ctx.arg(src, src_words), self.ctx.arg(&out.buf, words as usize), params);
+        out
     }
 
     /// Reads the RGB frame back to the host (blocking). One `3 w h`-byte download: 11 MB at

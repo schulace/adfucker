@@ -1,0 +1,33 @@
+ab-inbev__ExTeQO8PwMw download failed: ERROR: unable to download video data: HTTP Error 403: Forbidden
+adidas__KzksQL5D9NM download failed: ERROR: [youtube] KzksQL5D9NM: This video is not available
+american-express__fWd6HZR-VcE download failed: ERROR: [youtube] fWd6HZR-VcE: This video is not available
+anderlecht__GfIHGAm1Ocg download failed: ERROR: [youtube] GfIHGAm1Ocg: This video is not available
+betis__V6zd3tbE1hw download failed: ERROR: [youtube] V6zd3tbE1hw: This video is not available
+chase__fzmhEsT5wHI download failed: ERROR: [youtube] fzmhEsT5wHI: This video is not available
+chevrolet__dcZuL4ehVgY download failed: ERROR: [youtube] dcZuL4ehVgY: This video is not available
+dior__nDfl7drIQxA download failed: nDfl7drIQxA: Video unavailable. This video is no longer available because the uploader has closed their YouTube account.
+disney__Y5tR4SB12FM download failed: ERROR: [youtube] Y5tR4SB12FM: This video is not available
+flutter__tjmNBsS3OEs download failed: ERROR: [youtube] tjmNBsS3OEs: This video is not available
+flutter__xviZX9Uax_0 download failed: ERROR: [youtube] xviZX9Uax_0: This video is not available
+guinness__bt48TAvQe9Q download failed: ://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  for tips on effectively exporting YouTube cookies
+guinness__Dn7CU60P0go download failed: ://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  for tips on effectively exporting YouTube cookies
+heineken__7cOBi3WqKS0 download failed: ERROR: [youtube] 7cOBi3WqKS0: This video is not available
+henkel__rwBWv2UcpB8 download failed: ERROR: unable to download video data: HTTP Error 403: Forbidden
+jd-logistics__alIbh0F40_o download failed: ERROR: [youtube] alIbh0F40_o: This video is not available
+jd-logistics__mWolRSPnFGc download failed: ERROR: [youtube] mWolRSPnFGc: This video is not available
+lenovo__RTvvagXF3LA download failed: ERROR: [youtube] RTvvagXF3LA: This video is not available
+manchester-united__UQkzZoK5ao8 download failed: ERROR: unable to download video data: HTTP Error 403: Forbidden
+monaco__Xzz3ZhJSrMo download failed: ERROR: [youtube] Xzz3ZhJSrMo: This video is not available
+nintendo__WniaKJzCNRI download failed: ERROR: unable to download video data: HTTP Error 403: Forbidden
+nissan__Cqe1-aqor9E download failed: ERROR: [youtube] Cqe1-aqor9E: This video is not available
+nivea__5CEb60Rfp14 download failed: ERROR: [youtube] 5CEb60Rfp14: This video is not available
+p-and-g__s2nlRfe5WNQ download failed: ERROR: [youtube] s2nlRfe5WNQ: This video is not available
+p-and-g__wkvUPJC9Ip4 download failed: ERROR: [youtube] wkvUPJC9Ip4: This video is not available
+pizza-hut__ohbcKYfTFNY download failed: ERROR: [youtube] ohbcKYfTFNY: This video is not available
+playstation__aihS6F7IDLE download failed: ://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  for tips on effectively exporting YouTube cookies
+powerade__IJ1ZzY51GSc download failed: ERROR: [youtube] IJ1ZzY51GSc: This video is not available
+samsung___LIEXPj8I80 download failed: ERROR: [youtube] _LIEXPj8I80: This video is not available
+sky-bet__zKs8cDcb1Ks download failed: ERROR: [youtube] zKs8cDcb1Ks: This video is not available
+sprite__Dobrm5vV-Wg download failed: ERROR: [youtube] Dobrm5vV-Wg: This video is not available
+telekom__t8GZhoTrN8w download failed: ERROR: [youtube] t8GZhoTrN8w: This video is not available
+tigres__jOfqGzC0YaE download failed: ERROR: [youtube] jOfqGzC0YaE: This video is not available

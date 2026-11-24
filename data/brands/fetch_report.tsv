@@ -1,0 +1,287 @@
+rank	company	brand	slug	status	wikidata	source	file	licence	variants	note
+1	Alibaba Group	Alibaba	alibaba	ok	Q1359568	wikidata-P154	Alibaba en logo.svg	Public domain	primary	
+1	Alibaba Group	Taobao	taobao	ok	Q2117484	wikidata-P154	Taobao Logo.svg	CC BY-SA 3.0	primary	
+1	Alibaba Group	AliExpress	aliexpress	ambiguous	Q29904317	wikidata-P154	AliExpress 2024.svg	Public domain	primary	AliExpress: close-runner-up:Q135245441
+1	Alibaba Group	Alibaba Cloud	alibaba-cloud	ok	Q17062154	wikidata-P154	Alibaba Cloud.png	CC BY-SA 4.0	primary	
+2	Amazon.com	Amazon	amazon	ok	Q3884	wikidata-P154	Amazon 2024.svg	Public domain	primary	
+2	Amazon.com	Prime Video	prime-video	ok	Q4740856	wikidata-P154	Prime Video logo (2024).svg	Public domain	primary	
+2	Amazon.com	AWS	aws	ok	Q456157	wikidata-P154	Amazon Web Services Logo.svg	Apache License 2.0	primary	
+3	PDD Holdings	PDD Holdings	pdd-holdings	missing	Q124461238					PDD Holdings: no logo found
+3	PDD Holdings	Temu	temu	ok	Q114258161	wikidata-P154	Temu logo.svg	Public domain	primary	
+3	PDD Holdings	Pinduoduo	pinduoduo	ok	Q47015652	wikidata-P154	Pinduoduologo.png	Public domain	primary	
+4	L'Oréal	L'Oréal	l-oreal	ok	Q156077	wikidata-P154	L'Oréal logo.svg	Public domain	primary	
+4	L'Oréal	L'Oréal Paris	l-oreal-paris	missing	Q134789096					L'Oréal Paris: no logo found
+4	L'Oréal	Maybelline New York	maybelline-new-york	ok	Q1351054	wikidata-P154	Maybelline-Logo.svg	Public domain	primary	
+4	L'Oréal	Garnier	garnier	ok	Q599755	wikidata-P154	Garnier wordmark.svg	Public domain	primary	
+5	Procter & Gamble	P&G	p-and-g	ambiguous	Q212405	wikidata-P154	Procter & Gamble logo.svg	Public domain	primary	P&G: close-runner-up:Q11335979
+5	Procter & Gamble	Tide	tide	ok	Q2024644	wikidata-P154	Tide detergent logo.svg	Public domain	primary	
+5	Procter & Gamble	Gillette	gillette	ok	Q503592	wikidata-P154	Gillette.svg	Public domain	primary	
+5	Procter & Gamble	Pampers	pampers	non-free	Q2340498	enwiki-infobox	Pampers logo.svg	Fair use	primary	
+6	LVMH	LVMH	lvmh	ok	Q504998	wikidata-P154	LVMH wordmark.svg	Public domain	primary	
+6	LVMH	Louis Vuitton	louis-vuitton	ok	Q191485	wikidata-P154	Louis Vuitton logo.svg	Public domain	primary,wordmark,icon	
+6	LVMH	Dior	dior	ok	Q542767	wikidata-P154	Dior Logo 2022.svg	Public domain	primary	
+6	LVMH	TAG Heuer	tag-heuer	ok	Q645984	wikidata-P154	TAG Heuer logo.svg	Public domain	primary	
+7	JD.com	JD.com	jd-com	non-free	Q3598926	enwiki-infobox	JD.com logo.png	Fair use	primary	
+7	JD.com	JD Logistics	jd-logistics	non-free	Q67936681	enwiki-infobox	JD Logistics.png	Fair use	primary	
+8	Samsung Electronics	Samsung	samsung	ambiguous	Q20718	wikidata-P154	Samsung wordmark.svg	Public domain	primary	Samsung: close-runner-up:Q20716
+8	Samsung Electronics	Galaxy	galaxy	ambiguous	Q5812783	wikidata-P154	Samsung Galaxy S4 logo.svg	Public domain	primary	Galaxy: close-runner-up:Q140944
+9	Alphabet	Google	google	ok	Q95	wikidata-P154	Google 2026 logo.svg	Public domain	primary,icon	
+9	Alphabet	YouTube	youtube	ok	Q866	wikidata-P154	YouTube 2024.svg	Public domain	primary,icon	
+9	Alphabet	Pixel	pixel	ok	Q27096258	wikidata-P154	Pixel wordmark.svg	Public domain	primary	
+10	Nestlé	Nestlé	nestle	ok	Q160746	wikidata-P154	Nestlé textlogo.svg	Public domain	primary	
+10	Nestlé	Nescafé	nescafe	ok	Q503191	wikidata-P154	Nescafé logo 2014.svg	Public domain	primary	
+10	Nestlé	KitKat	kitkat	ambiguous	Q2846920	wikidata-P154	Android KitKat logo.svg	Public domain	primary	KitKat: close-runner-up:Q367251
+10	Nestlé	Nespresso	nespresso	ok	Q301301	wikidata-P154	Nespresso logo (monogram + wordmark).svg	Public domain	primary	
+11	Unilever	Unilever	unilever	ok	Q157062	wikidata-P154	Unilever text logo.svg	Public domain	primary	
+11	Unilever	Dove	dove	missing	Q13634093					Dove: close-runner-up:Q7284120; Dove: no logo found
+11	Unilever	Rexona/Degree/Sure	rexona	ok	Q1183694	wikidata-P154	Rexona logo 2018.svg	Public domain	primary	Degree: close-runner-up:Q37497718; Degree: no logo found; Sure: close-runner-up:Q24782267 low-score; Sure: no logo found
+11	Unilever	Hellmann's	hellmann-s	ok	Q809061	wikidata-P154	Hellmanns logo 1.jpg	Public domain	primary	
+12	Comcast	Comcast	comcast	ok	Q1113804	wikidata-P154	Comcast.svg	Public domain	primary	
+12	Comcast	NBC	nbc	ok	Q13974	wikidata-P154	NBC 2023 white logo.svg	Public domain	primary	
+12	Comcast	Xfinity	xfinity	ambiguous	Q1113804	wikidata-P154	Comcast.svg	Public domain	primary	Xfinity: close-runner-up:Q5151002
+12	Comcast	Sky	sky	ok	Q918390	wikidata-P154	SKY Basic Logo.svg	Public domain	primary	
+13	Booking Holdings	Booking Holdings	booking-holdings	ok	Q18674747	wikidata-P154	Logo of Booking Holdings Inc,(lock up, stacked with Brands, full color).PNG	Public domain	primary	
+13	Booking Holdings	Booking.com	booking-com	ok	Q4035313	wikidata-P154	Booking.com Logo.svg	Public domain	primary	
+13	Booking Holdings	Kayak	kayak	ambiguous	Q6380402	wikidata-P154	KAYAK Software Corporation logo.svg	Public domain	primary	Kayak: close-runner-up:Q179246
+13	Booking Holdings	Agoda	agoda	ok	Q395182	wikidata-P154	Agoda logo 2019.svg	Public domain	primary	
+14	Walt Disney	Disney	disney	ambiguous	Q7414	wikidata-P154	The Walt Disney Company Logo.svg	Public domain	primary	Disney: close-runner-up:Q54958752
+14	Walt Disney	ESPN	espn	ambiguous	Q217776	wikidata-P154	ESPN wordmark.svg	Public domain	primary,icon	ESPN: close-runner-up:Q132645157
+14	Walt Disney	Disney+	disney-plus	ok	Q54958752	wikidata-P154	Disney+ 2024.svg	Public domain	primary	
+14	Walt Disney	ABC	abc	ambiguous	Q169889	wikidata-P154	ABC 2021 Red.svg	Public domain	primary	ABC: close-runner-up:Q287171
+15	American Express	American Express	american-express	ok	Q194360	wikidata-P154	American Express logo (2018).svg	Public domain	primary	
+16	Anheuser-Busch InBev	AB InBev	ab-inbev	ambiguous	Q128738	wikidata-P154	Anheuser-Busch InBev - logo (Belgium, 2022-).svg	Public domain	primary	AB InBev: close-runner-up:Q4402961
+16	Anheuser-Busch InBev	Budweiser	budweiser	ok	Q610672	enwiki-infobox	Budweiser Anheuser-Busch logo.svg	Public domain	primary	
+16	Anheuser-Busch InBev	Corona	corona	missing	Q16865778					Corona: no logo found
+16	Anheuser-Busch InBev	Michelob Ultra	michelob-ultra	missing	Q106119819					Michelob Ultra: no logo found
+17	Capital One Financial	Capital One	capital-one	ok	Q1034654	wikidata-P154	Capital One logo.svg	Public domain	primary	
+17	Capital One Financial	Discover	discover	ok	Q5281775	wikidata-P154	Discover Card logo.svg	Public domain	primary	
+18	McDonald's	McDonald's	mcdonald-s	ok	Q38076	wikidata-P154	McDonald's with slogan 2020.svg	Public domain	primary,icon	
+18	McDonald's	McCafé	mccafe	ok	Q3114287	wikidata-P154	McCafé logo 2026.svg	Public domain	primary	
+19	JPMorgan Chase	JPMorgan Chase	jpmorgan-chase	ok	Q192314	wikidata-P154	Logo of JPMorganChase 2024.svg	Public domain	primary	
+19	JPMorgan Chase	Chase	chase	ok	Q524629	wikidata-P154	Chase logo 2007.svg	Public domain	primary	
+19	JPMorgan Chase	J.P. Morgan	j-p-morgan	ambiguous	Q192314	wikidata-P154	Logo of JPMorganChase 2024.svg	Public domain	primary	J.P. Morgan: close-runner-up:Q2633403
+20	Volkswagen Group	Volkswagen	volkswagen	ok	Q246	wikidata-P154	Volkswagen logo 2019.svg	Public domain	primary	
+20	Volkswagen Group	Audi	audi	ok	Q23317	wikidata-P154	Audi-Logo 2016.svg	Public domain	primary	
+20	Volkswagen Group	Porsche	porsche	ok	Q40993	wikidata-P154	Newporschecrest.jpg	Public domain	primary,wordmark	
+21	Walmart	Walmart	walmart	ok	Q1645718	wikidata-P154	Walmart logo (2025; Alt).svg	Public domain	primary	
+21	Walmart	Sam's Club	sam-s-club	ambiguous	Q1972120	wikidata-P154	Sam's Club logo 2026.svg	Public domain	primary	Sam's Club: close-runner-up:Q74407205 low-score
+22	Coca-Cola	Coca-Cola	coca-cola	ok	Q2813	wikidata-P154	Coca-Cola logo.svg	Public domain	primary	
+22	Coca-Cola	Sprite	sprite	ok	Q206978	wikidata-P154	Sprite 2026.svg	Public domain	primary	
+22	Coca-Cola	Powerade	powerade	ok	Q934273	wikidata-P154	Powerade-logo-2019.svg	Public domain	primary	
+23	Toyota Motor	Toyota	toyota	ok	Q53268	wikidata-P154	Toyota.svg	Public domain	primary,icon	
+23	Toyota Motor	Lexus	lexus	ok	Q35919	wikidata-P154	Lexus.svg	Public domain	primary	
+24	Progressive	Progressive	progressive	ok	Q7248721	wikidata-P154	Logo of the Progressive Corporation.svg	Public domain	primary	
+25	Nike	Nike	nike	ok	Q483915	wikidata-P154	Logo NIKE.svg	Public domain	primary,icon	
+25	Nike	Jordan	jordan	ok	Q420953	wikidata-P154	Air Jordan.jpg	CC BY-SA 4.0	primary	
+25	Nike	Converse	converse	ok	Q319515	wikidata-P154	Converse logo.svg	Public domain	primary	
+26	Deutsche Telekom	Deutsche Telekom	deutsche-telekom	ok	Q9396	wikidata-P154	Deutsche Telekom 2022.svg	Public domain	primary,icon	
+26	Deutsche Telekom	T-Mobile	t-mobile	ok	Q327634	wikidata-P154	Deutsche Telekom 2022.svg	Public domain	primary	
+26	Deutsche Telekom	Telekom	telekom	ambiguous	Q9396	wikidata-P154	Deutsche Telekom 2022.svg	Public domain	primary,icon	Telekom: close-runner-up:Q1278722
+27	Tencent Holdings	Tencent	tencent	ok	Q860580	wikidata-P154	Tencent logo 2017.svg	Public domain	primary	
+27	Tencent Holdings	WeChat	wechat	non-free	Q283233	enwiki-infobox	WeChat logo.svg	PD	primary	WeChat: close-runner-up:Q59426035
+27	Tencent Holdings	Tencent Video	tencent-video	non-free	Q28136991	enwiki-infobox	Tencent Video (2023).svg	PD	primary	Tencent Video: close-runner-up:Q110880445
+27	Tencent Holdings	Riot Games	riot-games	ok	Q1060165	wikidata-P154	Riot Games 2022 wordmark.svg	Public domain	primary	
+28	Expedia Group	Expedia	expedia	ok	Q8085893	wikidata-P154	Expedia Group logo.svg	Public domain	primary	
+28	Expedia Group	Hotels.com	hotels-com	ok	Q3068067	wikidata-P154	Hotels.com Logo 2025.svg	Public domain	primary	
+28	Expedia Group	Vrbo	vrbo	ok	Q17091141	wikidata-P154	Vrbo.svg	CC BY-SA 4.0	primary	
+29	Verizon Communications	Verizon	verizon	ok	Q919641	wikidata-P154	Verizon 2024.svg	Public domain	primary,icon	
+29	Verizon Communications	Fios	fios	ok	Q1143420	wikidata-P154	Verizon 2024.svg	Public domain	primary	
+30	Charter Communications	Charter	charter	ok	Q2961234	wikidata-P154	Charter Communications Logo.svg	Public domain	primary	
+30	Charter Communications	Spectrum	spectrum	ok	Q7805197	wikidata-P154	Spectrum Logo.svg	Public domain	primary	
+31	Estée Lauder Companies	Estée Lauder	estee-lauder	ok	Q1260606	wikidata-P154	Estée Lauder Companies logo.svg	Public domain	primary	
+31	Estée Lauder Companies	MAC	mac	ok	Q2624442	wikidata-P154	MAC Cosmetics logo.png	Public domain	primary	
+31	Estée Lauder Companies	Clinique	clinique	ok	Q2655764	wikidata-P154	Clinique logo.svg	Public domain	primary	
+32	Flutter Entertainment	Flutter	flutter	ok	Q23022611	wikidata-P154	Flutter Entertainment logo.jpeg	Public domain	primary	
+32	Flutter Entertainment	FanDuel	fanduel	ok	Q5433511	wikidata-P154	Fanduel logo.svg	Public domain	primary	
+32	Flutter Entertainment	Paddy Power	paddy-power	ok	Q3888718	wikidata-P154	Paddypowerplc.png	Public domain	primary	
+32	Flutter Entertainment	Sky Bet	sky-bet	ambiguous	Q7537250	wikidata-P154	Sky Bet.svg	Public domain	primary	Sky Bet: close-runner-up:Q19565
+33	Stellantis	Stellantis	stellantis	ok	Q97439162	wikidata-P154	Stellantis.svg	Public domain	primary	
+33	Stellantis	Jeep	jeep	ok	Q30113	wikidata-P154	Jeep wordmark.svg	Public domain	primary	
+33	Stellantis	Ram	ram	ok	Q165708	wikidata-P154	Ram Trucks 2009 wordmark.svg	Public domain	primary	
+33	Stellantis	Peugeot	peugeot	ok	Q6742	wikidata-P154	2021 - Peugeot 308 III (C) - 42.jpg	CC BY-SA 4.0	primary,wordmark	
+34	adidas	adidas	adidas	ok	Q12358242	wikidata-P154	Adidas 2022 logo.svg	Public domain	primary	
+34	adidas	adidas Originals Trefoil	adidas-originals-trefoil	missing						adidas Originals Trefoil: no-wikidata-hit; adidas Originals Trefoil: no logo found
+34	adidas	Three Stripes	three-stripes	ok	Q7798009	enwiki-infobox	Adidas 2022 logo.svg	Public domain	primary	
+35	Yum! Brands	Yum!	yum	ok	Q668737	wikidata-P154	Yum! Brands logo.svg	Public domain	primary	
+35	Yum! Brands	KFC	kfc	ok	Q524757	wikidata-P154	KFC 2026 (wordmark).svg	Public domain	primary	
+35	Yum! Brands	Taco Bell	taco-bell	ok	Q752941	wikidata-P154	1984TacoBellSign.svg	Public domain	primary	
+35	Yum! Brands	Pizza Hut	pizza-hut	ok	Q191615	wikidata-P154	Pizza Hut (2019).svg	Public domain	primary	
+36	PepsiCo	PepsiCo	pepsico	ok	Q334800	wikidata-P154	PepsiCo (2025, wordmark).svg	Public domain	primary	
+36	PepsiCo	Pepsi	pepsi	ok	Q47719	wikidata-P154	Pepsi 2023.svg	Public domain	primary,wordmark	
+36	PepsiCo	Gatorade	gatorade	ok	Q304992	wikidata-P154	Gatorade logo.svg	Public domain	primary	
+36	PepsiCo	Lay's	lay-s	ambiguous	Q723513	wikidata-P154	Lay's 2025.svg	Public domain	primary	Lay's: close-runner-up:Q136914164
+37	Netflix	Netflix	netflix	ok	Q907311	wikidata-P154	Netflix 2015 logo.svg	Public domain	primary,icon	
+38	Heineken	Heineken	heineken	ok	Q854383	wikidata-P154	Heineken logo.svg	Public domain	primary	
+38	Heineken	Heineken 0.0	heineken	missing	Q63253158					Heineken 0.0: no logo found
+38	Heineken	Amstel	amstel	ok	Q478119	wikidata-P154	Amstel coaster.jpg	CC BY-SA 3.0	primary	
+39	BMW Group	BMW	bmw	ok	Q26678	wikidata-P154	Logo BMW Group 2021.svg	Public domain	primary,icon	
+39	BMW Group	MINI	mini	missing	Q37315486					MINI: close-runner-up:Q16335166 low-score; MINI: no logo found
+39	BMW Group	BMW M	bmw-m	ok	Q173339	wikidata-P154	BMW M Grey-Colour RGB.svg	CC BY-SA 4.0	primary	
+40	Diageo	Diageo	diageo	ok	Q161140	wikidata-P154	Diageo - logo (United Kingdom, 1997).svg	Public domain	primary	
+40	Diageo	Guinness	guinness	ok	Q194297	wikidata-P154	Guinness-Werbung (Görlitz).jpg	CC BY-SA 3.0	primary	
+40	Diageo	Johnnie Walker	johnnie-walker	ok	Q502268	wikidata-P154	Johnnie Walker wordmark.svg	Public domain	primary	
+40	Diageo	Smirnoff	smirnoff	missing	Q777721					Smirnoff: no logo found
+41	AT&T	AT&T	at-and-t	ok	Q35476	wikidata-P154	AT&T logo 2016.svg	Public domain	primary	
+42	General Motors	General Motors	general-motors	ok	Q81965	wikidata-P154	General motors logo with wordmark.svg	Public domain	primary,icon	
+42	General Motors	Chevrolet	chevrolet	ambiguous	Q29570	wikidata-P154	Chevrolet simple logo.svg	Public domain	primary	Chevrolet: close-runner-up:Q56166
+42	General Motors	Cadillac	cadillac	ok	Q27436	wikidata-P154	Cadillac emblem.jpg	CC BY 2.0	primary,wordmark	
+42	General Motors	GMC	gmc	ok	Q28993	wikidata-P154	Gmc brand logo.png	Public domain	primary	
+43	Haleon	Haleon	haleon	ok	Q112860932	wikidata-P154	Haleon.svg	Public domain	primary	
+43	Haleon	Sensodyne	sensodyne	missing	Q2046939					Sensodyne: no logo found
+43	Haleon	Advil	advil	missing	Q16240691					Advil: no logo found
+43	Haleon	Panadol	panadol	missing	Q4120713					Panadol: close-runner-up:Q7129768 low-score; Panadol: no logo found
+44	Sony Group	Sony	sony	ambiguous	Q41187	wikidata-P154	Sony Group logo.svg	Public domain	primary	Sony: close-runner-up:Q56760250
+44	Sony Group	PlayStation	playstation	ambiguous	Q10677	wikidata-P154	PlayStation Wordmark.svg	Public domain	primary	PlayStation: close-runner-up:Q10683
+44	Sony Group	Sony Pictures / Columbia	sony-pictures	ambiguous	Q652390	wikidata-P154	Sony Pictures Television logo.svg	Public domain	primary,columbia-pictures	Sony Pictures: close-runner-up:Q28892846; Columbia Pictures: close-runner-up:Q186941
+45	Eli Lilly	Lilly	lilly	ok	Q632240	wikidata-P154	Eli Lilly and Company.svg	Public domain	primary	
+45	Eli Lilly	Zepbound	zepbound	missing	Q108324770					Zepbound: low-score; Zepbound: no logo found
+45	Eli Lilly	Mounjaro	mounjaro	missing	Q108324770					Mounjaro: low-score; Mounjaro: no logo found
+46	Henkel	Henkel	henkel	ok	Q276507	wikidata-P154	Henkel-Logo.svg	Public domain	primary,icon	
+46	Henkel	Persil	persil	ok	Q2071993	wikidata-P154	Persil Logo.svg	CC BY-SA 4.0	primary	
+46	Henkel	Schwarzkopf	schwarzkopf	ambiguous	Q2254291	enwiki-infobox	Henkel-Logo.svg	Public domain	primary	Schwarzkopf: close-runner-up:Q2254278
+46	Henkel	Loctite	loctite	ok	Q567411	wikidata-P154	Loctite-Logo.svg	Public domain	primary	
+47	Colgate-Palmolive	Colgate-Palmolive	colgate-palmolive	ambiguous	Q609466	wikidata-P154	Colgate-Palmolive (2025).svg	Public domain	primary	Colgate-Palmolive: close-runner-up:Q85753287
+47	Colgate-Palmolive	Colgate	colgate	ok	Q2523492	wikidata-P154	Colgate logo red.svg	Public domain	primary	
+47	Colgate-Palmolive	Palmolive	palmolive	ok	Q6059081	wikidata-P154	Palmolive logo 2019.png	Public domain	primary	
+47	Colgate-Palmolive	Hill's Pet Nutrition	hill-s-pet-nutrition	missing	Q60484641					Hill's Pet Nutrition: close-runner-up:Q5761922; Hill's Pet Nutrition: no logo found
+48	Pfizer	Pfizer	pfizer	ok	Q206921	wikidata-P154	Pfizer (2021).svg	Public domain	primary	
+48	Pfizer	Prevnar 20	prevnar-20	missing						Prevnar 20: no-wikidata-hit; Prevnar 20: no logo found
+48	Pfizer	Eliquis	eliquis	missing	Q29005779					Eliquis: no logo found
+49	Ford Motor	Ford	ford	ambiguous	Q44294	wikidata-P154	Ford logo flat.svg	Public domain	primary	Ford: close-runner-up:Q1117972
+49	Ford Motor	Lincoln	lincoln	ambiguous	Q1126179	wikidata-P154	Lincoln University of Missouri (old) logo.svg	Public domain	primary	Lincoln: close-runner-up:Q18610168
+49	Ford Motor	Mustang	mustang	ambiguous	Q183476	wikidata-P154	Ford Mustang Embleme.jpg	CC BY 3.0	primary	Mustang: close-runner-up:Q221562
+50	Paramount Skydance	Paramount	paramount	ok	Q1465812	wikidata-P154	Paramount20291.jpg	Public domain	primary	
+50	Paramount Skydance	CBS	cbs	ok	Q43380	wikidata-P154	CBS logo (2020).svg	Public domain	primary,wordmark	
+50	Paramount Skydance	Paramount+	paramount-plus	ok	Q27903045	wikidata-P154	Paramount Plus.svg	Public domain	primary	
+50	Paramount Skydance	Nickelodeon	nickelodeon	ambiguous	Q154958	wikidata-P154	Nickelodeon 2023 logo (outline).svg	Public domain	primary	Nickelodeon: close-runner-up:Q1164362
+51	Reckitt Benckiser	Reckitt	reckitt	ok	Q1190881	wikidata-P154	Reckitt Benckiser.svg	Public domain	primary	
+51	Reckitt Benckiser	Durex	durex	ok	Q1267311	wikidata-P154	New Logo Durex.svg	Public domain	primary	
+51	Reckitt Benckiser	Dettol	dettol	ok	Q15061688	wikidata-P154	Dettol brand wordmark.png	Public domain	primary	
+51	Reckitt Benckiser	Lysol	lysol	ok	Q1879006	wikidata-P154	Lysol Logo.svg	Public domain	primary	
+52	Hyundai Motor	Hyundai	hyundai	ok	Q29311	wikidata-P154	Hyundai logo (english).svg	Public domain	primary	
+52	Hyundai Motor	Genesis	genesis	ok	Q21451523	wikidata-P154	Genesis G90 3.5T RS4 Savile Silver (30).jpg	CC BY-SA 4.0	primary	
+53	Advanced Micro Devices	AMD	amd	ok	Q128896	wikidata-P154	AMD Logo.svg	Public domain	primary	
+53	Advanced Micro Devices	Ryzen	ryzen	ok	Q28845729	wikidata-P154	AMD ryzen stylized.svg	Public domain	primary	
+53	Advanced Micro Devices	Radeon	radeon	ok	Q295089	wikidata-P154	AMD Radeon graphics logo 2016.svg	Public domain	primary	
+54	Recruit Holdings	Recruit	recruit	ok	Q2135836	wikidata-P154	Recruit Holdings logo.svg	Public domain	primary	
+54	Recruit Holdings	Indeed	indeed	ok	Q1045367	wikidata-P154	Indeed logo.png	Public domain	primary	
+54	Recruit Holdings	Glassdoor	glassdoor	ok	Q15954148	wikidata-P154	Glassdoor Logo 2023.svg	Public domain	primary	
+55	Kia	Kia	kia	ok	Q35349	wikidata-P154	KIA logo3.svg	Public domain	primary	
+56	Merck & Co.	Merck / MSD	merck	ambiguous	Q156959	wikidata-P154	Logo Merck KGaA 2015.svg	Public domain	primary,msd	Merck: close-runner-up:Q247489; MSD: close-runner-up:Q47604
+56	Merck & Co.	Keytruda	keytruda	missing	Q29006084					Keytruda: no logo found
+56	Merck & Co.	Gardasil	gardasil	missing	Q2643555					Gardasil: no logo found
+57	Bank of America	Bank of America	bank-of-america	ok	Q487907	wikidata-P154	Bank of America logo.svg	Public domain	primary	
+57	Bank of America	Merrill	merrill	ok	Q334122	wikidata-P154	Merrill Lynch logo pre-1974.png	Public domain	primary	
+58	Uber Technologies	Uber	uber	ok	Q780442	wikidata-P154	Uber logo 2018.svg	Public domain	primary	
+58	Uber Technologies	Uber Eats	uber-eats	ok	Q21462723	wikidata-P154	Uber Eats 2020 logo.svg	Public domain	primary	
+59	Baidu	Baidu	baidu	non-free	Q14772	enwiki-infobox	Baidu.svg	PD	icon,primary	
+59	Baidu	iQIYI	iqiyi	ok	Q15913890	wikidata-P154	IQIYI logo (2022).svg	Public domain	primary	
+59	Baidu	Apollo Go	apollo-go	missing	Q87501602					Apollo Go: low-score; Apollo Go: no logo found
+60	Warner Bros. Discovery	Warner Bros. Discovery	warner-bros-discovery	ok	Q107074885	wikidata-P154	Warner Bros. Discovery.svg	Public domain	primary	
+60	Warner Bros. Discovery	HBO Max	hbo-max	ok	Q65359104	wikidata-P154	HBO Max (2025).svg	Public domain	primary	
+60	Warner Bros. Discovery	CNN	cnn	ok	Q48340	wikidata-P154	CNN Logo (2014).svg	Public domain	primary	
+60	Warner Bros. Discovery	TNT Sports	tnt-sports	ok	Q7855963	wikidata-P154	TNT Sports Logo.svg	Public domain	primary	
+61	AbbVie	AbbVie	abbvie	ok	Q14662364	wikidata-P154	AbbVie logo.svg	Public domain	primary	
+61	AbbVie	Skyrizi	skyrizi	missing	Q25112466					Skyrizi: low-score; Skyrizi: no logo found
+61	AbbVie	Rinvoq	rinvoq	missing	Q97537485					Rinvoq: low-score; Rinvoq: no logo found
+62	Intuit	Intuit	intuit	ok	Q1318848	wikidata-P154	Intuit logo 2022.svg	Public domain	primary	
+62	Intuit	TurboTax	turbotax	ok	Q14477864	wikidata-P154	Turbotax logo.svg	Public domain	primary	
+62	Intuit	Credit Karma	credit-karma	ok	Q5183722	wikidata-P154	Credit Karma logo.svg	Public domain	primary	
+63	Microsoft	Microsoft	microsoft	ok	Q2283	wikidata-P154	Microsoft logo (2012).svg	Public domain	primary,icon	
+63	Microsoft	Xbox	xbox	ambiguous	Q98973368	wikidata-P154	Xbox Series X S black.svg	Public domain	primary	Xbox: close-runner-up:Q48263
+63	Microsoft	Windows	windows	ambiguous	Q1406	wikidata-P154	Windows logo and wordmark - 2021.svg	Public domain	primary,icon	Windows: close-runner-up:Q83370
+63	Microsoft	LinkedIn	linkedin	ok	Q213660	wikidata-P154	LinkedIn 2021.svg	Public domain	primary,icon	
+64	Meta Platforms	Meta	meta	ok	Q380	wikidata-P154	Meta Platforms Inc. logo.svg	Public domain	primary,icon	
+64	Meta Platforms	Facebook	facebook	ok	Q355	wikidata-P154	2023 Facebook icon.svg	Public domain	primary	
+64	Meta Platforms	Instagram	instagram	ok	Q209330	wikidata-P154	Instagram wordmark (2026).svg	Public domain	primary,icon	
+64	Meta Platforms	WhatsApp	whatsapp	ok	Q1049511	wikidata-P154	WhatsApp Logo green.svg	Public domain	primary	
+65	Pernod Ricard	Pernod Ricard	pernod-ricard	ok	Q837049	wikidata-P154	Pernod Ricard logo 2019.svg	Public domain	primary	
+65	Pernod Ricard	Absolut	absolut	ok	Q332378	wikidata-P154	Absolut Vodka logo.svg	Public domain	primary	
+65	Pernod Ricard	Jameson	jameson	missing	Q16871131					Jameson: no logo found
+65	Pernod Ricard	Martell	martell	missing	Q21511658					Martell: close-runner-up:Q21491950 low-score; Martell: no logo found
+66	Kenvue	Kenvue	kenvue	ok	Q118905792	wikidata-P154	Kenvue logo.svg	Public domain	primary	
+66	Kenvue	Neutrogena	neutrogena	ok	Q2451589	wikidata-P154	Neutrogena logo.svg	Public domain	primary	
+66	Kenvue	Tylenol	tylenol	ok	Q3245302	wikidata-P154	Logo-tylenol (1).png	Public domain	primary	
+66	Kenvue	Listerine	listerine	ok	Q944073	wikidata-P154	Listerine logo.svg	Public domain	primary	
+67	Apple	Apple	apple	ok	Q312	wikidata-P154	Apple logo black.svg	Public domain	primary	
+67	Apple	Apple TV	apple-tv	ok	Q62446736	wikidata-P154	Apple TV logo.svg	Public domain	primary	
+67	Apple	Beats	beats	ambiguous	Q1961036	wikidata-P154	Beats Electronics logo.svg	Public domain	primary	Beats: close-runner-up:Q4877280
+68	MercadoLibre	Mercado Libre	mercado-libre	ok	Q950419	wikidata-P154	Mercado Libre wordmark (Spanish version).svg	Public domain	primary	
+68	MercadoLibre	Mercado Pago	mercado-pago	missing	Q140390799					Mercado Pago: low-score; Mercado Pago: no logo found
+69	Visa	Visa	visa	ok	Q328840	wikidata-P154	Visa Inc. logo (2021–present).svg	Public domain	primary	
+70	Mondelez International	Mondelez	mondelez	ok	Q12857502	wikidata-P154	Mondelez International.svg	Public domain	primary	
+70	Mondelez International	Oreo	oreo	missing	Q2605923					Oreo: low-score; Oreo: no logo found
+70	Mondelez International	Cadbury	cadbury	non-free	Q6677525	enwiki-infobox	Cadbury (2020).svg	PD	primary	Cadbury: close-runner-up:Q125544610
+70	Mondelez International	Milka	milka	ok	Q757388	wikidata-P154	Milka purple logo18.svg	Public domain	primary	
+71	DoorDash	DoorDash	doordash	ok	Q20714323	wikidata-P154	DoorDash Logo.svg	Public domain	primary	
+71	DoorDash	Deliveroo	deliveroo	ok	Q22000919	wikidata-P154	Deliveroo logo.svg	Public domain	primary	
+71	DoorDash	Wolt	wolt	ok	Q30024526	wikidata-P154	Wolt-app-icon-2019.png	Public domain	primary	
+72	NetEase	NetEase	netease	non-free	Q196259	enwiki-infobox	Netease logo 2.svg	Fair use	primary	
+72	NetEase	NetEase Games	netease-games	non-free	Q62011455	enwiki-infobox	Netease logo 2.svg	Fair use	primary	
+73	Johnson & Johnson	Johnson & Johnson	johnson-and-johnson	ok	Q333718	wikidata-P154	JNJ Logo New.svg	Public domain	primary	
+73	Johnson & Johnson	Tremfya	tremfya	missing	Q15708315					Tremfya: close-runner-up:Q92477871 low-score; Tremfya: no logo found
+74	Spotify Technology	Spotify	spotify	ok	Q689141	wikidata-P154	2024 Spotify Logo.svg	Public domain	primary,icon	
+75	Coty	Coty	coty	ok	Q1104787	wikidata-P154	Coty logo.svg	Public domain	primary	
+75	Coty	CoverGirl	covergirl	ok	Q1629990	wikidata-P154	COVERGIRL logo 2017.svg	Public domain	primary	
+75	Coty	Rimmel	rimmel	ok	Q966846	wikidata-P154	Rimmel logo.svg	Public domain	primary	
+75	Coty	Max Factor	max-factor	ok	Q2354647	wikidata-P154	MaxFactor logo.svg	CC BY-SA 4.0	primary	
+76	Target	Target	target	ok	Q1046951	wikidata-P154	Target logo.svg	Public domain	primary	
+77	Wayfair	Wayfair	wayfair	ok	Q3540193	wikidata-P154	Wayfair 2024 logo.svg	Public domain	primary	
+78	eBay	eBay	ebay	ok	Q58024	wikidata-P154	EBay logo.svg	Public domain	primary	
+79	Adobe	Adobe	adobe	ok	Q11463	wikidata-P154	Adobe Corporate wordmark.svg	Public domain	primary,icon	
+79	Adobe	Photoshop	photoshop	ambiguous	Q360357	wikidata-P154	Pse15.jpg	CC BY 4.0	primary	Photoshop: close-runner-up:Q360363
+79	Adobe	Acrobat	acrobat	ok	Q207902	wikidata-P154	Adobe Acrobat DC logo 2020.svg	Public domain	primary	
+80	Philip Morris International	Philip Morris International	philip-morris-international	ok	Q1852556	wikidata-P154	Pmi logo text only.svg	Public domain	primary	
+80	Philip Morris International	Marlboro	marlboro	ok	Q15075	wikidata-P154	Marlboro Logo.svg	Public domain	primary	
+80	Philip Morris International	IQOS	iqos	ok	Q48744311	wikidata-P154	IQOS Logo.svg	Public domain	primary	
+80	Philip Morris International	ZYN	zyn	non-free	Q245772	enwiki-infobox	Zynga.svg	Fair use	primary	ZYN: close-runner-up:Q245754
+81	Home Depot	The Home Depot	the-home-depot	ok	Q864407	wikidata-P154	The Home Depot logo.svg	Public domain	primary	
+82	Bristol-Myers Squibb	Bristol Myers Squibb	bristol-myers-squibb	ambiguous	Q266423	wikidata-P154	Bristol-Myers Squibb logo (2020).svg	Public domain	primary	Bristol Myers Squibb: close-runner-up:Q30286666
+82	Bristol-Myers Squibb	Eliquis	eliquis	duplicate						same brand as eliquis (single fetch)
+82	Bristol-Myers Squibb	Cobenfy	cobenfy	missing	Q125166094					Cobenfy: low-score; Cobenfy: no logo found
+83	Restaurant Brands International	RBI	rbi	ambiguous	Q944085	wikidata-P154	Reserve Bank of India logo.svg	Public domain	primary	RBI: close-runner-up:Q2127528
+83	Restaurant Brands International	Burger King	burger-king	ok	Q177054	wikidata-P154	Burger King 1969 logo.svg	Public domain	primary	
+83	Restaurant Brands International	Tim Hortons	tim-hortons	ok	Q175106	wikidata-P154	Tim Hortons Logo.svg	Public domain	primary	
+83	Restaurant Brands International	Popeyes	popeyes	ok	Q1330910	enwiki-infobox	Logo Popeyes en letras.png	Public domain	primary	
+84	Take-Two Interactive	Take-Two	take-two	ok	Q94933	wikidata-P154	Take-Two Interactive Logo.svg	Public domain	primary	
+84	Take-Two Interactive	Rockstar Games	rockstar-games	ambiguous	Q94912	wikidata-P154	Rockstar Games Logo.svg	Public domain	primary	Rockstar Games: close-runner-up:Q2263597
+84	Take-Two Interactive	2K	2k	ok	Q94937	wikidata-P154	2K 2021 Logo.svg	Public domain	primary	
+85	Xiaomi	Xiaomi	xiaomi	ok	Q1636958	wikidata-P154	Xiaomi logo (2021-).svg	Public domain	primary	
+85	Xiaomi	Redmi	redmi	ok	Q15954223	wikidata-P154	REDMI logo (red).svg	Public domain	primary	
+85	Xiaomi	POCO	poco	missing	Q135073807					POCO: no logo found
+86	Kroger	Kroger	kroger	ok	Q153417	wikidata-P154	Kroger logo (1961-2019).svg	Public domain	primary	
+86	Kroger	Ralphs	ralphs	ok	Q3929820	wikidata-P154	Ralphs.svg	Public domain	primary	
+86	Kroger	Fred Meyer	fred-meyer	ok	Q5495932	wikidata-P154	Fred Meyer logo.svg	Public domain	primary	
+87	Morgan Stanley	Morgan Stanley	morgan-stanley	ok	Q334204	wikidata-P154	Morgan Stanley Logo 2024.png	Public domain	primary	
+87	Morgan Stanley	E*TRADE	e-trade	ok	Q2607502	wikidata-P154	ETrade.svg	Public domain	primary	
+88	IBM	IBM	ibm	ok	Q37156	wikidata-P154	IBM logo.svg	Public domain	primary,icon	
+88	IBM	Red Hat	red-hat	ok	Q485593	wikidata-P154	Red Hat logo.svg	Public domain	primary	
+89	DraftKings	DraftKings	draftkings	non-free	Q21189310	enwiki-infobox	DraftKings_logo.svg	Fair use	primary	
+90	Coupang	Coupang	coupang	ok	Q12620655	wikidata-P154	Coupang logo.svg	Public domain	primary	
+90	Coupang	Coupang Play	coupang-play	non-free	Q116638614	enwiki-infobox	Coupang Play Logo 2024.png	Fair use	primary	
+91	Molson Coors	Molson Coors	molson-coors	ok	Q3319685	wikidata-P154	Molson Coors Beverage Company logo.svg	Public domain	primary	
+91	Molson Coors	Coors Light	coors-light	ok	Q5168060	wikidata-P154	Coors Light logo.svg	Public domain	primary	
+91	Molson Coors	Miller Lite	miller-lite	missing	Q6859181					Miller Lite: close-runner-up:Q1350359; Miller Lite: no logo found
+91	Molson Coors	Blue Moon	blue-moon	missing	Q94544052					Blue Moon: close-runner-up:Q84561095; Blue Moon: no logo found
+92	Citigroup	Citi	citi	ambiguous	Q219508	wikidata-P154	Citi logo March 2023.svg	Public domain	primary	Citi: close-runner-up:Q5122510
+93	Wells Fargo	Wells Fargo	wells-fargo	ok	Q744149	wikidata-P154	Wells Fargo Logo (2020).svg	Public domain	primary	
+94	Rocket Companies	Rocket	rocket	ambiguous	Q105887484	wikidata-P154	"Rocket Companies" logo.svg	Public domain	primary	Rocket: low-score
+94	Rocket Companies	Rocket Mortgage	rocket-mortgage	ok	Q2123099	wikidata-P154	Rocket Mortgage 2025.svg	Public domain	primary	
+94	Rocket Companies	Mr. Cooper	mr-cooper	ok	Q23807959	wikidata-P154	Mr. Cooper Powered By Rocket Mortgage Logo.svg	Public domain	primary	
+95	Kraft Heinz	Kraft Heinz	kraft-heinz	ok	Q19681433	wikidata-P154	KraftHeinz.svg	Public domain	primary	
+95	Kraft Heinz	Heinz	heinz	missing	Q1158284					Heinz: no logo found
+95	Kraft Heinz	Kraft	kraft	missing	Q10548439					Kraft: no logo found
+95	Kraft Heinz	Oscar Mayer	oscar-mayer	ok	Q20992639	wikidata-P154	Oscar Mayer logo 2021.svg	Public domain	primary	
+96	Kimberly-Clark	Kimberly-Clark	kimberly-clark	ok	Q1741634	wikidata-P154	Kimberly-Clark logo.svg	Public domain	primary	
+96	Kimberly-Clark	Huggies	huggies	ambiguous	Q3142214	enwiki-infobox	Huggies logo.svg	CC BY-SA 4.0	primary	Huggies: close-runner-up:Q1741634
+96	Kimberly-Clark	Kleenex	kleenex	ok	Q1371867	wikidata-P154	Kleenex.svg	Public domain	primary	
+96	Kimberly-Clark	Cottonelle	cottonelle	missing	Q5175769					Cottonelle: no logo found
+97	Macy's	Macy's	macy-s	ok	Q629269	wikidata-P154	Macy's logo.svg	Public domain	primary	
+97	Macy's	Bloomingdale's	bloomingdale-s	ok	Q283383	wikidata-P154	Bloomingdale's Logo.svg	Public domain	primary	
+98	Gilead Sciences	Gilead	gilead	non-free	Q663596	enwiki-infobox	Gilead Sciences Logo.svg	Fair use	primary	Gilead: close-runner-up:Q922498
+98	Gilead Sciences	Biktarvy	biktarvy	missing	Q55086265					Biktarvy: low-score; Biktarvy: no logo found
+99	Marriott International	Marriott	marriott	ok	Q1141173	wikidata-P154	Marriott International.svg	Public domain	primary	
+99	Marriott International	Marriott Bonvoy	marriott-bonvoy	missing	Q111359899					Marriott Bonvoy: no logo found
+99	Marriott International	Ritz-Carlton	ritz-carlton	non-free	Q782200	enwiki-infobox	RitzCarlton.svg	Fair use	primary	Ritz-Carlton: close-runner-up:Q3433362
+99	Marriott International	Sheraton	sheraton	ok	Q634831	wikidata-P154	Sheraton (1).svg	Public domain	primary	
+100	Lowe's	Lowe's	lowe-s	ok	Q1373493	wikidata-P154	Lowes Companies Logo.svg	Public domain	primary	

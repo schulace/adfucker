@@ -1,0 +1,24 @@
+[2026-11-23 03:30:45] held-out frames: 995 (28 s)
+[2026-11-23 03:34:45] train frames: 7438 (9.6 GB, 239 s)
+[2026-11-23 03:35:05] epoch   0 (start) found 0.801 masked 0.700 brand_ok 0.253 small_masked 0.550 false_masks_per_frame 2.092 regions_per_frame 7.099
+[2026-11-23 03:36:53] epoch   1 loss 1.426 (bce 0.086 tv 0.218 cls 0.888 kd 0.469, 55 crops/step) | found 0.854 masked 0.484 brand_ok 0.266 small_masked 0.307 false_masks_per_frame 0.215 regions_per_frame 6.808 | 94s
+[2026-11-23 03:38:38] epoch   2 loss 1.257 (bce 0.089 tv 0.219 cls 0.704 kd 0.492, 54 crops/step) | found 0.853 masked 0.593 brand_ok 0.311 small_masked 0.397 false_masks_per_frame 0.296 regions_per_frame 6.712 | 91s
+[2026-11-23 03:40:23] epoch   3 loss 1.160 (bce 0.084 tv 0.200 cls 0.619 kd 0.514, 53 crops/step) | found 0.838 masked 0.461 brand_ok 0.283 small_masked 0.296 false_masks_per_frame 0.139 regions_per_frame 6.640 | 92s
+[2026-11-23 03:42:08] epoch   4 loss 1.115 (bce 0.082 tv 0.201 cls 0.569 kd 0.525, 52 crops/step) | found 0.842 masked 0.628 brand_ok 0.345 small_masked 0.423 false_masks_per_frame 0.308 regions_per_frame 6.668 | 91s
+[2026-11-23 03:43:52] epoch   5 loss 1.091 (bce 0.085 tv 0.200 cls 0.537 kd 0.537, 53 crops/step) | found 0.866 masked 0.581 brand_ok 0.375 small_masked 0.392 false_masks_per_frame 0.236 regions_per_frame 6.642 | 91s
+[2026-11-23 03:45:36] epoch   6 loss 1.056 (bce 0.084 tv 0.197 cls 0.507 kd 0.536, 51 crops/step) | found 0.823 masked 0.666 brand_ok 0.366 small_masked 0.497 false_masks_per_frame 0.386 regions_per_frame 6.222 | 90s
+[2026-11-23 03:47:20] epoch   7 loss 1.022 (bce 0.083 tv 0.197 cls 0.474 kd 0.534, 51 crops/step) | found 0.863 masked 0.564 brand_ok 0.369 small_masked 0.328 false_masks_per_frame 0.170 regions_per_frame 6.641 | 91s
+[2026-11-23 03:49:04] epoch   8 loss 0.951 (bce 0.080 tv 0.187 cls 0.421 kd 0.529, 52 crops/step) | found 0.854 masked 0.652 brand_ok 0.378 small_masked 0.476 false_masks_per_frame 0.259 regions_per_frame 6.495 | 91s
+[2026-11-23 03:50:49] epoch   9 loss 0.954 (bce 0.083 tv 0.189 cls 0.419 kd 0.526, 53 crops/step) | found 0.839 masked 0.631 brand_ok 0.405 small_masked 0.466 false_masks_per_frame 0.193 regions_per_frame 6.347 | 91s
+[2026-11-23 03:52:33] epoch  10 loss 0.904 (bce 0.080 tv 0.182 cls 0.382 kd 0.521, 51 crops/step) | found 0.849 masked 0.576 brand_ok 0.380 small_masked 0.381 false_masks_per_frame 0.167 regions_per_frame 6.321 | 91s
+[2026-11-23 03:54:19] epoch  11 loss 0.907 (bce 0.076 tv 0.184 cls 0.385 kd 0.521, 51 crops/step) | found 0.840 masked 0.684 brand_ok 0.405 small_masked 0.497 false_masks_per_frame 0.283 regions_per_frame 6.356 | 91s
+[2026-11-23 03:56:03] epoch  12 loss 0.862 (bce 0.072 tv 0.179 cls 0.356 kd 0.509, 51 crops/step) | found 0.838 masked 0.590 brand_ok 0.409 small_masked 0.407 false_masks_per_frame 0.168 regions_per_frame 6.423 | 91s
+[2026-11-23 03:57:50] epoch  13 loss 0.814 (bce 0.078 tv 0.179 cls 0.304 kd 0.504, 52 crops/step) | found 0.846 masked 0.630 brand_ok 0.403 small_masked 0.450 false_masks_per_frame 0.187 regions_per_frame 6.398 | 93s
+[2026-11-23 03:59:34] epoch  14 loss 0.801 (bce 0.075 tv 0.174 cls 0.305 kd 0.494, 52 crops/step) | found 0.854 masked 0.639 brand_ok 0.429 small_masked 0.439 false_masks_per_frame 0.213 regions_per_frame 6.258 | 91s
+[2026-11-23 04:01:21] epoch  15 loss 0.779 (bce 0.077 tv 0.169 cls 0.289 kd 0.488, 50 crops/step) | found 0.846 masked 0.631 brand_ok 0.420 small_masked 0.450 false_masks_per_frame 0.168 regions_per_frame 6.426 | 93s
+[2026-11-23 04:03:05] epoch  16 loss 0.786 (bce 0.071 tv 0.177 cls 0.294 kd 0.490, 52 crops/step) | found 0.842 masked 0.669 brand_ok 0.431 small_masked 0.481 false_masks_per_frame 0.228 regions_per_frame 6.246 | 91s
+[2026-11-23 04:04:52] epoch  17 loss 0.762 (bce 0.071 tv 0.171 cls 0.278 kd 0.484, 51 crops/step) | found 0.834 masked 0.643 brand_ok 0.436 small_masked 0.487 false_masks_per_frame 0.170 regions_per_frame 6.240 | 93s
+[2026-11-23 04:06:36] epoch  18 loss 0.761 (bce 0.072 tv 0.172 cls 0.276 kd 0.483, 50 crops/step) | found 0.848 masked 0.674 brand_ok 0.413 small_masked 0.497 false_masks_per_frame 0.219 regions_per_frame 6.143 | 90s
+[2026-11-23 04:08:22] epoch  19 loss 0.756 (bce 0.069 tv 0.174 cls 0.275 kd 0.476, 50 crops/step) | found 0.833 masked 0.631 brand_ok 0.433 small_masked 0.439 false_masks_per_frame 0.180 regions_per_frame 6.175 | 93s
+[2026-11-23 04:10:06] epoch  20 loss 0.770 (bce 0.081 tv 0.173 cls 0.279 kd 0.475, 51 crops/step) | found 0.844 masked 0.632 brand_ok 0.430 small_masked 0.439 false_masks_per_frame 0.201 regions_per_frame 6.260 | 90s
+[2026-11-23 04:10:06] done; best masked + brand_ok 1.100

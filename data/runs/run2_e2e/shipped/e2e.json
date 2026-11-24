@@ -1,0 +1,12 @@
+{
+ "videos": 153,
+ "frames": 995,
+ "unmatched_frames": 0,
+ "logos": 1400,
+ "masked": 0.42214285714285715,
+ "small_masked": 0.2962962962962963,
+ "brand_ok": 0.18387553041018387,
+ "false_masks_per_frame": 2.306532663316583,
+ "false_area_pct": 2.3124550704913456,
+ "masked_area_pct": 4.487381787409266
+}

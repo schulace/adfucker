@@ -68,7 +68,7 @@ impl Classifier {
         ensure!(model.dim() == head.dim(), "embedding size {} != prototype size {}", model.dim(), head.dim());
         let level = head.level(Grouping::brands(&head.labels));
         let threshold = head.reject_threshold;
-        let branding_mass = head.branding_mass;
+        let branding_mass = if head.not_branding_bias.is_some() { None } else { head.branding_mass };
         Ok(Classifier { cropper: GpuCropper::new(gpu), model: Box::new(model), head, level, threshold, branding_mass })
     }
 
@@ -77,7 +77,10 @@ impl Classifier {
         let g = Grouping::for_level(cfg.level, &self.head.labels, &cfg.brands_csv, &cfg.groups_file)?;
         self.level = self.head.level(g);
         self.threshold = cfg.threshold.unwrap_or(self.head.reject_threshold);
-        self.branding_mass = cfg.branding_mass.or(self.head.branding_mass).filter(|&m| m <= 1.0);
+        // With a not-branding bias the biased argmax is the whole decision: the head's branding
+        // mass is not applied (an explicit --branding-mass still is).
+        let head_mass = if self.head.not_branding_bias.is_some() { None } else { self.head.branding_mass };
+        self.branding_mass = cfg.branding_mass.or(head_mass).filter(|&m| m <= 1.0);
         Ok(())
     }
 
@@ -99,7 +102,23 @@ impl Classifier {
 
     /// The model-input crops of `boxes` (GPU).
     pub fn crops(&self, frame: &GpuRgb, boxes: &[BBox]) -> Result<CropBatch> {
-        self.cropper.crops(frame, boxes, self.model.input_side())
+        match self.model.deskew() {
+            Some(d) => self.cropper.crops_deskewed(frame, boxes, self.model.input_side(), &d),
+            None => self.cropper.crops(frame, boxes, self.model.input_side()),
+        }
+    }
+
+    /// The crop deskew in use (the student's `input.deskew`).
+    pub fn deskew(&self) -> Option<crate::crops::Deskew> {
+        self.model.deskew()
+    }
+
+    /// Compiles the crop kernels this classifier uses beyond the plain crop (deskew). Blocking.
+    pub fn warm_up_crops(&self, frame: &GpuRgb) -> Result<()> {
+        if self.model.deskew().is_some() {
+            self.cropper.warm_up_deskew(frame)?;
+        }
+        Ok(())
     }
 
     pub fn embed(&self, crops: &CropBatch) -> Embeddings {

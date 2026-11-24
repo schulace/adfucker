@@ -1,0 +1,63 @@
+{
+  "classified_crops": 36,
+  "frame_size": [
+    2560,
+    1440
+  ],
+  "frames": 10,
+  "keyframes": 0,
+  "load_ms": 28672.8954,
+  "mode": "two-stage",
+  "per_frame_ms": [
+    41.2519,
+    39.6762,
+    38.2507,
+    39.1158,
+    36.849399999999996,
+    38.3061,
+    42.2612,
+    41.4029,
+    38.483000000000004,
+    38.190000000000005
+  ],
+  "stages": {
+    "carry": {
+      "calls": 10,
+      "ms": 0.0021
+    },
+    "classify": {
+      "calls": 10,
+      "ms": 41.4623
+    },
+    "decode": {
+      "calls": 11,
+      "ms": 234.95909999999998
+    },
+    "mask.gpu": {
+      "calls": 10,
+      "ms": 27.7027
+    },
+    "motion.prep": {
+      "calls": 10,
+      "ms": 0.10420000000000001
+    },
+    "segment": {
+      "calls": 10,
+      "ms": 70.36569999999999
+    },
+    "track": {
+      "calls": 10,
+      "ms": 0.0199
+    },
+    "upload": {
+      "calls": 10,
+      "ms": 5.231299999999999
+    },
+    "write": {
+      "calls": 10,
+      "ms": 17.3764
+    }
+  },
+  "total_includes": "model load + warm-up (once per process, shared by its inputs), decode, upload, segment, classify, mask, write (wall clock)",
+  "total_ms": 29085.7459
+}

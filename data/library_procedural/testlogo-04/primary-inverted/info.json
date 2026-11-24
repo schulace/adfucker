@@ -1,0 +1,17 @@
+{
+  "brand": "testlogo-04",
+  "variant": "primary-inverted",
+  "kind": "inverted",
+  "width": 775,
+  "height": 245,
+  "texture": {
+    "corners": 62,
+    "corner_density": 10.437710437710438,
+    "grad_energy": 0.027614616657735038,
+    "route": "keypoint"
+  },
+  "views": 18,
+  "keypoints": 6996,
+  "edge_templates": 0,
+  "extractor": "orb-lite"
+}

@@ -35,6 +35,25 @@ Open <http://localhost:8000/test/> in Chrome, open DevTools' console. Or pick an
 with the file input. `bm` in the console is the engine (`bm.opts`, `bm.seg.configure(threshold,
 budget, minCells)`).
 
+## Bench page
+
+`http://localhost:8000/test/bench.html` checks correctness and times the stages without
+`requestVideoFrameCallback`, so it also runs in a background tab:
+
+- the net on the exporter's hash input and the whole pipeline (both capture paths) on the two
+  reference frames, against `crates/segment/model/reference.json` (the native tests' bounds);
+- `runImage(<video>)` against `getImageData` of the same frame (should agree exactly);
+- per-stage timings: capture, upload, queue (host time issuing the GPU work), GPU + read-back
+  (`split=1`: GPU wait and read-back apart), post, total; sequential and pipelined (2 in
+  flight, with a checksum check of the results); `trace=1` adds WebGPU call counts and GPU time
+  from timestamp queries.
+
+It needs in `test/media/` (gitignored): `reference.json` (copy of the model's), `ref0.png` and
+`ref1.png` (the two frames `reference.json` names, from `data/synth/...`), `f0.png`, `f1.png`, ...
+(any frames to time, e.g. `data/real_ads/frames/abc__1M7bRIP_mr8/*.png`) and `test.mp4`.
+Query: `?n=200&split=1&pipe=1&trace=0&pkg=pkg` (`pkg`: another wasm-bindgen output directory
+under `extension/`, to compare builds).
+
 ## Load the unpacked extension
 
 1. `scripts/build_web.sh` (creates `extension/pkg/`).
@@ -45,17 +64,24 @@ budget, minCells)`).
 ## Behaviour
 
 - Frames: `requestVideoFrameCallback` (else `requestAnimationFrame` on `currentTime` change).
-  One frame in flight across all videos; frames arriving meanwhile are skipped.
-- Capture: `drawImage` at 640 x (640 h / w) (height at most 384) on an `OffscreenCanvas`,
-  `getImageData`, then `Segmenter.run` (RGBA upload + convert, area downscale/normalise into the
-  net input, net, post kernel, read-back, connected components, top 4 by peak probability).
+  At most `maxInFlight` (2) frames in flight across all videos: frame N+1's net runs on the GPU
+  while frame N is read back and post-processed. Frames arriving meanwhile are skipped, never
+  queued. `maxInFlight: 1` gives the lowest latency per frame.
+- Capture: `Segmenter.runImage(video)` copies the video's current frame on the GPU (WebGPU
+  `copyExternalImageToTexture` into the segmenter's own device, then the RGBA convert kernel),
+  at the video's resolution; the pixels never reach the CPU. Then area downscale/normalise into
+  the net input, net, post kernel, read-back, connected components, top 4 by peak probability.
+  Before the first copy of each source, a 1x1 `getImageData` probes for cross-origin taint (a
+  tainted copy would throw inside wasm and abort the module). Fallback (`zeroCopy: false`):
+  `drawImage` at 640 x (640 h / w) (height at most 384) on an `OffscreenCanvas`,
+  `getImageData`, `Segmenter.run` (RGBA upload + convert).
 - Operating point: threshold 0.2, top 4 segments per frame by peak probability, 8-connected,
   at least 4 net pixels.
 - Overlay: a `position: fixed` canvas over the video's box, the mask drawn into the picture
   rect (object-fit contain / cover / fill / none / scale-down, centred object-position),
   re-laid out on ResizeObserver, scroll, resize and fullscreenchange; when the player
   container is fullscreen the canvas moves into it.
-- Cross-origin (tainted) video: `getImageData` throws SecurityError -> that video is skipped,
+- Cross-origin (tainted) video: the probe's `getImageData` throws SecurityError -> that video is skipped,
   logged once. DRM (`video.mediaKeys` set) -> skipped, logged once.
 - Console: first-frame time (shader compilation, autotune), then every 60 frames mean ms for
   capture, upload, net + read-back, post (segments), draw, total, and skipped frames.
@@ -67,10 +93,12 @@ budget, minCells)`).
   (CubeCL fakes a subgroup size range on WebGPU), and any WebGPU validation error is fatal in
   CubeCL. Deno's WebGPU (no subgroups in naga) fails this way; Chrome with subgroups should not.
 - The wasm is ~39 MB (code ~34 MB, weights and data ~6 MB): the first load compiles it.
-- Capture goes through the CPU (`drawImage` + `getImageData` + upload). A zero-copy path
-  (`copyExternalImageToTexture` into the shared device) is future work.
-- The browser's `drawImage` resampling differs slightly from the native area downscale when the
-  video is larger than 640 wide (set `captureWidth` to the video width to let the GPU kernel do
-  the area downscale instead, at a larger readback cost).
+- `getImageData` fallback only: the browser's `drawImage` resampling differs slightly from the
+  native area downscale when the video is larger than 640 wide (set `captureWidth` to the video
+  width to let the GPU kernel do the area downscale instead). The `runImage` path downscales on
+  the GPU like native.
+- The build must keep `__wasm_call_ctors` referenced (crates/web `start`): without it wasm-ld
+  links the module command-style and re-runs every static constructor on each call into wasm,
+  ~20x slower per frame.
 - object-position other than centred is not handled; a fullscreen `<video>` element itself
   (rather than its player container) cannot be overlaid.

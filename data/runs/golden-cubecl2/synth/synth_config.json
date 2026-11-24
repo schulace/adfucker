@@ -1,0 +1,21 @@
+{
+  "seed": 77,
+  "clips": 2,
+  "frames": 4,
+  "width": 1280,
+  "height": 720,
+  "fps": 30.0,
+  "logos_min": 1,
+  "logos_max": 3,
+  "distractors_max": 2,
+  "min_px": 20.0,
+  "max_frac": 0.5,
+  "p_flat": 0.6,
+  "p_occluder": 0.35,
+  "p_motion_blur": 0.3,
+  "p_light": 0.5,
+  "p_h264": 0.5,
+  "crf_min": 20,
+  "crf_max": 32,
+  "sil_alpha": 0.2
+}

@@ -1,0 +1,8 @@
+brand = "testlogo-09"
+variant = "primary-white"
+kind = "single_colour"
+display_name = "Procedural test logo 9"
+licence = "generated (brandmask synth-logos)"
+generated_from = "primary"
+no_generated_variants = false
+manual_mask = false

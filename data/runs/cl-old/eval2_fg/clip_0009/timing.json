@@ -1,0 +1,54 @@
+{
+  "classified_crops": 42,
+  "frame_size": [
+    2560,
+    1440
+  ],
+  "frames": 10,
+  "keyframes": 0,
+  "mode": "two-stage",
+  "per_frame_ms": [
+    193.547212,
+    136.064405,
+    545.76181,
+    66.128682,
+    66.060963,
+    66.818442,
+    70.102835,
+    65.860417,
+    60.55002,
+    60.625003
+  ],
+  "stages": {
+    "classify": {
+      "calls": 10,
+      "ms": 231.70729599999999
+    },
+    "decode": {
+      "calls": 11,
+      "ms": 745.3486930000001
+    },
+    "mask.gpu": {
+      "calls": 10,
+      "ms": 191.291107
+    },
+    "segment": {
+      "calls": 10,
+      "ms": 146.69678199999998
+    },
+    "track": {
+      "calls": 10,
+      "ms": 0.052388
+    },
+    "upload": {
+      "calls": 10,
+      "ms": 8.641077000000001
+    },
+    "write": {
+      "calls": 10,
+      "ms": 7.269285999999999
+    }
+  },
+  "total_includes": "model load, decode, upload, segment, classify, mask, write (wall clock)",
+  "total_ms": 27480.132837999998
+}

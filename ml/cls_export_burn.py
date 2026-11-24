@@ -32,7 +32,7 @@ executed in order on named tensors ("x" = normalised input):
   {"op": "l2_normalize", "in", "out", "eps": 1e-12}   e / max(|e|, eps)
 
 Usage: python cls_export_burn.py --ckpt S.pt --library L --spend TSV --cache C --out DIR
-           [--result R.json] [--teacher T.pt] [--ref-set cls_test_fg] [--reject-threshold T --reject-note TEXT]
+           [--result R.json] [--teacher T.pt] [--ref-set cls_test_fg] [--reject-threshold T --reject-note TEXT] [--not-branding-bias B]
 """
 import argparse
 import json
@@ -197,6 +197,31 @@ def export_teacher(path, out):
     log(f"teacher: {len(sd)} tensors, {sum(v.numel() for v in sd.values()) / 1e6:.2f} M params")
 
 
+# Crop deskew of students trained on deskewed views (cls_common.crop_skew; crates/classify crops.rs):
+# grey crop side, Gaussian window sigma (fraction of the side), minimum histogram peak strength.
+DESKEW = {"side": 64, "sigma": 0.35, "min_strength": 0.15}
+
+
+def load_student(path):
+    """A student checkpoint (train_student.py), or the classifier of a closed-loop / joint checkpoint
+    (train_joint.py: 4 inputs, the 4th the segmenter probability; trained with --no-prob it is always 0, so
+    dropping it is exact). -> (Classifier on the CPU, checkpoint dict with arch / nv / input / rot / args)."""
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    if "cls" not in ck:
+        return load_checkpoint(path, torch.device("cpu"))
+    from cls_common import Classifier
+    args = ck.get("args", {})
+    assert not args.get("prob", True), "joint checkpoint trained with the probability channel: it uses the 4th input"
+    sd = dict(ck["cls"])
+    stem = "net.stem.0.weight"
+    assert sd[stem].shape[1] == 4, sd[stem].shape
+    sd[stem] = sd[stem][:, :3].contiguous()
+    m = Classifier(ck["cls_arch"], ck["nv"])
+    m.load_state_dict(sd)
+    m.eval()
+    return m, {"arch": ck["cls_arch"], "nv": ck["nv"], "input": 48, "args": args, "rot": "deskew" if args.get("deskew") else "none"}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
@@ -206,17 +231,25 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--result", default="", help="eval_classifier.py JSON of this checkpoint (metrics + threshold)")
     ap.add_argument("--teacher", default="")
+    ap.add_argument("--deskew", action="store_true",
+                    help="the student expects deskewed crops (automatic for checkpoints trained with --rot deskew)")
     ap.add_argument("--ref-set", default="cls_test_fg")
     ap.add_argument("--reject-threshold", type=float, default=None,
                     help="reject threshold for head.json instead of the --result one (e.g. fit on segment crops)")
     ap.add_argument("--reject-note", default="", help="head.json reject_threshold_note for --reject-threshold")
+    ap.add_argument("--not-branding-bias", type=float, default=None,
+                    help="head.json not_branding_bias: the decision is the argmax of the brand logits with this subtracted "
+                         "from the not-branding logit (train_joint.py --nb-bias); reject_threshold / branding_mass unused")
     a = ap.parse_args()
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.mkldnn.enabled = False  # plain fp32 CPU kernels for the reference outputs
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    model, ck = load_checkpoint(a.ckpt, torch.device("cpu"))
+    model, ck = load_student(a.ckpt)
     model = model.float().eval()
+    deskew = a.deskew or ck.get("rot") == "deskew" or (ck.get("args") or {}).get("deskew", False) is True
+    if deskew:
+        log("student expects deskewed crops: student_arch.json input.deskew set")
     net = model.net
     n_in = ck["input"]
     labels = Labels(a.library, a.spend)
@@ -226,7 +259,8 @@ def main():
     save_file(sd, str(out / "student.safetensors"), metadata={"arch": ck["arch"]})
     bn = next(m for m in net.modules() if isinstance(m, nn.BatchNorm2d))
     arch = {"kind": "brandmask-cls-student", "version": 2, "arch": ck["arch"], "net_cfg": net.cfg,
-            "input": {"w": n_in, "h": n_in, "layout": "NCHW", "channels": "RGB", "scale": "u8 / 255"},
+            "input": {"w": n_in, "h": n_in, "layout": "NCHW", "channels": "RGB", "scale": "u8 / 255",
+                      **({"deskew": DESKEW} if deskew else {})},
             "normalize": {"mean": MEAN.view(-1).tolist(), "std": STD.view(-1).tolist()}, "bn_eps": bn.eps,
             "layers": arch_layers(net), "output": "embedding",
             "n_params": int(sum(v.numel() for k, v in sd.items() if "running" not in k))}
@@ -257,6 +291,14 @@ def main():
             head["reject_threshold_gt_crops"] = head["reject_threshold"]
         head["reject_threshold"] = a.reject_threshold
         head["reject_threshold_note"] = a.reject_note or "set with --reject-threshold"
+    if a.not_branding_bias is not None:
+        head["not_branding_bias"] = a.not_branding_bias
+        head["not_branding_bias_note"] = ("decision = argmax of the brand logits after subtracting not_branding_bias from the "
+                                          "not-branding logit (train_joint.py evaluate --nb-bias); masked if a brand or unknown "
+                                          "branding wins. reject_threshold and branding_mass are not used.")
+        if "reject_threshold" not in head:
+            head["reject_threshold"] = 0.0  # required by older readers; 0: a brand argmax is accepted
+            head["reject_threshold_note"] = "unused with not_branding_bias (0: older readers accept a brand argmax)"
     (out / "head.json").write_text(json.dumps(head, indent=1))
 
     # (c) reference inputs / outputs

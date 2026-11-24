@@ -1,0 +1,17 @@
+{
+  "brand": "testlogo-10",
+  "variant": "primary-black",
+  "kind": "single_colour",
+  "width": 338,
+  "height": 223,
+  "texture": {
+    "corners": 38,
+    "corner_density": 15.46538602417484,
+    "grad_energy": 0.043043784244968616,
+    "route": "shape"
+  },
+  "views": 18,
+  "keypoints": 1404,
+  "edge_templates": 576,
+  "extractor": "orb-lite"
+}
