@@ -21,6 +21,24 @@ log "held-out videos: $(ls data/heldout_videos/*.mp4 | wc -l); C: $(c_free_gb) G
 out=$BM_ROOT/data/runs/run2_e2e
 mkdir -p "$out"
 total=$(ls data/heldout_videos/*.mp4 | wc -l)
+# E2E_PROCS run2 processes at once, each on its share of the videos (hardlinked into data/heldout_shards/<i>):
+# one run2 runs frame by frame synchronously and keeps the GPU only about half busy
+procs=${E2E_PROCS:-3}
+rm -rf data/heldout_shards
+i=0
+for v in data/heldout_videos/*.mp4; do
+    mkdir -p data/heldout_shards/$((i % procs))
+    ln "$v" data/heldout_shards/$((i % procs))/
+    i=$((i + 1))
+done
+run_shards() {  # BIN OUT ARGS...: one run2 per shard, all under the caller's GPU lock
+    local bin=$1 out=$2 s rc=0; shift 2
+    for s in "$BM_ROOT"/data/heldout_shards/*/; do
+        "$bin" run2 --input "$(cygpath -w "$s")" --out "$(cygpath -w "$out")" --masks-only "$@" &
+    done
+    for s in $(jobs -p); do wait "$s" || rc=1; done
+    return $rc
+}
 for spec in "$@"; do
     label=${spec%%=*}; rest=${spec#*=}
     bin=${rest%%:*}; args=()
@@ -33,7 +51,7 @@ for spec in "$@"; do
             echo "config=$label video=$(ls "$d"/*/timing.json 2>/dev/null | wc -l) video_total=$total"
         done) &
         progress=$!
-        with_gpu_lock "$bin" run2 --input "$(w "$BM_ROOT/data/heldout_videos")" --out "$(w "$d")" --masks-only "${args[@]}" 2>&1 \
+        with_gpu_lock run_shards "$bin" "$d" "${args[@]}" 2>&1 \
             | tr -d '\r' | grep --line-buffered -E "ms/frame|warm-up|decision|rror" || true
         kill $progress 2>/dev/null || true
         (cd ml && "$PY" run2_e2e_eval.py --run "$d" --videos ../data/heldout_videos --root ../data/real_ads)
