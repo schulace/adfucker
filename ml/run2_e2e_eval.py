@@ -50,9 +50,11 @@ def letterbox(w, h):
 def frames_640(video, needed):
     """{frame index: 640x360 letterboxed RGB} for the indices in `needed` (one sequential decode)."""
     vf = f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=area,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2"
-    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(video), "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                         stdout=subprocess.PIPE)
-    out, i, n, last = {}, 0, W * H * 3, max(needed) if needed else -1
+    last = max(needed) if needed else -1
+    # -frames:v: ffmpeg stops after the last needed frame itself (closing the pipe early made it log broken pipes)
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(video), "-vf", vf, "-frames:v", str(last + 1),
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    out, i, n = {}, 0, W * H * 3
     while i <= last:
         buf = p.stdout.read(n)
         if len(buf) < n:
@@ -61,7 +63,7 @@ def frames_640(video, needed):
             out[i] = np.frombuffer(buf, np.uint8).reshape(H, W, 3)
         i += 1
     p.stdout.close()
-    p.kill()
+    p.wait()
     return out
 
 
