@@ -192,7 +192,7 @@ with_gpu_lock() {
         while :; do
             rm -f "$marker"
             rc=0
-            env -u CLAUDASH_CAPTURE claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m \
+            claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m \
                 "$CLAUDASH_GPU" -- "$(cygpath -m /usr/bin/bash)" -c 'source "$1" 2>/dev/null; : > "$2"; shift 2; gpu_lock_acquire; rc=0; "$@" || rc=$?; gpu_lock_release; exit $rc' \
                 _ "$(cygpath -m "$env")" "$(cygpath -m "$marker")" "$@" || rc=$?
             [[ -e $marker ]] && break  # CMD ran: rc is its status
