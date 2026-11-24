@@ -185,14 +185,14 @@ with_gpu_lock() {
     if ! gpu_lock_dir >/dev/null; then "$@"; return; fi  # BM_SOFT=1 / BM_GPU_LOCK=none: no lock
     if command -v claudash >/dev/null 2>&1 && claudash health >/dev/null 2>&1; then
         local run env marker note tries=0
-        run="$(basename "${LOG:-shell}" .log)-$(date +%m%d-%H%M)"
+        run="$(basename "${LOG:-shell}" .log)-gpu-$(date +%m%d-%H%M%S)"  # never the job's own run name
         note="${*:1}"; note=${note:0:160}
         env=$(mktemp); marker=$(mktemp -u)
         { declare -p 2>/dev/null | grep -vE '^declare -[a-zA-Z]*r'; declare -f; } > "$env"
         while :; do
             rm -f "$marker"
             rc=0
-            claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m \
+            env -u CLAUDASH_CAPTURE claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m \
                 "$CLAUDASH_GPU" -- "$(cygpath -m /usr/bin/bash)" -c 'source "$1" 2>/dev/null; : > "$2"; shift 2; gpu_lock_acquire; rc=0; "$@" || rc=$?; gpu_lock_release; exit $rc' \
                 _ "$(cygpath -m "$env")" "$(cygpath -m "$marker")" "$@" || rc=$?
             [[ -e $marker ]] && break  # CMD ran: rc is its status
