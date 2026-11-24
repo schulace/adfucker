@@ -305,3 +305,118 @@ one 2560×1440 frame):
 - **Timestamp queries** are quantised by Chrome (100 µs by default). Per-pass totals are fine;
   per-kernel times are not available in the browser.
 - **Startup is not re-measured** here (the first frame includes shader compilation).
+
+## 7. The shippable extension: full run2 engine in the browser (2026-11-24)
+
+**Setup:** RTX 3080 Ti, Windows 11, Chrome 157 (installed, headful, driven by Puppeteer with the
+unpacked extension), WebGPU on D3D12. Placeholder models: segmenter `seg_closed_hr`, classifier
+`stage2_closed_hr` (deskew student, not-branding bias 2), operating point `--seg-threshold 0.3
+--max-classify 64 --top-segments 8 --lock-recheck 5 --lock-unlock-strikes 2 --unknown-reclassify 1`
+(`extension/models/config.json`). Every GPU run under the claudash gpu0 lease. Results:
+`extension/test/out/` (not in git).
+
+### 7.1 Native gate: the engine move is byte-identical
+
+`scripts/engine_parity.sh`: run2 of this branch (run2's per-frame logic now in `crates/engine`,
+read-backs async, segmenter weights loaded at run time from `extension/models/` with `--segmenter`)
+against `data/bin/brandmask-e2e.exe` (seg_closed_hr compiled in), same flags, 3 held-out clips:
+
+| clip | frames | detections.jsonl | segments.jsonl | mask PNGs differing |
+|---|---|---|---|---|
+| stuttgart__OcgCY45LthE (1280×720) | 354 | identical (2985 lines) | identical | 0 |
+| jordan__a_Rteh_bB6o (480×360) | 716 | identical (3803 lines) | identical | 0 |
+| clinique__sbpWbX3jlf4 (1280×720) | 900 | identical (6522 lines) | identical | 0 |
+
+- e2e.exe against itself (two runs): byte-identical too, so native run2 is deterministic.
+- Re-run after the flow-kernel fix below: still byte-identical; native speed unchanged
+  (stuttgart 14.6 ms/frame vs 14.7 before).
+- This also proves the runtime weight loading: the safetensors export through the generated
+  `s1` graph gives bit-identical segmenter output to the compiled-in ONNX weights.
+
+### 7.2 Browser vs native on the same decoded frames
+
+`scripts/ext_test.sh parity`: the first 120 frames of 3 held-out ads as PNGs; native run2 on the PNG
+directory (flags derived from config.json) vs `Engine.process(ImageBitmap)` frame after frame in
+Chrome (`test/parity.html`).
+
+| clip | frames identical (brand, action, box px, score ±1e-3) before the first difference | max score diff until then | masked boxes matched over all 120 frames (IoU ≥ 0.5) | mean IoU | same brand |
+|---|---|---|---|---|---|
+| stuttgart__OcgCY45LthE | **120 / 120** | 8e-6 | 411 / 411 (100%) | 1.000 | 100% |
+| mattel__Ju2LGiIxYGA | 89 / 120 | 1.5e-5 | 409 / 409 (100%) | 0.988 | 100% |
+| colgate-palmolive__UkUuaB5L7oU | 65 / 120 | 3.5e-6 | 585 / 587 (99.7%) | 0.998 | 100% |
+
+- Scores differ at float level (1e-6 to 1e-5: different shader compilers, autotune off in the
+  browser). The first difference in mattel and colgate is a flow-moved box a pixel apart; from there
+  the two runs' track states differ slightly, which is why "identical" is counted up to the first
+  difference and the whole clip is compared by masked boxes.
+
+**Bug found by this test:** the browser's optical flow tracked nothing (every point "lost"), so locks
+never moved (browser 53 flow masks vs native 148 on mattel). The LK kernel had `sync_cube()` barriers
+inside a branch and an early loop exit on shared-memory values; WebGPU's WGSL uniformity analysis
+(Tint) rejects that, so the pipeline was invalid and its dispatches were skipped, silently. Native DX12
+(naga) accepts it. Fix (`crates/gpu/src/flow.rs`): the loop always runs its iterations and the window
+test / convergence only gate the updates (same values; native byte-identical). `test/flow.html`
+(`scripts/ext_test.sh flow`) now checks the flow on WebGPU against the native unit test's bounds
+(mean error 0.097 px on a (3.5, −2.25) px shift).
+
+### 7.3 Performance
+
+`scripts/ext_test.sh perf`: the extension on the local test page (`test/index.html`), a 30 fps clip
+(held-out chevrolet ad) at 720p and 1080p, 40 s after a 5 s settle, frame-time controller at 16 and 33
+ms. "presented" = the video's decoded frames (`getVideoPlaybackQuality`), "processed" = frames the
+extension drew; a frame arriving while one is in flight is dropped (never queued). ms/frame = capture
+to drawn on the canvas.
+
+| video | target | presented | processed | dropped | flow-only frames | mean ms/frame (all) | smoothed ms of a full frame | classifier budget at the end |
+|---|---|---|---|---|---|---|---|---|
+| 720p | 16 ms | 1200 | 1200 | 0 (0%) | 600 | 15.2 | 26.9 | 4, every other frame |
+| 720p | 33 ms | 1203 | 1185 | 18 (1.5%) | 14 | 27.5 | 26.4 | 16 |
+| 1080p | 16 ms | 1203 | 1200 | 3 (0.2%) | 600 | 19.9 | 32.3 | 4, every other frame |
+| 1080p | 33 ms | 1203 | 1170 | 33 (2.7%) | 399 | 23.9 | 31.9 | 4, every other frame |
+
+Busy time per call inside the engine (browser): segmenter 8.8–9.6 ms, classifier 7.4–7.5 ms (per frame
+that classifies), flow 2.6–4.0 ms; the rest of a full frame is capture, masker and canvas copy.
+Native run2 on the same GPU (run2's stage timer, 1280×720): segmenter 6.7, classifier 4.0, flow 0.5,
+masker 2.0 ms; 14.6–16 ms/frame in total.
+
+- **A full frame costs ~27 ms (720p) / ~32 ms (1080p) in the browser against ~15 ms natively.** Each
+  GPU read-back is a `mapAsync` round trip (~1–3 ms, §6) and run2 has 3–5 of them per frame
+  (segmenter maps, one per classifier batch, flow), serialised by the pipeline's data dependencies.
+- So the 16 ms target is met by the controller's last step (every other frame flow-only), with no
+  dropped frames; 33 ms holds 720p at the full budget of 16 crops. 1080p at 33 ms stays in alternate
+  mode by the hysteresis (its full frames are ~32 ms; the exit is below 29.7 ms).
+- **YouTube** (Chevrolet video, the run mostly over YouTube ads, 60 s): 1801 frames processed,
+  ~16 ms mean, the controller at budget 4, alternating.
+- **Startup:** the first frames take ~270–300 ms (shader compilation of the masker, flow and remaining
+  kernels); `Engine.create` (wasm, models, device, network warm-up) takes a few seconds.
+- *Not measured:* other GPUs (the M2); these are in-page `performance.now()` timings, as in §6, not a
+  criterion benchmark.
+
+### 7.4 Browser tests (`scripts/ext_test.sh browser | youtube | nowebgpu | memory`)
+
+All pass:
+- off by default (no injected script, no canvas before the click); on via the toolbar popup
+  (`activeTab`, through Puppeteer's `Extension.triggerAction`, which opens the real popup);
+- overlay geometry against the video's picture: max error 0.00–0.01 px in the normal, theater and
+  fullscreen views, for object-fit contain / cover / fill, on the local page and on YouTube; the canvas
+  is the video's next sibling with its z-index, `pointer-events: none`, at the video's resolution, and
+  inside the fullscreen element;
+- stacking: the page's control bar and caption pixels are unchanged in a screenshot with the overlay
+  on; on YouTube the canvas is inside `.html5-video-container`, below `.ytp-chrome-bottom`, and the demo
+  shows YouTube's ad UI ("Visit site", "Skip") above the masked frame;
+- a paused video stays masked; stop removes the canvas and the page attribute;
+- DRM (Clear Key MediaKeys on the video): "Skipped (DRM) / protected video can't be masked";
+  cross-origin video without CORS: "Skipped (cross-origin)"; no video: "No video"; Chrome without a
+  GPU: "Not supported" with the reason; no overlay in any of them;
+- memory over 10 minutes of masking (17,000+ frames): Chrome's private memory 831 → 874 MB (+5%) from
+  minute 2 to 10, JS heap 7.2 → 8.6 MB (`test/out/memory.json`). Within the 10% bound; the slow drift
+  is worth a longer run.
+
+Not automated: the right-click menu and the keyboard shortcut are browser UI that Puppeteer can't
+reach; both call the same `inject()` as the popup (background.js).
+
+### 7.5 Demo
+
+`extension/test/out/demo_youtube.mp4` (60 s; `scripts/ext_test.sh demo URL 60`): a YouTube watch page
+with masking on. YouTube served ads for most of the run, so it shows logos and wordmarks in the ads
+masked (blurred) with the site's ad UI above the overlay.

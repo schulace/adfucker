@@ -61,7 +61,7 @@ function serve(port) {
   });
 }
 
-async function launch({ extension = true, width = 1500, height = 1000 } = {}) {
+async function launch({ extension = true, width = 1500, height = 1000, extraArgs = [] } = {}) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'brandmask-chrome-'));
   const browser = await puppeteer.launch({
     executablePath: CHROME,
@@ -70,7 +70,7 @@ async function launch({ extension = true, width = 1500, height = 1000 } = {}) {
     enableExtensions: extension ? [EXT] : false,
     userDataDir,
     defaultViewport: null,
-    args: [`--window-size=${width},${height}`, '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'],
+    args: [`--window-size=${width},${height}`, '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', ...extraArgs],
   });
   browser.userDataDir = userDataDir;
   let ext = null;
@@ -604,6 +604,19 @@ try {
     // The native test's bounds (crates/gpu flow tests): every point tracked within 0.3 px, mean error < 0.15 px.
     const mean = r.reduce((a, f) => a + Math.hypot(f[0] - 3.5, f[1] + 2.25), 0) / r.length;
     check(`flow follows a (3.5, -2.25) px shift on WebGPU (mean error ${mean.toFixed(3)} px)`, mean < 0.15 && r.every((f) => f[4] === 1 && Math.abs(f[0] - 3.5) < 0.3 && Math.abs(f[1] + 2.25) < 0.3 && f[3] > 1.0));
+    await closeBrowser(browser);
+  } else if (cmd === 'nowebgpu') {
+    // Chrome without a GPU (no WebGPU adapter, or one without subgroups): the popup says why.
+    const { browser, ext } = await launch({ extraArgs: ['--disable-gpu', '--disable-software-rasterizer'] });
+    const page = await browser.newPage();
+    await page.goto(`${BASE}test/index.html`);
+    await page.evaluate(() => window.__ready).catch(() => {});
+    const pp = await popupToggle(browser, ext, page);
+    await pp.close().catch(() => {});
+    const st = await waitState(page, ['no-webgpu', 'masking', 'error'], 60000);
+    const ps = await popupStatus(browser, ext, page);
+    kv({ state: st, popup_status: ps.status, popup_detail: ps.detail });
+    check('no WebGPU: masking refused with a reason, no overlay', st === 'no-webgpu' && (await page.$('canvas[data-brandmask]')) === null);
     await closeBrowser(browser);
   } else if (cmd === 'parity') await testParity(args);
   else if (cmd === 'browser') await testBrowser();

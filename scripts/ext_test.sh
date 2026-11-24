@@ -5,6 +5,8 @@
 #   scripts/ext_test.sh parity [CLIP...]   native run2 on the parity PNG frames (flags from
 #                                          extension/models/config.json), then the browser engine on the same frames
 #   scripts/ext_test.sh browser            local page: overlay, geometry, stacking, DRM, cross-origin, off
+#   scripts/ext_test.sh nowebgpu           Chrome without a GPU: the popup refuses with a reason
+#   scripts/ext_test.sh flow               optical flow self-test on WebGPU
 #   scripts/ext_test.sh youtube [URL]      the same on a YouTube watch page
 #   scripts/ext_test.sh perf               ms/frame and dropped frames at 720p / 1080p, targets 16 / 33 ms
 #   scripts/ext_test.sh memory [MINUTES]   memory over a long run (default 10)
@@ -59,7 +61,7 @@ parity)
     done
     with_gpu_lock bun $T/run.mjs parity "${PARITY_CLIPS[@]}"
     ;;
-browser | perf | flow)
+browser | perf | flow | nowebgpu)
     with_gpu_lock bun $T/run.mjs "$cmd"
     ;;
 youtube)
