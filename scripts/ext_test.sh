@@ -59,7 +59,7 @@ parity)
     done
     with_gpu_lock bun $T/run.mjs parity "${PARITY_CLIPS[@]}"
     ;;
-browser | perf)
+browser | perf | flow)
     with_gpu_lock bun $T/run.mjs "$cmd"
     ;;
 youtube)

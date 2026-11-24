@@ -268,6 +268,29 @@ pub struct FrameResult {
     pub t_post: f64,
 }
 
+/// Self-test of the optical flow on this device (bench / parity pages): a smooth texture
+/// shifted by (3.5, -2.25) px at 640x360; returns JSON `[[dx, dy, err, min_eig, ok], ...]` for
+/// 20 points (native: crates/gpu flow tests).
+#[wasm_bindgen(js_name = flowSelfTest)]
+pub async fn flow_self_test() -> Result<String, JsError> {
+    let ctx = Arc::new(GpuContext::new_async().await.map_err(js_err)?);
+    let ops = GpuFrameOps::new(ctx.clone());
+    let flow = brandmask_gpu::GpuFlow::new(ctx, brandmask_gpu::FlowConfig::default());
+    let tex = |ox: f32, oy: f32| {
+        image::GrayImage::from_fn(640, 360, |x, y| {
+            let (x, y) = (x as f32 - ox, y as f32 - oy);
+            let v = 128.0 + 40.0 * (x * 0.21 + 1.3).sin() * (y * 0.17 + 0.4).cos() + 35.0 * (x * 0.07 - y * 0.11 + 2.1).sin() + 25.0 * ((x + 2.0 * y) * 0.31).sin();
+            image::Luma([v.clamp(0.0, 255.0).round() as u8])
+        })
+    };
+    let prev = flow.pyramid(&ops.upload_gray(&tex(0.0, 0.0)));
+    let cur = flow.pyramid(&ops.upload_gray(&tex(3.5, -2.25)));
+    let pts: Vec<[f32; 2]> = (0..20).map(|i| [260.0 + 10.0 * (i % 5) as f32, 150.0 + 15.0 * (i / 5) as f32]).collect();
+    let r = flow.track_async(&prev, &cur, &pts).await.map_err(js_err)?;
+    let v: Vec<[f32; 5]> = r.iter().map(|f| [f.dx, f.dy, f.err, f.min_eig, f.ok as u32 as f32]).collect();
+    serde_json::to_string(&v).map_err(|e| JsError::new(&e.to_string()))
+}
+
 /// The run2 engine on WebGPU with its own device (see the module docs).
 #[wasm_bindgen]
 pub struct Engine {

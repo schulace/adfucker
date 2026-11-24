@@ -19,6 +19,7 @@ brandmask-classify.workspace = true
 brandmask-policy.workspace = true
 brandmask-engine = { path = "../engine" }
 serde_json.workspace = true
+image.workspace = true
 anyhow.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

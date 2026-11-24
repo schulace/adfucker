@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>brandmask flow self-test</title></head>
+<body>
+<pre id="log">running...</pre>
+<script type="module">
+  // Optical flow on this WebGPU device: a texture shifted by (3.5, -2.25) px; every point should
+  // track it (ok = 1, dx 3.5, dy -2.25 within 0.05). window.__flow: the raw results.
+  window.__flow = (async () => {
+    const mod = await import('../pkg/brandmask_web.js');
+    await mod.default({ module_or_path: '../pkg/brandmask_web_bg.wasm' });
+    const r = JSON.parse(await mod.flowSelfTest());
+    document.getElementById('log').textContent = JSON.stringify(r);
+    return r;
+  })();
+</script>
+</body>
+</html>
