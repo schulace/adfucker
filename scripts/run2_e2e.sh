@@ -20,6 +20,7 @@ fi
 log "held-out videos: $(ls data/heldout_videos/*.mp4 | wc -l); C: $(c_free_gb) GB free"
 out=$BM_ROOT/data/runs/run2_e2e
 mkdir -p "$out"
+total=$(ls data/heldout_videos/*.mp4 | wc -l)
 for spec in "$@"; do
     label=${spec%%=*}; rest=${spec#*=}
     bin=${rest%%:*}; args=()
@@ -27,8 +28,14 @@ for spec in "$@"; do
     d=$out/$label
     if [[ ! -f $d/e2e.json ]]; then
         log "run2 $label ($bin ${args[*]:-}) on the held-out videos: waiting for the GPU lock"
+        # progress for the dashboard: run2 prints nothing per video, so count the finished ones (timing.json)
+        (while sleep 30; do
+            echo "config=$label video=$(ls "$d"/*/timing.json 2>/dev/null | wc -l) video_total=$total"
+        done) &
+        progress=$!
         with_gpu_lock "$bin" run2 --input "$(w "$BM_ROOT/data/heldout_videos")" --out "$(w "$d")" --masks-only "${args[@]}" 2>&1 \
-            | tr -d '\r' | grep -E "ms/frame|warm-up|decision|rror" || true
+            | tr -d '\r' | grep --line-buffered -E "ms/frame|warm-up|decision|rror" || true
+        kill $progress 2>/dev/null || true
         (cd ml && "$PY" run2_e2e_eval.py --run "$d" --videos ../data/heldout_videos --root ../data/real_ads)
         rm -rf "$d"/*/masks
     fi
