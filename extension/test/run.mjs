@@ -127,9 +127,20 @@ async function waitState(page, states, timeout = 60000) {
 
 /// The overlay's geometry against the video's picture (object-fit contain/cover/fill).
 async function geometry(page, videoSel = 'video') {
+  // The video the overlay follows (the masker's choice), once it has a frame.
+  for (let i = 0; i < 40; i++) {
+    const ready = await page.evaluate(() => {
+      const c = document.querySelector('canvas[data-brandmask=frame]');
+      const v = c && c.previousElementSibling;
+      return !!v && v.tagName === 'VIDEO' && v.videoWidth > 0 && v.readyState >= 2;
+    });
+    if (ready) break;
+    await sleep(250);
+  }
+  await sleep(100);
   return page.evaluate((sel) => {
-    const v = document.querySelector(sel);
     const c = document.querySelector('canvas[data-brandmask=frame]');
+    const v = c && c.previousElementSibling && c.previousElementSibling.tagName === 'VIDEO' ? c.previousElementSibling : document.querySelector(sel);
     if (!v || !c) return { ok: false, why: 'no video or canvas' };
     const b = v.getBoundingClientRect();
     const cs = getComputedStyle(v);
@@ -145,6 +156,7 @@ async function geometry(page, videoSel = 'video') {
     return {
       ok: true,
       err,
+      dbg: { box: [b.left, b.top, b.width, b.height], canvas: [r.left, r.top, r.width, r.height], fit: cs.objectFit, vw, vh, style: c.style.cssText },
       sibling: c.previousElementSibling === v || (c.previousElementSibling && c.previousElementSibling.previousElementSibling === v),
       sameParent: c.parentElement === v.parentElement,
       zVideo: cs.zIndex,
@@ -161,6 +173,8 @@ async function geometry(page, videoSel = 'video') {
 function checkGeometry(name, g) {
   check(`${name}: overlay present`, g.ok, g.why);
   if (!g.ok) return;
+  if (!Number.isFinite(g.err)) console.log('geometry:', JSON.stringify(g));
+  g.err = Number.isFinite(g.err) ? g.err : Infinity;
   check(`${name}: canvas over the picture (max error ${g.err.toFixed(2)} px)`, g.err <= 1.5);
   check(`${name}: canvas is the video's next sibling in its parent`, g.sibling && g.sameParent);
   check(`${name}: canvas has the video's z-index (${g.zVideo})`, g.zCanvas === g.zVideo);
@@ -177,7 +191,8 @@ async function pixel(page, x, y) {
   return png;
 }
 
-async function decodePng(buf) {
+async function decodePng(bytes) {
+  const buf = Buffer.from(bytes);
   // A 1x1 PNG from Chrome: decode with the browser-free zlib in bun.
   const zlib = await import('node:zlib');
   let o = 8;
@@ -428,6 +443,11 @@ async function openYouTube(browser, url) {
     v.play().catch(() => {});
   });
   await sleep(4000);
+  // YouTube's own upsell dialog covers the player: dismiss it.
+  await page.evaluate(() => {
+    const b = [...document.querySelectorAll('button, yt-button-shape button')].find((e) => /^no thanks$/i.test((e.textContent || '').trim()));
+    if (b) b.click();
+  });
   return page;
 }
 
@@ -527,7 +547,13 @@ async function testPerf() {
       const processed = s1.frames - s0.frames;
       const flowOnly = s1.flowOnly - s0.flowOnly;
       const meanMs = (s1.meanMs * s1.frames - s0.meanMs * s0.frames) / processed;
-      const row = { res, target_ms: target, presented, processed, dropped: presented - processed, dropped_pct: (100 * (presented - processed)) / presented, flow_only: flowOnly, mean_ms: meanMs, ema_ms: s1.emaMs, max_ms: s1.maxMs, budget: s1.budget, alternating: s1.alternating };
+      const st = {};
+      for (const k in s1.stages || {}) {
+        const a = s1.stages[k];
+        const b = (s0.stages || {})[k] || { ms: 0, calls: 0 };
+        st[`${k}_ms`] = (a.ms - b.ms) / Math.max(1, a.calls - b.calls);
+      }
+      const row = { res, target_ms: target, presented, processed, dropped: presented - processed, dropped_pct: (100 * (presented - processed)) / presented, flow_only: flowOnly, mean_ms: meanMs, ema_ms: s1.emaMs, max_ms: s1.maxMs, budget: s1.budget, alternating: s1.alternating, ...st };
       kv(row);
       rows.push(row);
       const p2 = await popupToggle(browser, ext, page);
@@ -554,6 +580,8 @@ async function demo(url, seconds) {
   const rec = await page.screencast({ path: file });
   for (let t = 0; t < seconds; t += 5) {
     await sleep(5000);
+    // Skip YouTube ads once skippable after 15 s (the recording shows an ad masked, then the video).
+    if (t >= 15) await page.evaluate(() => document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button-modern')?.click()).catch(() => {});
     const g = await geometry(page, 'video');
     kv({ step: t + 5, step_total: seconds, ...(g.stats ? pick(g.stats) : {}) });
   }

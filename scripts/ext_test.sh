@@ -71,7 +71,7 @@ memory)
 demo)
     with_gpu_lock bun $T/run.mjs demo "${1:-$YT}" "${2:-30}"
     for f in $T/out/demo_*.webm; do
-        ffmpeg -v error -y -i "$f" -c:v libx264 -pix_fmt yuv420p -crf 23 -movflags +faststart "${f%.webm}.mp4"
+        ffmpeg -v error -y -i "$f" -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -pix_fmt yuv420p -crf 23 -movflags +faststart "${f%.webm}.mp4"
     done
     ;;
 all)

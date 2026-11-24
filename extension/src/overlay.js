@@ -201,6 +201,8 @@ export class Masker {
       alternating: s.alternating,
       masked: s.masked,
       adapter: this.engine ? this.engine.describe() : '',
+      // Busy time per stage so far (ms totals and calls; the engine's StageTimer).
+      stages: this.engine && s.frames ? JSON.parse(this.engine.stages()) : null,
     };
   }
 
@@ -271,6 +273,9 @@ export class Masker {
     const cur = this.video;
     if (cur && cur.isConnected && cur.getBoundingClientRect().width >= 160) {
       this.checkSource();
+      // Sites move the video without resizing it (no ResizeObserver call): re-lay out the
+      // canvas here too, for paused videos (playing ones are laid out every frame).
+      if (this.canvas && this.canvas.style.display === 'block') this.layout();
       return;
     }
     const v = pickVideo();
@@ -385,7 +390,12 @@ export class Masker {
   layout() {
     const v = this.video;
     const c = this.canvas;
-    if (!v || !c || v.videoWidth === 0) return false;
+    if (!v || !c) return false;
+    if (v.videoWidth === 0 || v.readyState < 2) {
+      // No frame (source switching): nothing stale on screen.
+      this.hide();
+      return false;
+    }
     if (document.fullscreenElement === v) {
       // The <video> element itself is fullscreen: nothing can be drawn over it.
       this.hide();
