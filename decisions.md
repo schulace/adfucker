@@ -592,6 +592,33 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
 - **What:** batch runs use several run2 processes at once. `scripts/run2_e2e.sh` runs `E2E_PROCS` (default 3) on hardlinked shares of the videos, under one GPU lock. Real-time playback is unchanged.
 - **Status:** in force. The pipeline branch was dropped.
 
+### 5.9 One run2 engine for native and the browser extension
+- **When:** 2026-11-24. **By:** user (extension/DESIGN.md, decided with the user); built by Claude.
+- **What:**
+  - run2's per-frame logic moved out of `crates/cli` into `crates/engine` (`Engine::frame`, a state machine over tracks and locks). Native run2 and the extension (`crates/web`) run the same code.
+  - Every GPU read-back on the frame path (segmenter maps, classifier scores, optical flow, block matching) is written once, as an `async fn`; native calls it through `brandmask_gpu::block_on` (pollster, which is what CubeCL's own blocking reads do), the browser awaits it.
+  - The gate: native run2's detections.jsonl and every mask PNG stay byte-identical to `data/bin/brandmask-e2e.exe` on held-out clips (`scripts/engine_parity.sh`; result in reports/web_extension.md §7).
+- **Instead of:** a JS reimplementation of tracks/policy/hulls (logic twice), or a worker-based port.
+- **Status:** in force.
+
+### 5.10 Models as files at run time; operating point in config.json
+- **When:** 2026-11-24. **By:** user (DESIGN.md §3.4, §6); built by Claude.
+- **What:**
+  - The segmenter's architecture stays the burn-onnx generated `s1` graph; its weights can be loaded from an export's `segmenter.safetensors` (PyTorch names mapped to the generated convolutions in module order, shapes checked). Native keeps the compiled-in default; `run2 --segmenter DIR` loads one at run time.
+  - The classifier loads from bytes (`Classifier::from_bytes`), the same parsing as from a directory.
+  - `extension/models/config.json` holds every engine setting under native run2's flag name, all required, unknown keys refused; `scripts/ext_test.sh` derives the native flags from it, so the parity test runs both sides at one operating point.
+  - Weights in `extension/models/` are copies of `data/models` exports and, like those, not in git (the .json files are).
+- **Status:** in force.
+
+### 5.11 Extension rendering, activation and frame-time control
+- **When:** 2026-11-24. **By:** user (DESIGN.md §3.2, §3.3, §3.5, §4); built by Claude.
+- **What:**
+  - Whole processed frame on a WebGPU canvas: the GPU masker fills the frame on the device (`GpuMasker::render_rgba`, a CubeCL kernel to RGBA rows) and a buffer-to-texture copy puts it on the canvas (`GpuContext::present`); no read-back. The canvas is the video's next sibling with its z-index and `pointer-events: none`.
+  - Off until asked: no content script in the manifest; `activeTab` + `chrome.scripting` from the popup, a context-menu entry on videos and Alt+Shift+M. No host permissions.
+  - Frame-time controller in the engine (`budget.rs`): EMA (weight 0.15) of the processed frame time, budget 4-16 crops, a quarter down when over target, +1 under 80% of it, 8 frames between changes; at 4 and still over, every other frame is flow-only (locked masks moved by flow, unlocked masked tracks held). Native: `--frame-target-ms`, off by default (output unchanged).
+  - Unknown branding off is expressed in the existing profile model: default `allow` plus a last rule `mask *` (unknown branding has no brand, so only the default applies to it).
+- **Status:** in force.
+
 ---
 
 ## 6. Engineering practice

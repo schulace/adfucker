@@ -1,20 +1,23 @@
 {
   "manifest_version": 3,
-  "name": "brandmask (spike)",
-  "version": "0.0.1",
-  "description": "Stage-1 brand segmenter (Burn on WebGPU, wasm) drawn as a mask overlay on <video> elements.",
+  "name": "brandmask",
+  "version": "1.0.0",
+  "description": "Masks brand logos in the video you are watching. Runs locally on your GPU (WebGPU); nothing is sent anywhere. Off until you turn it on.",
   "minimum_chrome_version": "134",
-  "content_scripts": [
-    {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "run_at": "document_idle",
-      "all_frames": true
+  "permissions": ["activeTab", "scripting", "contextMenus", "storage"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "brandmask", "default_popup": "popup.html", "default_icon": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" } },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "options_page": "options.html",
+  "commands": {
+    "toggle-masking": {
+      "suggested_key": { "default": "Alt+Shift+M" },
+      "description": "Mask brands in the video on this page (on / off)"
     }
-  ],
+  },
   "web_accessible_resources": [
     {
-      "resources": ["src/*.js", "pkg/*"],
+      "resources": ["src/overlay.js", "pkg/*", "models/*", "models/classifier/*"],
       "matches": ["<all_urls>"]
     }
   ],

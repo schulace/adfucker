@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>brandmask options</title>
+<style>
+  :root { color-scheme: light dark; --muted: #777; --line: #8884; }
+  body { font: 14px/1.5 system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 15px; margin: 22px 0 6px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 2px 0 8px; }
+  #search { width: 100%; padding: 6px 8px; font: inherit; box-sizing: border-box; }
+  #brands { height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; margin-top: 6px; padding: 4px 8px; columns: 2; }
+  #brands label { display: block; break-inside: avoid; }
+  #allowed { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  input[type=range] { width: 260px; vertical-align: middle; }
+  #saved { color: #2e7d32; margin-left: 8px; font-size: 13px; }
+  #privacy { color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); margin-top: 28px; padding-top: 10px; }
+</style>
+</head>
+<body>
+<h1>brandmask options <span id="saved"></span></h1>
+
+<h2>Brands left visible</h2>
+<p class="hint">Every brand is masked by default. Tick a brand to leave it unmasked.</p>
+<input id="search" type="search" placeholder="Search brands" autocomplete="off">
+<div id="brands"></div>
+<div id="allowed"></div>
+
+<h2>Unknown branding</h2>
+<label><input type="checkbox" id="unknown"> Mask branding the classifier cannot name</label>
+
+<h2>Fill style</h2>
+<label><input type="radio" name="fill" value="blur"> Blur</label>
+<label><input type="radio" name="fill" value="pixelate"> Pixelate</label>
+<label><input type="radio" name="fill" value="solid"> Solid</label>
+
+<h2>Frame-time target</h2>
+<p class="hint">The engine classifies fewer logos per frame to stay under this time (lower = smoother video, higher = more accurate).</p>
+<input type="range" id="target" min="8" max="33" step="1"> <span id="targetv"></span> ms
+
+<h2>Debug overlay</h2>
+<label><input type="checkbox" id="debug"> Show boxes, brand names and frame time</label>
+
+<p id="privacy">Privacy: brandmask runs entirely on this computer, on its GPU. Video frames, detections and settings never leave the browser; nothing is sent anywhere. Settings are stored with Chrome sync storage.</p>
+<script src="options.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "brandmask-extension-tests",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests for the brandmask extension: Puppeteer on the installed Chrome, run with bun (scripts/ext_test.sh).",
+  "dependencies": {
+    "puppeteer-core": "24"
+  }
+}
