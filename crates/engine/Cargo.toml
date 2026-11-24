@@ -1,0 +1,24 @@
+[package]
+name = "brandmask-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The run2 engine: per-frame segmenter, tracks, classifier, policy, hulls and flow lock as a state machine, shared by native run2 (blocking) and the browser extension (async on WebGPU)."
+
+[features]
+# clap::ValueEnum on TrackMode / TrackModel (the CLI's flags).
+clap = ["dep:clap"]
+
+[dependencies]
+brandmask-core.workspace = true
+brandmask-gpu.workspace = true
+brandmask-classify.workspace = true
+brandmask-segment.workspace = true
+brandmask-policy.workspace = true
+brandmask-track = { path = "../track" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+clap = { workspace = true, optional = true }

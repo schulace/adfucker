@@ -97,6 +97,7 @@ impl GpuBlockMatcher {
     }
 
     /// Compiles the block-matching kernel. Blocking.
+    #[cfg(not(target_family = "wasm"))]
     pub fn warm_up(&self) -> Result<()> {
         let g = GpuGray { w: 32, h: 32, buf: self.ctx.upload_bytes(&[0u8; 32 * 32]) };
         self.match_boxes(&g, &g, &[[4, 4, 20, 20]], 2)?;
@@ -105,7 +106,13 @@ impl GpuBlockMatcher {
 
     /// Motion of each `boxes` entry ([x0, y0, x1, y1), pixels of `prev`) from `prev` to `cur`.
     /// Shifts with fewer than half of the samples inside the frame are not considered.
+    #[cfg(not(target_family = "wasm"))]
     pub fn match_boxes(&self, prev: &GpuGray, cur: &GpuGray, boxes: &[[u32; 4]], radius: u32) -> Result<Vec<BoxMotion>> {
+        crate::block_on(self.match_boxes_async(prev, cur, boxes, radius))
+    }
+
+    /// [`GpuBlockMatcher::match_boxes`] without blocking the thread (the one implementation).
+    pub async fn match_boxes_async(&self, prev: &GpuGray, cur: &GpuGray, boxes: &[[u32; 4]], radius: u32) -> Result<Vec<BoxMotion>> {
         ensure!(prev.w == cur.w && prev.h == cur.h, "block matching needs frames of one size ({}x{} vs {}x{})", prev.w, prev.h, cur.w, cur.h);
         if boxes.is_empty() {
             return Ok(Vec::new());
@@ -131,7 +138,7 @@ impl GpuBlockMatcher {
             radius,
             GRID,
         );
-        let raw: Vec<f32> = c.read(&out, n_out)?;
+        let raw: Vec<f32> = c.read_async(&out, n_out).await?;
         let sums: Vec<[f32; 2]> = raw.chunks_exact(2).map(|v| [v[0], v[1]]).collect();
         let full = (GRID * GRID) as f32;
         Ok(sums

@@ -64,3 +64,9 @@ impl BurnGpu {
 pub fn to_vec<const D: usize>(t: Tensor<D>) -> Result<Vec<f32>> {
     t.into_data().try_to_vec::<f32>().map_err(|e| anyhow!("reading back a Burn tensor: {e:?}"))
 }
+
+/// [`to_vec`] without blocking the thread (the browser's event loop).
+pub async fn to_vec_async<const D: usize>(t: Tensor<D>) -> Result<Vec<f32>> {
+    let data = t.into_data_async().await.map_err(|e| anyhow!("reading back a Burn tensor: {e:?}"))?;
+    data.try_to_vec::<f32>().map_err(|e| anyhow!("reading back a Burn tensor: {e:?}"))
+}

@@ -3,7 +3,6 @@
 mod bg_ignore;
 mod classify;
 mod compose;
-mod flow_lock;
 mod inputs;
 mod npz;
 mod seg_pack;
@@ -34,7 +33,7 @@ use brandmask_synth::{run_synth, ClipBackground, SynthConfig, SynthTemplate};
 
 use crate::classify::ClassifyOptions;
 use crate::inputs::resolve_inputs;
-use crate::flow_lock::{TrackMode, TrackModel};
+use brandmask_engine::{EngineOptions, TrackMode, TrackModel};
 
 #[derive(Parser)]
 #[command(name = "brandmask", version, about = "Detect and mask known brand logos in video (classical CV)")]
@@ -318,6 +317,15 @@ enum Cmd {
         /// tracks are never locked and their verdict is never carried).
         #[arg(long, default_value_t = 1)]
         unknown_reclassify: usize,
+        /// Segmenter export to load at run time (segmenter.safetensors + segmenter.json, arch s1)
+        /// instead of the one compiled in.
+        #[arg(long)]
+        segmenter: Option<PathBuf>,
+        /// Frame-time target (ms, 8-33) for the frame-time controller, which adjusts the classifier
+        /// budget (4-16 crops per frame, replacing --max-classify) and, at 4, processes every other
+        /// frame (the browser's controller; 0 = off).
+        #[arg(long, default_value_t = 0.0)]
+        frame_target_ms: f64,
         #[command(flatten)]
         cls: ClassifierArgs,
     },
@@ -479,29 +487,33 @@ fn main() -> Result<()> {
                 write_frames: false,
                 video_out: false,
                 force: true,
-                segment: brandmask_segment::SegmentConfig::default(),
                 classify,
-                reclassify_every: 15,
-                match_iou: 0.3,
-                max_missing: 5,
-                margin_frac: 0.04,
-                merge_gap_frac: 0.0,
-                max_classify_per_frame: 16,
-                top_segments: 0,
-                // run2's mask shapes; no carry-forward or decision hold (single short clips)
-                group_gap_frac: 0.6,
-                hull_fill_frac: 0.35,
-                carry_frames: 0,
-                carry_max_mad: 20.0,
-                mask_hold: 0,
-                carry_min_streak: 3,
-                track_mode: TrackMode::Block,
-                track_model: TrackModel::Homography,
-                frame_budget_ms: 33.3,
-                track_lost: 5,
-                lock_recheck: 0,
-                lock_unlock_strikes: 2,
-                unknown_reclassify: 15,
+                segmenter: None,
+                engine: EngineOptions {
+                    segment: brandmask_segment::SegmentConfig::default(),
+                    reclassify_every: 15,
+                    match_iou: 0.3,
+                    max_missing: 5,
+                    margin_frac: 0.04,
+                    merge_gap_frac: 0.0,
+                    max_classify_per_frame: 16,
+                    top_segments: 0,
+                    // run2's mask shapes; no carry-forward or decision hold (single short clips)
+                    group_gap_frac: 0.6,
+                    hull_fill_frac: 0.35,
+                    carry_frames: 0,
+                    carry_max_mad: 20.0,
+                    mask_hold: 0,
+                    carry_min_streak: 3,
+                    track_mode: TrackMode::Block,
+                    track_model: TrackModel::Homography,
+                    frame_budget_ms: 33.3,
+                    track_lost: 5,
+                    lock_recheck: 0,
+                    lock_unlock_strikes: 2,
+                    unknown_reclassify: 15,
+                    frame_target_ms: None,
+                },
             };
             let models = two_stage::TwoStageModels::load(&opts, &mut |m| stamp(m))?;
             bg_ignore::cmd_bg_ignore(&sets, &models, &opts, &mut |m| stamp(m))
@@ -542,7 +554,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, lock_recheck, lock_unlock_strikes, unknown_reclassify, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, lock_recheck, lock_unlock_strikes, unknown_reclassify, segmenter, frame_target_ms, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -553,28 +565,32 @@ fn main() -> Result<()> {
                 write_frames: !masks_only,
                 video_out: video,
                 force,
-                segment: brandmask_segment::SegmentConfig { threshold: seg_threshold, merge_px: seg_merge_px, ..Default::default() },
                 classify: cls.options(),
-                reclassify_every,
-                match_iou: 0.3,
-                max_missing: 5,
-                margin_frac: 0.04,
-                merge_gap_frac: merge_gap,
-                max_classify_per_frame: max_classify,
-                top_segments,
-                group_gap_frac: group_gap,
-                hull_fill_frac: hull_fill,
-                carry_frames,
-                carry_max_mad,
-                mask_hold,
-                carry_min_streak,
-                track_mode: track,
-                track_model,
-                frame_budget_ms,
-                track_lost,
-                lock_recheck,
-                lock_unlock_strikes,
-                unknown_reclassify,
+                segmenter,
+                engine: EngineOptions {
+                    segment: brandmask_segment::SegmentConfig { threshold: seg_threshold, merge_px: seg_merge_px, ..Default::default() },
+                    reclassify_every,
+                    match_iou: 0.3,
+                    max_missing: 5,
+                    margin_frac: 0.04,
+                    merge_gap_frac: merge_gap,
+                    max_classify_per_frame: max_classify,
+                    top_segments,
+                    group_gap_frac: group_gap,
+                    hull_fill_frac: hull_fill,
+                    carry_frames,
+                    carry_max_mad,
+                    mask_hold,
+                    carry_min_streak,
+                    track_mode: track,
+                    track_model,
+                    frame_budget_ms,
+                    track_lost,
+                    lock_recheck,
+                    lock_unlock_strikes,
+                    unknown_reclassify,
+                    frame_target_ms: (frame_target_ms > 0.0).then_some(frame_target_ms),
+                },
             };
             let inputs = resolve_inputs(&input, &out)?;
             let pending: Vec<_> = inputs.iter().filter(|(_, o)| force || !o.join("DONE").exists()).collect();

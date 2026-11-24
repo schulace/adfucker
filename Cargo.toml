@@ -12,6 +12,7 @@ members = [
     "crates/segment",
     "crates/cli",
     "crates/track",
+    "crates/engine",
     "crates/web",
 ]
 

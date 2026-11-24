@@ -185,10 +185,17 @@ impl StudentNet {
     pub fn load(gpu: &BurnGpu, dir: &Path) -> Result<StudentNet> {
         let arch_path = dir.join("student_arch.json");
         let text = fs::read_to_string(&arch_path).with_context(|| format!("reading {}", arch_path.display()))?;
-        let spec: ArchFile = serde_json::from_str(&text).with_context(|| format!("parsing {}", arch_path.display()))?;
+        let wts = SafetensorsFile::open(&dir.join("student.safetensors"))?;
+        StudentNet::from_parts(gpu, &text, wts, &arch_path)
+    }
+
+    /// The student from the text of `student_arch.json` and its `student.safetensors`
+    /// (models loaded from memory, e.g. in the browser); `arch_path` names it in errors.
+    pub fn from_parts(gpu: &BurnGpu, arch_json: &str, wts: SafetensorsFile, arch_path: &Path) -> Result<StudentNet> {
+        let text = arch_json;
+        let spec: ArchFile = serde_json::from_str(text).with_context(|| format!("parsing {}", arch_path.display()))?;
         ensure!(spec.kind == "brandmask-cls-student", "{}: kind {:?} is not a stage-2 student", arch_path.display(), spec.kind);
         ensure!(spec.input.w == spec.input.h && spec.input.layout == "NCHW" && spec.input.channels == "RGB", "{}: unsupported input spec", arch_path.display());
-        let wts = SafetensorsFile::open(&dir.join("student.safetensors"))?;
 
         let mut slots: HashMap<String, usize> = HashMap::from([("x".to_string(), 0)]);
         let slot_of = |slots: &HashMap<String, usize>, name: &str| slots.get(name).copied().with_context(|| format!("layer input {name:?} is not defined before use"));

@@ -13,6 +13,7 @@ use crate::head::{Decision, Head, Label, LevelHead, Scores};
 use crate::levels::{Grouping, Level, DEFAULT_BRANDS_CSV, DEFAULT_GROUPS_FILE};
 use crate::model::{CropBatch, EmbedModel, Embeddings};
 use crate::student::StudentNet;
+use crate::weights::SafetensorsFile;
 
 /// Default model directory (relative to the workspace root): the files of the student export
 /// (student_arch.json, student.safetensors, head.json, head.safetensors): the closed-loop
@@ -65,6 +66,18 @@ impl Classifier {
     pub fn load(gpu: &BurnGpu, model_dir: &Path) -> Result<Classifier> {
         let model = StudentNet::load(gpu, model_dir)?;
         let head = Head::load(gpu, model_dir)?;
+        Classifier::from_models(gpu, model, head)
+    }
+
+    /// The classifier of an export held in memory (the browser): `student_arch.json`,
+    /// `student.safetensors`, `head.json` and `head.safetensors`, at brand level.
+    pub fn from_bytes(gpu: &BurnGpu, student_arch: &str, student: Vec<u8>, head_json: &str, head: Vec<u8>) -> Result<Classifier> {
+        let model = StudentNet::from_parts(gpu, student_arch, SafetensorsFile::from_bytes(Path::new("student.safetensors"), student)?, Path::new("student_arch.json"))?;
+        let head = Head::from_parts(gpu, head_json, SafetensorsFile::from_bytes(Path::new("head.safetensors"), head)?)?;
+        Classifier::from_models(gpu, model, head)
+    }
+
+    fn from_models(gpu: &BurnGpu, model: StudentNet, head: Head) -> Result<Classifier> {
         ensure!(model.dim() == head.dim(), "embedding size {} != prototype size {}", model.dim(), head.dim());
         let level = head.level(Grouping::brands(&head.labels));
         let threshold = head.reject_threshold;
@@ -149,5 +162,15 @@ impl Classifier {
             return Ok(Vec::new());
         }
         self.classify_crops(&self.crops(frame, boxes)?)
+    }
+
+    /// [`Classifier::classify`] without blocking the thread (the browser's event loop).
+    pub async fn classify_async(&self, frame: &GpuRgb, boxes: &[BBox]) -> Result<Vec<Decision>> {
+        if boxes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let crops = self.crops(frame, boxes)?;
+        let s = self.head.scores_async(&self.level, &self.embed(&crops)).await?;
+        Ok(self.decisions(&s))
     }
 }

@@ -1,4 +1,4 @@
-//! Flow tracking for `run2`: a logo the policy masked stays masked, its mask moved by optical
+//! Flow tracking for the run2 engine: a logo the policy masked stays masked, its mask moved by optical
 //! flow ([`brandmask_track::Tracker`]), until it leaves the frame or the flow loses it.
 //!
 //! Two flow paths, switchable per frame ([`TrackMode`]):
@@ -18,7 +18,8 @@ use brandmask_gpu::{MaskJob, MaskPoly};
 use brandmask_track::{Model, Method};
 
 /// How masked tracks are followed between frames.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum TrackMode {
     /// Block-matched carry for `--carry-frames`, masked tracks re-classified (the old path).
     Block,
@@ -34,13 +35,36 @@ impl TrackMode {
     pub fn uses_flow(self) -> bool {
         self != TrackMode::Block
     }
+
+    /// The mode of a flag value: `block`, `region`, `region-kp` or `auto`.
+    pub fn parse(s: &str) -> Option<TrackMode> {
+        Some(match s {
+            "block" => TrackMode::Block,
+            "region" => TrackMode::Region,
+            "region-kp" => TrackMode::RegionKp,
+            "auto" => TrackMode::Auto,
+            _ => return None,
+        })
+    }
+}
+
+impl TrackModel {
+    /// The model of a flag value: `homography` or `affine`.
+    pub fn parse(s: &str) -> Option<TrackModel> {
+        Some(match s {
+            "homography" => TrackModel::Homography,
+            "affine" => TrackModel::Affine,
+            _ => return None,
+        })
+    }
 }
 
 /// Points per mask for region flow (the study's region256).
 pub const REGION_PTS: usize = 256;
 
 /// Motion model fitted to a mask's flow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum TrackModel {
     /// Needed for perspective (planes tilting); can blow up on clustered points.
     Homography,

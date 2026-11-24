@@ -15,6 +15,10 @@ crate-type = ["cdylib", "rlib"]
 brandmask-core.workspace = true
 brandmask-gpu.workspace = true
 brandmask-segment.workspace = true
+brandmask-classify.workspace = true
+brandmask-policy.workspace = true
+brandmask-engine = { path = "../engine" }
+serde_json.workspace = true
 anyhow.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

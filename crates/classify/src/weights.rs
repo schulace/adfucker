@@ -20,8 +20,13 @@ pub struct HostTensor<T> {
 impl SafetensorsFile {
     pub fn open(path: &Path) -> Result<SafetensorsFile> {
         let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        SafeTensors::deserialize(&bytes).with_context(|| format!("parsing {}", path.display()))?;
-        Ok(SafetensorsFile { path: path.to_path_buf(), bytes })
+        SafetensorsFile::from_bytes(path, bytes)
+    }
+
+    /// A safetensors file already in memory; `name` is used in error messages.
+    pub fn from_bytes(name: &Path, bytes: Vec<u8>) -> Result<SafetensorsFile> {
+        SafeTensors::deserialize(&bytes).with_context(|| format!("parsing {}", name.display()))?;
+        Ok(SafetensorsFile { path: name.to_path_buf(), bytes })
     }
 
     fn view(&self, name: &str, want: Dtype) -> Result<(Vec<usize>, &[u8])> {

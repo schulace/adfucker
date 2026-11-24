@@ -125,6 +125,7 @@ impl Tracker {
         Tracker { flow: GpuFlow::new(ctx.clone(), cfg.flow.clone()), block: GpuBlockMatcher::new(ctx), cfg }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn warm_up(&self) -> Result<()> {
         self.flow.warm_up()?;
         self.block.warm_up()
@@ -155,8 +156,24 @@ impl Tracker {
     ///   becomes the inliers (carried first, then fresh) still on the mask, at their new
     ///   positions. An occluder or background that crosses the mask then has to outvote points
     ///   that have agreed with the mask's motion before, instead of fresh samples.
+    #[cfg(not(target_family = "wasm"))]
     #[allow(clippy::too_many_arguments)]
     pub fn step(
+        &self,
+        method: &Method,
+        prev: &TrackFrame,
+        cur: &TrackFrame,
+        masks: &[Vec<Vec<Pt>>],
+        priors: Option<&[Homography]>,
+        carried: Option<&mut [Carried]>,
+        rng: &mut Rng,
+    ) -> Result<Vec<StepResult>> {
+        brandmask_gpu::block_on(self.step_async(method, prev, cur, masks, priors, carried, rng))
+    }
+
+    /// [`Tracker::step`] without blocking the thread (the one implementation).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn step_async(
         &self,
         method: &Method,
         prev: &TrackFrame,
@@ -176,7 +193,7 @@ impl Tracker {
                     [c(b[0].floor(), w - 1), c(b[1].floor(), h - 1), c(b[2].ceil() + 1.0, w), c(b[3].ceil() + 1.0, h)]
                 })
                 .collect();
-            let motion = self.block.match_boxes(&prev.gray, &cur.gray, &boxes, radius)?;
+            let motion = self.block.match_boxes_async(&prev.gray, &cur.gray, &boxes, radius).await?;
             return Ok(motion
                 .into_iter()
                 .map(|m| StepResult {
@@ -201,7 +218,7 @@ impl Tracker {
             None => vec![Vec::new(); masks.len()],
         };
         let flat: Vec<[f32; 2]> = kept.iter().zip(&fresh).flat_map(|(k, f)| k.iter().chain(f)).map(|p| [p.x as f32, p.y as f32]).collect();
-        let flows = self.flow.track(pp, cp, &flat)?;
+        let flows = self.flow.track_async(pp, cp, &flat).await?;
         let mut out = Vec::with_capacity(masks.len());
         let mut at = 0;
         for i in 0..masks.len() {

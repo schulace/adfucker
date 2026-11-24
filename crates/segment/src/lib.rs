@@ -102,6 +102,13 @@ impl Segmenter {
         Ok(Segmenter::with_net(ctx, Box::new(net), cfg))
     }
 
+    /// The segmenter with an exported model's weights loaded at run time
+    /// ([`BurnSegNet::from_export`]: `segmenter.safetensors` bytes, `segmenter.json` text).
+    pub fn from_export(ctx: Arc<GpuContext>, safetensors: &[u8], meta_json: &str, cfg: SegmentConfig) -> Result<Segmenter> {
+        let net = BurnSegNet::from_export(&ctx, safetensors, meta_json)?;
+        Ok(Segmenter::with_net(ctx, Box::new(net), cfg))
+    }
+
     pub fn with_net(ctx: Arc<GpuContext>, net: Box<dyn SegNet>, cfg: SegmentConfig) -> Segmenter {
         Segmenter { ops: GpuFrameOps::new(ctx.clone()), ctx, net, cfg }
     }

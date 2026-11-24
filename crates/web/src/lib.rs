@@ -1,9 +1,25 @@
-//! The stage-1 segmenter in the browser (spike for extension/): wasm-bindgen glue only. The
-//! model, kernels and pre/post-processing are brandmask-segment's and brandmask-gpu's, the same
-//! code the native app runs; this crate converts JS values and awaits the async variants
-//! (browsers forbid blocking the thread).
+//! brandmask in the browser (extension/): wasm-bindgen glue only. [`Engine`] is the whole run2
+//! pipeline (crates/engine, the code native `run2` runs: segmenter, tracks, classifier, policy,
+//! hulls, flow lock) plus the GPU masker, drawing the masked frame on a WebGPU canvas; models
+//! are loaded from files at run time. [`Segmenter`] is the segmenter alone (bench page). The
+//! models, kernels and pre/post-processing are the native crates'; this crate converts JS
+//! values and awaits the async variants (browsers forbid blocking the thread).
 //!
-//! JS API:
+//! Engine JS API:
+//! ```js
+//! const eng = await Engine.create(segSafetensors, segJson, studentArch, studentSafetensors,
+//!                                 headJson, headSafetensors, configJson);   // WebGPU device
+//! eng.setProfile(profileJson);        // brandmask_policy::Profile as JSON (allow list, fill)
+//! eng.setFrameTarget(16);             // frame-time controller target, ms (0 = off)
+//! eng.attachCanvas(canvas);           // where processed frames are drawn (sized w x h by JS)
+//! const f = await eng.process(video); // one frame: capture, engine, masker, draw
+//! f.records                           // JSON array of detections.jsonl records
+//! f.flow_only, f.budget, f.ema_ms, f.t_total ...
+//! eng.frameDone(ms);                  // the whole frame's time, for the controller
+//! eng.destroy();                      // frees the GPU device
+//! ```
+//!
+//! Segmenter JS API:
 //! ```js
 //! const seg = await Segmenter.create();          // WebGPU device + embedded weights
 //! const r = await seg.run(rgba, w, h);            // RGBA bytes of a w x h frame (w = 640 best)
@@ -250,4 +266,227 @@ pub struct FrameResult {
     /// With `setSplit(true)`: upload end to net done (NaN otherwise); read-back = t_gpu - t_net.
     pub t_net: f64,
     pub t_post: f64,
+}
+
+/// The run2 engine on WebGPU with its own device (see the module docs).
+#[wasm_bindgen]
+pub struct Engine {
+    models: brandmask_engine::Models,
+    /// Borrowed across awaits by [`Engine::process`] only (one frame at a time: `busy`).
+    engine: RefCell<brandmask_engine::Engine>,
+    profile: RefCell<brandmask_policy::Profile>,
+    timer: brandmask_core::timing::StageTimer,
+    #[cfg(target_family = "wasm")]
+    canvas: RefCell<Option<brandmask_gpu::CanvasSurface>>,
+    busy: Cell<bool>,
+    /// Settings changed while a frame was in flight, applied before the next one.
+    pending_target: Cell<Option<f64>>,
+    pending_reset: Cell<bool>,
+    destroyed: Cell<bool>,
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// Requests the WebGPU device, loads the models from the given file contents (an export's
+    /// `segmenter.safetensors` + `segmenter.json`, the classifier's `student_arch.json`,
+    /// `student.safetensors`, `head.json`, `head.safetensors`) and the operating point
+    /// (`config.json`), and warms the networks up.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create(seg_safetensors: Vec<u8>, seg_json: String, student_arch: String, student: Vec<u8>, head_json: String, head: Vec<u8>, config_json: String) -> Result<Engine, JsError> {
+        #[cfg(target_family = "wasm")]
+        console_error_panic_hook::set_once();
+        let cfg = brandmask_engine::RunConfig::parse(&config_json).map_err(js_err)?;
+        let opts = cfg.engine_options().map_err(js_err)?;
+        let ctx = Arc::new(GpuContext::new_async().await.map_err(js_err)?);
+        let segmenter = brandmask_segment::Segmenter::from_export(ctx.clone(), &seg_safetensors, &seg_json, opts.segment.clone()).map_err(js_err)?;
+        let gpu = brandmask_classify::BurnGpu::new(ctx.clone()).map_err(js_err)?;
+        let cls = brandmask_classify::Classifier::from_bytes(&gpu, &student_arch, student, &head_json, head).map_err(js_err)?;
+        let models = brandmask_engine::Models::new(ctx, segmenter, gpu, cls);
+        models.warm_up_async().await.map_err(js_err)?;
+        let engine = brandmask_engine::Engine::new(opts, 30.0, Box::new(perf_now));
+        Ok(Engine {
+            models,
+            engine: RefCell::new(engine),
+            profile: RefCell::new(brandmask_policy::Profile::default()),
+            timer: Default::default(),
+            #[cfg(target_family = "wasm")]
+            canvas: RefCell::new(None),
+            busy: Cell::new(false),
+            pending_target: Cell::new(None),
+            pending_reset: Cell::new(false),
+            destroyed: Cell::new(false),
+        })
+    }
+
+    /// Adapter name, backend and type.
+    pub fn describe(&self) -> String {
+        self.models.ctx.describe()
+    }
+
+    /// The policy: a `brandmask_policy::Profile` as JSON (`{"default": "mask", "fill": {"mode":
+    /// "blur_mean", ...}, "rule": [{"action": "allow", "brand": "nike"}]}`).
+    #[wasm_bindgen(js_name = setProfile)]
+    pub fn set_profile(&self, json: &str) -> Result<(), JsError> {
+        let p: brandmask_policy::Profile = serde_json::from_str(json).map_err(|e| JsError::new(&format!("profile: {e}")))?;
+        p.validate().map_err(js_err)?;
+        *self.profile.borrow_mut() = p;
+        Ok(())
+    }
+
+    /// The brands the classifier knows (JSON array of slugs), for the options page.
+    pub fn brands(&self) -> String {
+        serde_json::to_string(&self.models.cls.head.labels.brands).unwrap_or_default()
+    }
+
+    /// The frame-time controller's target in ms (8-33); 0 or less turns it off (the fixed
+    /// `max_classify` of config.json).
+    #[wasm_bindgen(js_name = setFrameTarget)]
+    pub fn set_frame_target(&self, ms: f64) {
+        self.pending_target.set(Some(ms));
+    }
+
+    /// Forgets all tracks (seek, a new video source).
+    pub fn reset(&self) {
+        self.pending_reset.set(true);
+    }
+
+    /// The canvas processed frames are drawn on. Its width and height must be the video's.
+    #[wasm_bindgen(js_name = attachCanvas)]
+    pub fn attach_canvas(&self, canvas: JsValue) -> Result<(), JsError> {
+        self.attach(canvas)
+    }
+
+    /// One frame of `source` (a `<video>`, `VideoFrame`, `ImageBitmap`, canvas, image or
+    /// `ImageData`; it must be readable, see [`Segmenter::run_image`]): copied on the GPU, run
+    /// through the engine, masked and filled, and drawn on the attached canvas (if any).
+    pub async fn process(&self, source: JsValue) -> Result<EngineFrame, JsError> {
+        if self.destroyed.get() {
+            return Err(JsError::new("engine destroyed"));
+        }
+        if self.busy.replace(true) {
+            return Err(JsError::new("a frame is still in flight"));
+        }
+        let r = self.process_inner(source).await;
+        self.busy.set(false);
+        r
+    }
+
+    /// The whole frame's time in ms (capture to drawn, as the page measures it), for the
+    /// frame-time controller.
+    #[wasm_bindgen(js_name = frameDone)]
+    pub fn frame_done(&self, ms: f64) {
+        if let Ok(mut e) = self.engine.try_borrow_mut() {
+            e.frame_done(ms);
+        }
+    }
+
+    /// Accumulated stage times (JSON: stage -> {ms, calls}).
+    pub fn stages(&self) -> String {
+        serde_json::to_string(&self.timer.snapshot()).unwrap_or_default()
+    }
+
+    /// Frees the GPU device (turning masking off). The engine is unusable afterwards.
+    pub fn destroy(&self) {
+        self.destroyed.set(true);
+        #[cfg(target_family = "wasm")]
+        {
+            self.canvas.borrow_mut().take();
+            self.models.ctx.destroy();
+        }
+    }
+}
+
+impl Engine {
+    #[cfg(target_family = "wasm")]
+    fn attach(&self, canvas: JsValue) -> Result<(), JsError> {
+        use wasm_bindgen::JsCast;
+        let target = match canvas.dyn_into::<web_sys::HtmlCanvasElement>() {
+            Ok(c) => wgpu::SurfaceTarget::Canvas(c),
+            Err(v) => match v.dyn_into::<web_sys::OffscreenCanvas>() {
+                Ok(c) => wgpu::SurfaceTarget::OffscreenCanvas(c),
+                Err(_) => return Err(JsError::new("attachCanvas: not a canvas")),
+            },
+        };
+        *self.canvas.borrow_mut() = Some(self.models.ctx.canvas_surface(target).map_err(js_err)?);
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn attach(&self, _: JsValue) -> Result<(), JsError> {
+        Err(JsError::new("attachCanvas is browser-only"))
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn upload(&self, source: JsValue) -> Result<brandmask_gpu::GpuRgb, JsError> {
+        self.models.ops.upload_external(external_source(source)?).map_err(js_err)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn upload(&self, _: JsValue) -> Result<brandmask_gpu::GpuRgb, JsError> {
+        Err(JsError::new("process is browser-only"))
+    }
+
+    async fn process_inner(&self, source: JsValue) -> Result<EngineFrame, JsError> {
+        let t0 = perf_now();
+        let mut engine = self.engine.borrow_mut();
+        if let Some(t) = self.pending_target.take() {
+            engine.set_frame_target((t > 0.0).then_some(t));
+        }
+        if self.pending_reset.replace(false) {
+            engine.reset();
+        }
+        let profile = self.profile.borrow().clone();
+        let rgb = self.upload(source)?;
+        let t1 = perf_now();
+        let out = engine.frame(&self.models, &rgb, &profile, &self.timer).await.map_err(js_err)?;
+        let t2 = perf_now();
+        #[cfg(target_family = "wasm")]
+        if let Some(canvas) = self.canvas.borrow_mut().as_mut() {
+            let (buf, stride) = self.models.masker.render_rgba(&rgb, &out.jobs).map_err(js_err)?;
+            self.models.ctx.present(canvas, &buf, rgb.w, rgb.h, stride).map_err(js_err)?;
+        }
+        let t3 = perf_now();
+        let masked = out.records.iter().filter(|r| r.action.masks()).count() as u32;
+        Ok(EngineFrame {
+            width: rgb.w,
+            height: rgb.h,
+            records: serde_json::to_string(&out.records).map_err(|e| JsError::new(&e.to_string()))?,
+            masked,
+            classified: out.classified as u32,
+            flow_only: out.flow_only,
+            budget: engine.classify_budget() as u32,
+            ema_ms: engine.controller().and_then(|c| c.ema_ms()).unwrap_or(f64::NAN),
+            alternating: engine.controller().is_some_and(|c| c.alternating()),
+            t_upload: t1 - t0,
+            t_engine: t2 - t1,
+            t_render: t3 - t2,
+            t_total: t3 - t0,
+        })
+    }
+}
+
+/// One processed frame.
+#[wasm_bindgen(getter_with_clone)]
+pub struct EngineFrame {
+    pub width: u32,
+    pub height: u32,
+    /// JSON array of this frame's detection records (the lines of native detections.jsonl).
+    pub records: String,
+    /// Records that are masked.
+    pub masked: u32,
+    /// Crops classified this frame.
+    pub classified: u32,
+    /// Frame-time controller: this frame was flow-only (no segmenter or classifier).
+    pub flow_only: bool,
+    /// Most crops the next frame may classify.
+    pub budget: u32,
+    /// Smoothed time of a full frame (ms; NaN without the controller).
+    pub ema_ms: f64,
+    /// Every other frame is flow-only (the budget is at its minimum).
+    pub alternating: bool,
+    /// ms: capture + upload, engine (segmenter, classifier, flow, CPU work), mask + draw, total.
+    pub t_upload: f64,
+    pub t_engine: f64,
+    pub t_render: f64,
+    pub t_total: f64,
 }

@@ -640,6 +640,7 @@ dependencies = [
  "anyhow",
  "brandmask-classify",
  "brandmask-core",
+ "brandmask-engine",
  "brandmask-eval",
  "brandmask-gpu",
  "brandmask-library",
@@ -664,6 +665,23 @@ dependencies = [
  "image",
  "nalgebra",
  "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "brandmask-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "brandmask-classify",
+ "brandmask-core",
+ "brandmask-gpu",
+ "brandmask-policy",
+ "brandmask-segment",
+ "brandmask-track",
+ "clap",
+ "image",
  "serde",
  "serde_json",
 ]
@@ -747,6 +765,7 @@ dependencies = [
  "criterion",
  "cubecl",
  "image",
+ "safetensors 0.8.0",
  "serde",
  "serde_json",
 ]
@@ -786,11 +805,15 @@ name = "brandmask-web"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brandmask-classify",
  "brandmask-core",
+ "brandmask-engine",
  "brandmask-gpu",
+ "brandmask-policy",
  "brandmask-segment",
  "console_error_panic_hook",
  "getrandom 0.4.3",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

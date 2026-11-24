@@ -15,6 +15,8 @@ pub mod motion;
 pub mod upsample;
 
 pub use context::GpuContext;
+#[cfg(target_family = "wasm")]
+pub use context::CanvasSurface;
 /// The CubeCL our kernels use (buffer handles, launch types).
 pub use cubecl;
 pub use flow::{FlowConfig, GpuFlow, GpuPyramid, PointFlow};
@@ -22,3 +24,11 @@ pub use frame::{GpuFrameOps, GpuGray, GpuRgb};
 pub use mask::{GpuFill, GpuMasker, MaskJob, MaskPoly};
 pub use motion::{BoxMotion, GpuBlockMatcher};
 pub use upsample::{GpuMaskUpsampler, UpsampleConfig};
+
+/// Runs a future to completion on this thread (native only: browsers forbid blocking). The
+/// GPU read-backs are written once, as `async fn`s; their blocking variants are this around
+/// them, which is what CubeCL's own blocking reads do (`read_sync` of `read_async`).
+#[cfg(not(target_family = "wasm"))]
+pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    pollster::block_on(f)
+}

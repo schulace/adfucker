@@ -383,6 +383,7 @@ impl GpuFlow {
     }
 
     /// Compiles the kernels. Blocking.
+    #[cfg(not(target_family = "wasm"))]
     pub fn warm_up(&self) -> Result<()> {
         let g = GpuGray { w: 64, h: 64, buf: self.ctx.upload_bytes(&[0u8; 64 * 64]) };
         let p = self.pyramid(&g);
@@ -421,13 +422,25 @@ impl GpuFlow {
 
     /// Flow of each point (level-0 pixels of `prev`) from `prev` to `cur`, starting from no
     /// motion. Blocking (reads the results back).
+    #[cfg(not(target_family = "wasm"))]
     pub fn track(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 2]]) -> Result<Vec<PointFlow>> {
+        crate::block_on(self.track_async(prev, cur, pts))
+    }
+
+    /// [`GpuFlow::track`] without blocking the thread.
+    pub async fn track_async(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 2]]) -> Result<Vec<PointFlow>> {
         let guess: Vec<[f32; 4]> = pts.iter().map(|p| [p[0], p[1], 0.0, 0.0]).collect();
-        self.track_from(prev, cur, &guess)
+        self.track_from_async(prev, cur, &guess).await
     }
 
     /// [`GpuFlow::track`] with an initial displacement per point: `[x, y, gx, gy]`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn track_from(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 4]]) -> Result<Vec<PointFlow>> {
+        crate::block_on(self.track_from_async(prev, cur, pts))
+    }
+
+    /// [`GpuFlow::track_from`] without blocking the thread (the one implementation).
+    pub async fn track_from_async(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 4]]) -> Result<Vec<PointFlow>> {
         ensure!(prev.levels == cur.levels, "flow needs pyramids of one shape");
         ensure!(self.cfg.radius >= 1 && (2 * self.cfg.radius + 1).pow(2) <= UNITS * SLOTS, "window radius {} not in 1..=7", self.cfg.radius);
         if pts.is_empty() {
@@ -455,7 +468,7 @@ impl GpuFlow {
             self.cfg.iters,
             self.cfg.eps,
         );
-        let raw: Vec<f32> = c.read(&out, n_out)?;
+        let raw: Vec<f32> = c.read_async(&out, n_out).await?;
         Ok(raw.as_chunks::<OUT>().0.iter().map(|v| PointFlow { dx: v[0], dy: v[1], err: v[2], min_eig: v[3], ok: v[4] > 0.5 }).collect())
     }
 
