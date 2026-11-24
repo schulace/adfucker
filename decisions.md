@@ -644,6 +644,12 @@ These are the user's standing rules, recorded here because they shape the design
 - **What:** `with_gpu_lock` (`scripts/_job.sh`) runs the command under `claudash relay lock --exclusive gpu0`: the lease is held by the lock's own relay run, which claudash renews and which releases (or cancels) the lease when it ends. It retries if the lock fails before the command starts, also takes the directory lock `logs/gpu.lock.d`, and falls back to that alone only when the dashboard is down. Whole jobs run under `claudash relay run`; trainers print their progress and metrics as `key=value` records (`ml/dash.py`), other output stays plain text (claudash records it as messages and handles nested runs).
 - **History:** a first version used `relay acquire` / `renew` with a made-up holder name. A slow server made one acquire fail on the client while the request stayed queued; it was granted later to a holder that never renewed, and showed as a lost run. A lease's holder must be a real relay run.
 - **Instead of:** the directory lock alone, invisible outside the scripts and left stale by crashes.
+- **Status:** in force. The fallback to the directory lock alone was replaced by 6.9.
+
+### 6.9 No silent fallback from claudash locks
+- **When:** 2026-11-24. **By:** user: "on any machine if you can't get a lock on a resource from claudash, confirm with me before falling back to a project-local file-based locking scheme".
+- **Why:** after reboots the claudash server came up late, and jobs could take the directory lock alone. They would then be invisible on the dashboard and not excluded by other projects' claudash leases.
+- **What:** `with_gpu_lock` waits for the claudash server up to `BM_CLAUDASH_WAIT_S` (default 1800 s), with a warning every minute, then fails with status 75. The directory lock alone is used only with `BM_ALLOW_DIR_LOCK=1`, set for a job after the user says yes.
 - **Status:** in force.
 
 ### 6.7 Small calls

@@ -178,11 +178,43 @@ gpu_lock_release() {
 # (win_cargo, run_py) work too; it also takes the directory lock, so a job that had to fall back to the
 # directory lock alone (dashboard down) still excludes it. If the lock fails before CMD starts (the server
 # was slow to answer), it is retried every 10 s while the dashboard is up.
-# Without claudash: the directory lock above.
+# claudash unreachable (not installed, server down, starting after a reboot): no silent fallback. It waits
+# for the server up to BM_CLAUDASH_WAIT_S (default 1800 s), logging a warning every minute, then fails with
+# status 75. The directory lock alone is used only with BM_ALLOW_DIR_LOCK=1, which is set only after the
+# user has confirmed it (decisions.md 6.9).
 CLAUDASH_GPU=${CLAUDASH_GPU:-gpu0}
+# claudash_wait: 0 once the claudash server answers; 1 if it did not within BM_CLAUDASH_WAIT_S.
+claudash_wait() {
+    local waited=0 limit=${BM_CLAUDASH_WAIT_S:-1800}
+    until command -v claudash >/dev/null 2>&1 && claudash health >/dev/null 2>&1; do
+        if (( waited >= limit )); then return 1; fi
+        if (( waited % 60 == 0 )); then
+            printf 'level=warn msg="claudash server not reachable; waiting for it before taking the GPU (no directory-lock fallback without the user OK)" waited_s=%d limit_s=%d\n' "$waited" "$limit" >&2
+        fi
+        sleep 10
+        waited=$((waited + 10))
+    done
+}
+# dir_lock_fallback CMD...: the directory lock alone, only with BM_ALLOW_DIR_LOCK=1; otherwise status 75.
+dir_lock_fallback() {
+    local rc=0
+    if [[ ${BM_ALLOW_DIR_LOCK:-0} != 1 ]]; then
+        printf 'level=error msg="no GPU lock: claudash unreachable, and the directory-lock fallback needs the user OK (BM_ALLOW_DIR_LOCK=1)"\n' >&2
+        return 75
+    fi
+    printf 'level=warn msg="claudash unreachable; directory lock only (BM_ALLOW_DIR_LOCK=1)"\n' >&2
+    gpu_lock_acquire
+    "$@" || rc=$?
+    gpu_lock_release
+    return $rc
+}
 with_gpu_lock() {
     local rc=0
     if ! gpu_lock_dir >/dev/null; then "$@"; return; fi  # BM_SOFT=1 / BM_GPU_LOCK=none: no lock
+    if [[ ${BM_ALLOW_DIR_LOCK:-0} != 1 ]] && ! claudash_wait; then
+        dir_lock_fallback "$@"
+        return
+    fi
     if command -v claudash >/dev/null 2>&1 && claudash health >/dev/null 2>&1; then
         local run env marker note tries=0
         run="$(basename "${LOG:-shell}" .log)-gpu-$(date +%m%d-%H%M%S)"  # never the job's own run name
@@ -199,23 +231,16 @@ with_gpu_lock() {
             tries=$((tries + 1))
             printf 'level=warn msg="GPU lock on %s not granted (exit %d), retrying" try=%d\n' "$CLAUDASH_GPU" "$rc" "$tries" >&2
             sleep 10
-            if ! claudash health >/dev/null 2>&1; then
-                printf 'level=warn msg="claudash server down; using the directory lock only"\n' >&2
+            if ! claudash_wait; then
                 rm -f "$env" "$marker"
-                rc=0
-                gpu_lock_acquire
-                "$@" || rc=$?
-                gpu_lock_release
-                return $rc
+                dir_lock_fallback "$@"
+                return
             fi
         done
         rm -f "$env" "$marker"
         return $rc
     fi
-    gpu_lock_acquire
-    "$@" || rc=$?
-    gpu_lock_release
-    return $rc
+    dir_lock_fallback "$@"
 }
 
 # ---- GPU environment --------------------------------------------------------------------------
