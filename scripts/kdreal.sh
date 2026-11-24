@@ -53,7 +53,15 @@ fi
 
 if [[ ! -f $seg_dir/segmenter.onnx ]]; then
     log "export segmenter -> $seg_dir"
-    (cd ml && run_py "$PY" seg_export.py --ckpt "../${d#$BM_ROOT/}/ckpt.pt" --out "../$seg_dir")
+    # seg_export.py reads a segmenter checkpoint ({arch, model}); the joint checkpoint keeps it under "seg"
+    rel=${d#$BM_ROOT/}
+    "$PY" -c "
+import sys, torch
+c = torch.load(sys.argv[1], map_location='cpu', weights_only=False)
+torch.save({'arch': c['arch'], 'model': c['seg'], 'source': '../' + sys.argv[1], 'finetuned_from': '../' + c['args']['seg']}, sys.argv[2])
+" "$rel/ckpt.pt" "$rel/seg_only.pt"
+    (cd ml && run_py "$PY" seg_export.py --ckpt "../$rel/seg_only.pt" --out "../$seg_dir")
+    [[ -f $seg_dir/segmenter.onnx ]] || { log "segmenter export failed"; exit 1; }
 fi
 if [[ ! -f $cls_dir/student.onnx ]]; then
     log "export classifier (not-branding bias 2) -> $cls_dir"
