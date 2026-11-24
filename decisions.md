@@ -583,6 +583,15 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
   - The WSL copy was deleted.
 - **Status:** in force.
 
+### 5.8 Throughput from several run2 processes, not an in-process pipeline
+- **When:** 2026-11-23. **By:** user: "Drop it, use processes", after a measured attempt.
+- **Why:** one run2 keeps the RTX 3080 Ti only ~56% busy at 1280×720 (~13 ms/frame).
+  - A one-frame pipeline was tried: frame n+1's segmenter queued before frame n's CPU work, and mask PNGs written on a thread. It was byte-identical but only ~2% faster (15.1 → 14.8 ms/frame, GPU 56% → 57%).
+  - Every read-back (optical flow, classifier, mask) waits for all queued GPU work, so the segmenter's wait just moved to the flow step. With ~4 read-backs per frame there is only 1–2 ms of CPU work to overlap.
+  - Not tried: fewer read-backs per frame (flow kept on the GPU, segmenter on 2 frames per call). Uncertain gain, real work.
+- **What:** batch runs use several run2 processes at once. `scripts/run2_e2e.sh` runs `E2E_PROCS` (default 3) on hardlinked shares of the videos, under one GPU lock. Real-time playback is unchanged.
+- **Status:** in force. The pipeline branch was dropped.
+
 ---
 
 ## 6. Engineering practice
