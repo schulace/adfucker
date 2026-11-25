@@ -1,0 +1,23 @@
+brandmask: masks brand logos in the video you are watching (Chrome extension)
+
+Install (macOS, Windows or Linux)
+1. Unzip this file. You get a folder named brandmask-extension (the one with manifest.json).
+   Keep it somewhere permanent: Chrome loads the extension from this folder every time.
+2. In Chrome, open chrome://extensions
+3. Turn on "Developer mode" (top right).
+4. Click "Load unpacked" and choose the brandmask-extension folder.
+5. Pin it: puzzle-piece icon in the toolbar > pin brandmask.
+
+Use
+- Nothing runs until you ask. On a page with a video, click the brandmask toolbar button and
+  "Mask brands in this video", or right-click the video, or press Alt+Shift+M
+  (Option+Shift+M on a Mac). The same again turns it off.
+- Options (popup > Options): brands left visible, fill style, frame-time target, debug overlay.
+
+Needs
+- Chrome 134 or later with WebGPU (chrome://gpu shows "WebGPU: Hardware accelerated").
+  There is no CPU fallback: without WebGPU the popup says why it can't run.
+- Everything runs locally on your GPU; nothing is sent anywhere (PRIVACY.md).
+
+Update: replace the folder's contents with a newer zip's, then click the reload arrow on
+brandmask's card in chrome://extensions.
