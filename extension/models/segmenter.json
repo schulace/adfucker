@@ -24,7 +24,7 @@
  ],
  "train": {
   "arch": "s1",
-  "source": "../data/runs/closed_hr/ckpt.pt",
+  "source": "../data/runs/closed_hr_kd/ckpt.pt",
   "finetuned_from": "../data/real_ads/models/seg_l6_aug.pt"
  }
 }

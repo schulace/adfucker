@@ -5,7 +5,7 @@
 #   scripts/engine_parity.sh compare LABEL_A LABEL_B              -> per clip: detections identical?, masks differing
 # The clips are hardlinked from the main checkout's data/heldout_videos into target/parity/clips (data/ is
 # not modified). GPU work runs under with_gpu_lock (claudash lease on gpu0).
-# PARITY_CLIPS="a b c": other clip stems. BM_MAIN: the main checkout (default: three levels up from a
+# PARITY_CLIPS="a b c": other clip stems. PARITY_MODEL: classifier export under data/models (default stage2_closed_hr). BM_MAIN: the main checkout (default: three levels up from a
 # worktree under .claude/worktrees, else the repo itself).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,7 +27,7 @@ run)
     done
     rm -rf "${P:?}/$label"
     OP=(--seg-threshold 0.3 --max-classify 64 --top-segments 8 --lock-recheck 5 --lock-unlock-strikes 2 --unknown-reclassify 1
-        --model "$(w "$MAIN/data/models/stage2_closed_hr")" --masks-only --force)
+        --model "$(w "$MAIN/data/models/${PARITY_MODEL:-stage2_closed_hr}")" --masks-only --force)
     echo "label=$label bin=$bin clips=${#CLIPS[@]}"
     with_gpu_lock "$bin" run2 --input "$(w "$P/clips")" --out "$(w "$P/$label")" "${OP[@]}" "$@" 2>&1 | tr -d '\r'
     ;;
