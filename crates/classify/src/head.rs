@@ -11,7 +11,7 @@ use anyhow::{ensure, Context, Result};
 use burn::tensor::{activation, Tensor};
 use serde::Deserialize;
 
-use crate::burn_gpu::{to_vec, BurnGpu};
+use crate::burn_gpu::{to_vec, to_vec_async, BurnGpu};
 use crate::levels::{Grouping, Labels, Level};
 use crate::model::Embeddings;
 use crate::weights::SafetensorsFile;
@@ -154,8 +154,14 @@ impl Head {
     pub fn load(gpu: &BurnGpu, dir: &Path) -> Result<Head> {
         let json_path = dir.join("head.json");
         let text = fs::read_to_string(&json_path).with_context(|| format!("reading {}", json_path.display()))?;
-        let h: HeadFile = serde_json::from_str(&text).with_context(|| format!("parsing {}", json_path.display()))?;
         let st = SafetensorsFile::open(&dir.join("head.safetensors"))?;
+        Head::from_parts(gpu, &text, st).with_context(|| format!("loading the head from {}", dir.display()))
+    }
+
+    /// The head from the text of `head.json` and its `head.safetensors` (models loaded from
+    /// memory, e.g. in the browser).
+    pub fn from_parts(gpu: &BurnGpu, head_json: &str, st: SafetensorsFile) -> Result<Head> {
+        let h: HeadFile = serde_json::from_str(head_json).context("parsing head.json")?;
         let protos = st.f32("prototypes")?;
         let n_protos = h.n_variants + h.n_unknown + h.n_not_branding;
         ensure!(protos.shape.len() == 2 && protos.shape[0] == n_protos, "prototypes {:?}, expected [{n_protos}, dim]", protos.shape);
@@ -231,9 +237,23 @@ impl Head {
 
     /// Brand- and level-probabilities of each embedding (GPU; one readback).
     pub fn scores(&self, lh: &LevelHead, e: &Embeddings) -> Result<Scores> {
-        let n = e.len();
+        let all = to_vec(self.scores_tensor(lh, e))?;
+        Ok(Self::split_scores(lh, e.len(), all))
+    }
+
+    /// [`Head::scores`] without blocking the thread.
+    pub async fn scores_async(&self, lh: &LevelHead, e: &Embeddings) -> Result<Scores> {
+        let all = to_vec_async(self.scores_tensor(lh, e)).await?;
+        Ok(Self::split_scores(lh, e.len(), all))
+    }
+
+    /// The probabilities of [`Head::scores`] on the GPU, [n, brand + level columns].
+    fn scores_tensor(&self, lh: &LevelHead, e: &Embeddings) -> Tensor<2> {
         let p = activation::softmax(self.proto_logits(e), 1);
-        let all = to_vec(p.matmul(lh.membership.clone()))?;
+        p.matmul(lh.membership.clone())
+    }
+
+    fn split_scores(lh: &LevelHead, n: usize, all: Vec<f32>) -> Scores {
         let width = lh.brand_cols + lh.level_cols;
         let mut brand = Vec::with_capacity(n * lh.brand_cols);
         let mut level = Vec::with_capacity(n * lh.level_cols);
@@ -244,7 +264,7 @@ impl Head {
         if lh.level_cols == 0 {
             level = brand.clone();
         }
-        Ok(Scores { n, brand, level })
+        Scores { n, brand, level }
     }
 
     /// Decision for crop `i` of `s`, using `threshold` (usually [`Head::reject_threshold`]).

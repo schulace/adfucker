@@ -40,6 +40,17 @@ pub struct GpuContext {
     device: wgpu::Device,
     #[cfg(target_family = "wasm")]
     external: std::sync::Mutex<Option<wgpu::Texture>>,
+    /// Browser only: the instance, for canvas surfaces ([`GpuContext::canvas_surface`]).
+    #[cfg(target_family = "wasm")]
+    instance: wgpu::Instance,
+}
+
+/// A canvas the processed frames are shown on ([`GpuContext::present`]), configured for the
+/// frame size on first use and whenever it changes.
+#[cfg(target_family = "wasm")]
+pub struct CanvasSurface {
+    surface: wgpu::Surface<'static>,
+    size: (u32, u32),
 }
 
 /// Uploads at least this large take the queue's write path (see [`GpuContext::upload_bytes`]).
@@ -145,6 +156,8 @@ impl GpuContext {
         let describe = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
         #[cfg(target_family = "wasm")]
         let web_device = device.clone();
+        #[cfg(target_family = "wasm")]
+        let web_instance = instance.clone();
         let cube_device = init_device(WgpuSetup { instance, adapter, device, queue: queue.clone(), backend: info.backend }, RuntimeOptions::default());
         let client = Rt::client(&cube_device);
         Ok(GpuContext {
@@ -156,6 +169,8 @@ impl GpuContext {
             device: web_device,
             #[cfg(target_family = "wasm")]
             external: std::sync::Mutex::new(None),
+            #[cfg(target_family = "wasm")]
+            instance: web_instance,
         })
     }
 
@@ -276,6 +291,61 @@ impl GpuContext {
         Ok((handle, (w, h), stride))
     }
 
+    /// Browser only: a WebGPU surface on a canvas of the page, on this device.
+    #[cfg(target_family = "wasm")]
+    pub fn canvas_surface(&self, target: wgpu::SurfaceTarget<'static>) -> Result<CanvasSurface> {
+        let surface = self.instance.create_surface(target).map_err(|e| anyhow!("WebGPU canvas context: {e}"))?;
+        Ok(CanvasSurface { surface, size: (0, 0) })
+    }
+
+    /// Browser only: shows `w` x `h` RGBA8 rows of `stride` bytes (`buf`, e.g.
+    /// `GpuMasker::render_rgba`) on the canvas: a buffer-to-texture copy into the canvas's
+    /// current texture, after everything queued so far. The canvas element must be `w` x `h`.
+    #[cfg(target_family = "wasm")]
+    pub fn present(&self, canvas: &mut CanvasSurface, buf: &Handle, w: u32, h: u32, stride: u32) -> Result<()> {
+        if canvas.size != (w, h) {
+            canvas.surface.configure(
+                &self.device,
+                &wgpu::SurfaceConfiguration {
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    width: w,
+                    height: h,
+                    present_mode: wgpu::PresentMode::Fifo,
+                    desired_maximum_frame_latency: 2,
+                    alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                    view_formats: vec![],
+                    color_space: wgpu::SurfaceColorSpace::Auto,
+                },
+            );
+            canvas.size = (w, h);
+        }
+        let frame = match canvas.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            _ => anyhow::bail!("the canvas has no texture to draw into"),
+        };
+        // Our kernels writing `buf` must be submitted before the copy.
+        self.client.flush().map_err(|e| anyhow!("flushing the GPU queue: {e:?}"))?;
+        let res = self.client.get_resource::<WgpuServer<AutoCompiler>>(buf.clone()).map_err(|e| anyhow!("GPU buffer resource: {e:?}"))?;
+        let r: &WgpuResource = res.resource();
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("brandmask present") });
+        enc.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo { buffer: &r.buffer, layout: wgpu::TexelCopyBufferLayout { offset: r.offset, bytes_per_row: Some(stride), rows_per_image: Some(h) } },
+            frame.texture.as_image_copy(),
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([enc.finish()]);
+        self.queue.present(frame);
+        Ok(())
+    }
+
+    /// Browser only: destroys the device (turning masking off frees the GPU; every later call
+    /// on this context fails).
+    #[cfg(target_family = "wasm")]
+    pub fn destroy(&self) {
+        self.device.destroy();
+    }
+
     /// Kernel argument for `len` elements of `h`. `len` must not exceed the buffer.
     pub fn arg(&self, h: &Handle, len: usize) -> BufferArg {
         // SAFETY: callers pass lengths of buffers they allocated with at least that many elements.
@@ -309,7 +379,9 @@ impl GpuContext {
         if count == 0 {
             return Ok(Vec::new());
         }
+        let t = crate::profile::start();
         let mut all = self.client.read_async(vec![h.clone()]).await.map_err(|e| anyhow!("reading a GPU buffer: {e:?}"))?;
+        crate::profile::record("read", t);
         first_elements(&all.remove(0), count)
     }
 }

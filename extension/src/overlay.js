@@ -1,44 +1,62 @@
-// brandmask overlay: finds <video> elements, runs the stage-1 segmenter (crates/web, wasm on
-// WebGPU) on their frames and draws the kept segments on a canvas laid over each video's
-// displayed picture. Shared by the extension's content script (content.js) and the local test
-// page (test/index.html).
+// brandmask overlay: masks brand logos in one <video> of the page with the run2 engine
+// (crates/web Engine: segmenter, tracks, classifier, policy, hulls, flow lock and GPU masker,
+// compiled to wasm, on WebGPU). Shared by the extension's injected script (content.js) and
+// the local test pages (test/).
 //
-// Per frame (requestVideoFrameCallback, else requestAnimationFrame): the video's current frame
-// is copied on the GPU into the segmenter's device (Segmenter.runImage: WebGPU
-// copyExternalImageToTexture, no CPU copy of the pixels) and segmented (net + read-back +
-// segments, all in wasm), and the mask is drawn. Fallback (zeroCopy off, or no runImage): the
-// frame is drawn at 640 x (640 * h / w) on a canvas, read with getImageData and uploaded. At most `maxInFlight` frames are in flight at a
-// time, across all videos (2: frame N+1's net runs on the GPU while frame N is read back and
-// post-processed); frames arriving meanwhile are skipped, never queued.
+// Rendering (extension/DESIGN.md §3.2): the whole processed frame (the analysed frame with its
+// logos filled) is drawn on a WebGPU canvas exactly over the video's picture. The canvas is the
+// video's next sibling, in the video's parent, with the video's z-index and
+// pointer-events: none, so whatever the site stacks above the video (controls, captions, ad
+// UI) stays above the canvas, and it moves into fullscreen with the video's container.
+//
+// Frames (§3.5): requestVideoFrameCallback; every presented frame is processed unless the
+// previous one is still in flight (then it is dropped, never queued, and the previous
+// processed frame stays on screen). On pause and seek the current frame is processed once.
+// The frame-time controller in the engine adjusts the classifier budget to the target.
+//
+// No WebGPU, no `subgroups`, DRM (EME) or cross-origin (tainted) video: nothing is drawn and
+// the status says why. There is no CPU path.
 
 const TAG = '[brandmask]';
-const NET_W = 640;
-const NET_MAX_H = 384;
-
-const DEFAULTS = {
-  pkgUrl: null, // URL of the wasm-bindgen output directory (with trailing slash)
-  zeroCopy: true, // capture frames on the GPU (runImage); false: drawImage + getImageData
-  captureWidth: NET_W, // getImageData path: frame width handed to the segmenter (the GPU area-downscales to 640)
-  color: [255, 0, 200], // mask colour
-  alpha: 0.6, // mask opacity (1 = fully masked)
-  boxes: true, // outline kept segments with their peak probability
-  logEvery: 60, // log mean timings every N processed frames
-  maxInFlight: 2, // frames segmented concurrently (1 = lowest latency, 2 = pipelined throughput)
-  minVideoWidth: 160, // smaller (displayed) videos are ignored
-};
-
-const once = new Set();
-function logOnce(key, ...args) {
-  if (once.has(key)) return;
-  once.add(key);
-  console.warn(TAG, ...args);
-}
-
 const now = () => performance.now();
 
-/// The rectangle (viewport px) of the video's picture inside its element box (object-fit,
-/// object-position centred).
-function contentRect(video, box) {
+/// Status values (the popup shows them).
+export const STATUS = {
+  off: 'off',
+  loading: 'loading',
+  masking: 'masking',
+  paused: 'paused',
+  noVideo: 'no-video',
+  drm: 'skipped-drm',
+  crossOrigin: 'skipped-cross-origin',
+  noWebgpu: 'no-webgpu',
+  error: 'error',
+};
+
+/// The extension's default settings (chrome.storage.sync keys; options page).
+export const DEFAULT_SETTINGS = {
+  allow: [], // brand slugs left unmasked
+  unknown: true, // mask unknown branding
+  fill: 'blur', // blur | pixelate | solid
+  frameTargetMs: 16, // frame-time target (8-33)
+  debug: false, // boxes, brand names, frame time
+};
+
+/// brandmask_policy::Profile (JSON) for the settings: every brand and unknown branding masked
+/// by default; allowed brands are rules. Unknown branding has no brand, so no rule matches it
+/// and it gets the default: with it off, the default is allow and a last rule masks every
+/// named brand.
+export function profileFor(s) {
+  const fill =
+    s.fill === 'pixelate' ? { mode: 'pixelate', block_frac: 0.2 } : s.fill === 'solid' ? { mode: 'solid', rgb: [0, 0, 0] } : { mode: 'blur_mean', radius_frac: 0.25, noise: 6.0 };
+  const rule = (s.allow || []).map((brand) => ({ action: 'allow', brand }));
+  if (s.unknown === false) rule.push({ action: 'mask', brand: '*' });
+  return { name: 'extension', default: s.unknown === false ? 'allow' : 'mask', fill, rule };
+}
+
+/// The rectangle (px, relative to the element's border box) of the video's picture inside its
+/// box (object-fit; object-position centred).
+function pictureRect(video) {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   const cs = getComputedStyle(video);
@@ -46,10 +64,8 @@ function contentRect(video, box) {
   const bt = parseFloat(cs.borderTopWidth) + parseFloat(cs.paddingTop);
   const br = parseFloat(cs.borderRightWidth) + parseFloat(cs.paddingRight);
   const bb = parseFloat(cs.borderBottomWidth) + parseFloat(cs.paddingBottom);
-  const cx = box.left + bl;
-  const cy = box.top + bt;
-  const cw = Math.max(0, box.width - bl - br);
-  const ch = Math.max(0, box.height - bt - bb);
+  const cw = Math.max(0, video.offsetWidth - bl - br);
+  const ch = Math.max(0, video.offsetHeight - bt - bb);
   let sx;
   let sy;
   switch (cs.objectFit) {
@@ -71,386 +87,422 @@ function contentRect(video, box) {
   }
   const w = vw * sx;
   const h = vh * sy;
-  return { x: cx + (cw - w) / 2, y: cy + (ch - h) / 2, w, h, clip: { x: cx, y: cy, w: cw, h: ch } };
+  // Cover crops the picture to the content box: the canvas is clipped like the video.
+  const x = bl + (cw - w) / 2;
+  const y = bt + (ch - h) / 2;
+  return { x, y, w, h, clip: { x: bl, y: bt, w: cw, h: ch } };
 }
 
-class Stats {
-  constructor() {
-    this.reset();
+/// The largest playing, visible video of the document (or the largest visible one).
+export function pickVideo(doc = document) {
+  let best = null;
+  let bestScore = 0;
+  for (const v of doc.querySelectorAll('video')) {
+    const r = v.getBoundingClientRect();
+    const vis = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+    if (vis < 160 * 90 || getComputedStyle(v).visibility === 'hidden') continue;
+    const score = vis * (v.paused ? 1 : 4) * (v.readyState >= 2 ? 2 : 1);
+    if (score > bestScore) {
+      best = v;
+      bestScore = score;
+    }
   }
-  reset() {
-    this.n = 0;
-    this.skipped = 0;
-    this.sum = { capture: 0, upload: 0, gpu: 0, net: 0, read: 0, post: 0, draw: 0, total: 0 };
-    this.max = { total: 0 };
-    this.t0 = now();
-  }
-  add(t) {
-    this.n++;
-    for (const k in this.sum) if (Number.isFinite(t[k])) this.sum[k] += t[k];
-    this.max.total = Math.max(this.max.total, t.total);
-  }
-  line() {
-    const m = (k) => (this.sum[k] / this.n).toFixed(1);
-    const fps = (this.n / ((now() - this.t0) / 1000)).toFixed(1);
-    return `${this.n} frames (${this.skipped} skipped, ${fps} fps segmented): mean ms capture ${m('capture')}, upload ${m('upload')}, net+readback ${m('gpu')}${this.sum.net ? ` (net ${m('net')}, readback ${m('read')})` : ''}, post ${m('post')}, draw ${m('draw')}, total ${m('total')} (max ${this.max.total.toFixed(1)})`;
-  }
+  return best;
 }
 
-class Tracker {
-  constructor(engine, video) {
-    this.engine = engine;
-    this.video = video;
-    this.disabled = false;
-    this.result = null;
-    this.canvas = document.createElement('canvas');
-    this.canvas.setAttribute('data-brandmask', '');
-    Object.assign(this.canvas.style, {
-      position: 'fixed',
-      left: '0px',
-      top: '0px',
-      width: '0px',
-      height: '0px',
-      pointerEvents: 'none',
-      zIndex: '2147483647',
-      display: 'none',
-    });
-    this.ctx = this.canvas.getContext('2d');
-    this.capture = new OffscreenCanvas(1, 1);
-    this.cctx = this.capture.getContext('2d', { willReadFrequently: true });
-    this.maskCanvas = new OffscreenCanvas(1, 1);
-    this.mctx = this.maskCanvas.getContext('2d');
-    this.layoutQueued = false;
-    this.ro = new ResizeObserver(() => this.queueLayout());
-    this.ro.observe(video);
-    this.onFrame = this.onFrame.bind(this);
-    this.alive = true;
-    this.schedule();
+/// Whether this browser and GPU can run the engine: WebGPU with `subgroups` (Burn's matmul
+/// emits subgroup kernels, see extension/README.md). Returns null when fine, else the reason.
+export async function unsupportedReason() {
+  if (!navigator.gpu) return 'This browser has no WebGPU. Use a current Chrome (134 or later).';
+  let adapter = null;
+  try {
+    adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  } catch (_) {
+    adapter = null;
   }
+  if (!adapter) return 'WebGPU has no GPU adapter here (GPU blocklisted or disabled). Use a current Chrome on a supported GPU.';
+  if (!adapter.features.has('subgroups')) return 'This GPU or browser lacks WebGPU subgroups. Use a current Chrome (134 or later) on a supported GPU.';
+  return null;
+}
 
-  dispose() {
+/// Fetches the wasm module and the model files and creates the engine.
+async function loadEngine(baseUrl, log) {
+  const t0 = now();
+  const mod = await import(baseUrl + 'pkg/brandmask_web.js');
+  await mod.default({ module_or_path: baseUrl + 'pkg/brandmask_web_bg.wasm' });
+  const get = async (path, text) => {
+    const r = await fetch(baseUrl + 'models/' + path);
+    if (!r.ok) throw new Error(`models/${path}: HTTP ${r.status}`);
+    return text ? r.text() : new Uint8Array(await r.arrayBuffer());
+  };
+  const [segSt, segJson, arch, student, headJson, head, config] = await Promise.all([
+    get('segmenter.safetensors'),
+    get('segmenter.json', true),
+    get('classifier/student_arch.json', true),
+    get('classifier/student.safetensors'),
+    get('classifier/head.json', true),
+    get('classifier/head.safetensors'),
+    get('config.json', true),
+  ]);
+  const t1 = now();
+  const engine = await mod.Engine.create(segSt, segJson, arch, student, headJson, head, config);
+  log(`engine ready on ${engine.describe()}: wasm + models ${(t1 - t0).toFixed(0)} ms, device + weights + warm-up ${(now() - t1).toFixed(0)} ms`);
+  return engine;
+}
+
+/// Masks one video at a time in this document. `opts.baseUrl`: the extension root (with a
+/// trailing slash) holding pkg/ and models/.
+export class Masker {
+  constructor(opts) {
+    this.opts = { baseUrl: '', settings: { ...DEFAULT_SETTINGS }, onStatus: () => {}, ...opts };
+    this.settings = { ...DEFAULT_SETTINGS, ...this.opts.settings };
+    this.state = STATUS.off;
+    this.detail = '';
+    this.engine = null;
+    this.video = null;
+    this.canvas = null;
+    this.debugCanvas = null;
+    this.busy = false;
     this.alive = false;
-    this.ro.disconnect();
-    this.canvas.remove();
+    this.stats = { frames: 0, dropped: 0, flowOnly: 0, sumMs: 0, lastMs: NaN, budget: 0, ema: NaN, maxMs: 0, alternating: false, masked: 0 };
+    this.records = [];
+    this.onFrame = this.onFrame.bind(this);
+    this.onEvent = this.onEvent.bind(this);
+    this.onLayout = () => this.layout();
   }
 
-  schedule() {
+  log(...a) {
+    console.info(TAG, ...a);
+  }
+
+  setStatus(state, detail = '') {
+    if (state === this.state && detail === this.detail) return;
+    this.state = state;
+    this.detail = detail;
+    // The state on <html data-brandmask> for tests; removed when off (the page is as before).
+    if (state === STATUS.off) delete document.documentElement.dataset.brandmask;
+    else document.documentElement.dataset.brandmask = state;
+    this.opts.onStatus(this.status());
+  }
+
+  status() {
+    const s = this.stats;
+    return {
+      state: this.state,
+      detail: this.detail,
+      frames: s.frames,
+      dropped: s.dropped,
+      flowOnly: s.flowOnly,
+      lastMs: s.lastMs,
+      meanMs: s.frames ? s.sumMs / s.frames : NaN,
+      maxMs: s.maxMs,
+      emaMs: s.ema,
+      budget: s.budget,
+      alternating: s.alternating,
+      masked: s.masked,
+      adapter: this.engine ? this.engine.describe() : '',
+      // Busy time per stage so far (ms totals and calls; the engine's StageTimer).
+      stages: this.engine && s.frames ? JSON.parse(this.engine.stages()) : null,
+    };
+  }
+
+  /// Turns masking on: checks WebGPU, loads the engine, picks the video, starts the frame loop.
+  async start() {
+    if (this.alive) return this.status();
+    this.alive = true;
+    this.setStatus(STATUS.loading);
+    const why = await unsupportedReason();
+    if (why) {
+      this.alive = false;
+      this.setStatus(STATUS.noWebgpu, why);
+      return this.status();
+    }
+    try {
+      if (!this.engine) this.engine = await loadEngine(this.opts.baseUrl, (m) => this.log(m));
+      this.applySettings(this.settings);
+    } catch (e) {
+      this.alive = false;
+      console.warn(TAG, 'engine failed to load:', e);
+      this.setStatus(STATUS.error, String(e && e.message ? e.message : e));
+      return this.status();
+    }
+    if (!this.alive) return this.status(); // stopped while loading
+    this.watch = setInterval(() => this.rescan(), 1000);
+    document.addEventListener('fullscreenchange', this.onLayout);
+    window.addEventListener('resize', this.onLayout);
+    this.rescan();
+    return this.status();
+  }
+
+  /// Turns masking off: removes the canvases and frees the GPU device; the page is as before.
+  stop() {
+    this.alive = false;
+    clearInterval(this.watch);
+    document.removeEventListener('fullscreenchange', this.onLayout);
+    window.removeEventListener('resize', this.onLayout);
+    this.detach();
+    if (this.engine) {
+      const e = this.engine;
+      this.engine = null;
+      const free = () => {
+        try {
+          e.destroy();
+          e.free();
+        } catch (_) {}
+      };
+      // A frame in flight finishes first (its awaits hold the engine).
+      if (this.busy) setTimeout(free, 200);
+      else free();
+    }
+    this.setStatus(STATUS.off);
+    return this.status();
+  }
+
+  applySettings(s) {
+    this.settings = { ...DEFAULT_SETTINGS, ...s };
+    if (!this.engine) return;
+    this.engine.setProfile(JSON.stringify(profileFor(this.settings)));
+    this.engine.setFrameTarget(Number(this.settings.frameTargetMs) || 16);
+    if (this.debugCanvas && !this.settings.debug) this.debugCanvas.getContext('2d').clearRect(0, 0, this.debugCanvas.width, this.debugCanvas.height);
+  }
+
+  /// Keeps masking the right video: the same one while it is connected and shown, else the
+  /// largest playing one (YouTube swaps sources in one element; other sites replace it).
+  rescan() {
     if (!this.alive) return;
-    if ('requestVideoFrameCallback' in this.video) {
-      this.video.requestVideoFrameCallback(this.onFrame);
+    const cur = this.video;
+    if (cur && cur.isConnected && cur.getBoundingClientRect().width >= 160) {
+      this.checkSource();
+      // Sites move the video without resizing it (no ResizeObserver call): re-lay out the
+      // canvas here too, for paused videos (playing ones are laid out every frame).
+      if (this.canvas && this.canvas.style.display === 'block') this.layout();
+      return;
+    }
+    const v = pickVideo();
+    if (!v) {
+      this.detach();
+      this.setStatus(STATUS.noVideo);
+      return;
+    }
+    this.attach(v);
+  }
+
+  attach(v) {
+    this.detach();
+    this.video = v;
+    this.src = null;
+    this.canvas = document.createElement('canvas');
+    this.canvas.setAttribute('data-brandmask', 'frame');
+    this.debugCanvas = document.createElement('canvas');
+    this.debugCanvas.setAttribute('data-brandmask', 'debug');
+    for (const c of [this.canvas, this.debugCanvas]) {
+      Object.assign(c.style, { position: 'absolute', pointerEvents: 'none', display: 'none', margin: '0', padding: '0', border: '0' });
+    }
+    v.after(this.canvas, this.debugCanvas);
+    this.engine.attachCanvas(this.canvas);
+    this.ro = new ResizeObserver(this.onLayout);
+    this.ro.observe(v);
+    for (const ev of ['seeked', 'pause', 'emptied', 'loadeddata', 'play']) v.addEventListener(ev, this.onEvent);
+    this.engine.reset();
+    this.checkSource();
+    this.layout();
+    v.requestVideoFrameCallback(this.onFrame);
+    if (v.paused) this.processNow();
+  }
+
+  detach() {
+    const v = this.video;
+    if (v) {
+      for (const ev of ['seeked', 'pause', 'emptied', 'loadeddata', 'play']) v.removeEventListener(ev, this.onEvent);
+    }
+    if (this.ro) this.ro.disconnect();
+    this.ro = null;
+    if (this.canvas) this.canvas.remove();
+    if (this.debugCanvas) this.debugCanvas.remove();
+    this.canvas = this.debugCanvas = null;
+    this.video = null;
+  }
+
+  /// DRM and cross-origin checks, once per source. A tainted copy would throw inside the
+  /// engine's GPU copy (aborting the module), so it is probed with a 1x1 getImageData first.
+  checkSource() {
+    const v = this.video;
+    if (!v || v.currentSrc === this.src) return;
+    if (v.readyState < 2) return;
+    this.src = v.currentSrc;
+    this.engine.reset();
+    this.blocked = null;
+    if (v.mediaKeys) {
+      this.blocked = STATUS.drm;
     } else {
-      requestAnimationFrame(() => {
-        // rAF fallback: only when the frame (time) changed.
-        if (this.video.currentTime !== this.lastTime) {
-          this.lastTime = this.video.currentTime;
-          this.onFrame();
-        } else {
-          this.schedule();
-        }
-      });
+      try {
+        const c = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+        c.drawImage(v, 0, 0, 1, 1);
+        c.getImageData(0, 0, 1, 1);
+      } catch (e) {
+        if (e.name !== 'SecurityError') throw e;
+        this.blocked = STATUS.crossOrigin;
+      }
+    }
+    if (this.blocked) {
+      this.hide();
+      this.setStatus(this.blocked, this.blocked === STATUS.drm ? 'protected video can’t be masked' : 'cross-origin video: the page does not allow reading its pixels');
     }
   }
 
-  onFrame() {
-    this.schedule();
-    if (this.disabled) return;
-    this.engine.offer(this);
+  onEvent(e) {
+    if (e.type === 'emptied' || e.type === 'loadeddata') {
+      this.src = null;
+      this.checkSource();
+    }
+    if (e.type === 'seeked' || e.type === 'pause') {
+      if (e.type === 'seeked') this.engine && this.engine.reset();
+      this.processNow();
+    }
+    if (e.type === 'play' && this.video) this.video.requestVideoFrameCallback(this.onFrame);
   }
 
-  /// Whether this video can be segmented now (and the reason it cannot, logged once).
-  usable() {
+  onFrame() {
     const v = this.video;
-    if (v.videoWidth === 0 || v.videoHeight === 0) return false;
-    if (v.getBoundingClientRect().width < this.engine.opts.minVideoWidth) return false;
-    if (v.mediaKeys) {
-      // EME/DRM: drawImage yields black frames (no exception).
-      this.disabled = true;
-      logOnce('drm', 'DRM-protected video (mediaKeys set): not segmenting it', v);
+    if (!this.alive || !v) return;
+    v.requestVideoFrameCallback(this.onFrame);
+    if (this.busy) {
+      this.stats.dropped++;
+      return;
+    }
+    this.process();
+  }
+
+  processNow() {
+    if (this.busy) {
+      this.pendingNow = true;
+      return;
+    }
+    this.process();
+  }
+
+  hide() {
+    if (this.canvas) this.canvas.style.display = 'none';
+    if (this.debugCanvas) this.debugCanvas.style.display = 'none';
+  }
+
+  /// Canvases over the video's picture, in the video's stacking position.
+  layout() {
+    const v = this.video;
+    const c = this.canvas;
+    if (!v || !c) return false;
+    if (v.videoWidth === 0 || v.readyState < 2) {
+      // No frame (source switching): nothing stale on screen.
       this.hide();
       return false;
+    }
+    if (document.fullscreenElement === v) {
+      // The <video> element itself is fullscreen: nothing can be drawn over it.
+      this.hide();
+      return false;
+    }
+    if (c.previousElementSibling !== v && c.previousElementSibling !== null) v.after(c, this.debugCanvas);
+    const cs = getComputedStyle(v);
+    const pic = pictureRect(v);
+    const cl = pic.clip;
+    // The visible part of the picture (object-fit: cover crops it).
+    const x0 = Math.max(pic.x, cl.x);
+    const y0 = Math.max(pic.y, cl.y);
+    const x1 = Math.min(pic.x + pic.w, cl.x + cl.w);
+    const y1 = Math.min(pic.y + pic.h, cl.y + cl.h);
+    if (x1 - x0 < 1 || y1 - y0 < 1) {
+      this.hide();
+      return false;
+    }
+    const left = v.offsetLeft + pic.x;
+    const top = v.offsetTop + pic.y;
+    const z = cs.zIndex === 'auto' ? 'auto' : cs.zIndex;
+    const clipPath = `inset(${y0 - pic.y}px ${pic.x + pic.w - x1}px ${pic.y + pic.h - y1}px ${x0 - pic.x}px)`;
+    for (const k of [c, this.debugCanvas]) {
+      Object.assign(k.style, { left: `${left}px`, top: `${top}px`, width: `${pic.w}px`, height: `${pic.h}px`, zIndex: z, clipPath, transform: cs.transform === 'none' ? '' : cs.transform });
     }
     return true;
   }
 
-  /// Whether the video's pixels may be read (not cross-origin tainted), probed with a 1x1
-  /// getImageData once per source. runImage must not be called on a tainted video: the browser
-  /// throws inside the GPU copy, which aborts the wasm module.
-  readable() {
+  async process() {
     const v = this.video;
-    if (this.probedSrc === v.currentSrc) return !this.disabled;
-    this.probedSrc = v.currentSrc;
-    if (!this.probe) this.probe = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
-    try {
-      this.probe.drawImage(v, 0, 0, 1, 1);
-      this.probe.getImageData(0, 0, 1, 1);
-      return true;
-    } catch (e) {
-      if (e.name !== 'SecurityError') throw e;
-      this.disabled = true;
-      logOnce('taint', 'cross-origin (tainted) video, cannot read its pixels: not segmenting it', v);
-      this.hide();
-      return false;
-    }
-  }
-
-  /// Draws the current frame at capture size and reads it; null when the video is tainted.
-  grab() {
-    const v = this.video;
-    const w = Math.min(this.engine.opts.captureWidth, v.videoWidth);
-    const h = Math.min(Math.round((w * v.videoHeight) / v.videoWidth), Math.round((w * NET_MAX_H) / NET_W));
-    if (this.capture.width !== w || this.capture.height !== h) {
-      this.capture.width = w;
-      this.capture.height = h;
-    }
-    this.cctx.drawImage(v, 0, 0, w, h);
-    try {
-      return this.cctx.getImageData(0, 0, w, h);
-    } catch (e) {
-      if (e.name === 'SecurityError') {
-        this.disabled = true;
-        logOnce('taint', 'cross-origin (tainted) video, cannot read its pixels: not segmenting it', v);
-        this.hide();
-        return null;
-      }
-      throw e;
-    }
-  }
-
-  hide() {
-    this.canvas.style.display = 'none';
-  }
-
-  queueLayout() {
-    if (this.layoutQueued) return;
-    this.layoutQueued = true;
-    requestAnimationFrame(() => {
-      this.layoutQueued = false;
-      this.draw();
-    });
-  }
-
-  /// Puts the overlay in the right parent (the fullscreen element when the video is inside
-  /// it) over the video's box, sized to it in device pixels. Returns the picture rect relative
-  /// to the overlay, or null when nothing should show.
-  layout() {
-    const v = this.video;
-    if (!v.isConnected || v.videoWidth === 0) return null;
-    const fs = document.fullscreenElement;
-    if (fs === v) {
-      logOnce('fs-video', 'the <video> element itself is fullscreen: an overlay cannot be drawn over it');
-      return null;
-    }
-    const host = fs && fs.contains(v) ? fs : document.body || document.documentElement;
-    if (this.canvas.parentNode !== host) host.appendChild(this.canvas);
-    const box = v.getBoundingClientRect();
-    if (box.width < 1 || box.height < 1) return null;
-    const pic = contentRect(v, box);
-    const c = pic.clip;
-    const dpr = window.devicePixelRatio || 1;
-    const pw = Math.max(1, Math.round(c.w * dpr));
-    const ph = Math.max(1, Math.round(c.h * dpr));
-    if (this.canvas.width !== pw || this.canvas.height !== ph) {
-      this.canvas.width = pw;
-      this.canvas.height = ph;
-    }
-    Object.assign(this.canvas.style, { left: `${c.x}px`, top: `${c.y}px`, width: `${c.w}px`, height: `${c.h}px`, display: 'block' });
-    return { x: (pic.x - c.x) * dpr, y: (pic.y - c.y) * dpr, w: pic.w * dpr, h: pic.h * dpr, dpr };
-  }
-
-  setResult(r) {
-    // Colour the mask once per result (w x h RGBA), drawn scaled in draw().
-    const { width: w, height: h } = r;
-    if (this.maskCanvas.width !== w || this.maskCanvas.height !== h) {
-      this.maskCanvas.width = w;
-      this.maskCanvas.height = h;
-    }
-    const img = new ImageData(w, h);
-    const px = img.data;
-    const m = r.mask;
-    const [cr, cg, cb] = this.engine.opts.color;
-    const a = Math.round(this.engine.opts.alpha * 255);
-    for (let i = 0; i < m.length; i++) {
-      if (m[i]) {
-        const o = 4 * i;
-        px[o] = cr;
-        px[o + 1] = cg;
-        px[o + 2] = cb;
-        px[o + 3] = a;
-      }
-    }
-    this.mctx.putImageData(img, 0, 0);
-    this.result = { w, h, boxes: r.boxes, scores: r.scores };
-  }
-
-  draw() {
-    const rect = this.layout();
-    if (!rect) {
-      this.hide();
-      return;
-    }
-    const ctx = this.ctx;
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    const r = this.result;
-    if (!r) return;
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.maskCanvas, rect.x, rect.y, rect.w, rect.h);
-    if (!this.engine.opts.boxes) return;
-    const sx = rect.w / r.w;
-    const sy = rect.h / r.h;
-    const [cr, cg, cb] = this.engine.opts.color;
-    ctx.strokeStyle = `rgb(${cr},${cg},${cb})`;
-    ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
-    ctx.lineWidth = Math.max(1, 2 * rect.dpr);
-    ctx.font = `${Math.round(12 * rect.dpr)}px sans-serif`;
-    for (let k = 0; k < r.scores.length; k++) {
-      const [x0, y0, x1, y1] = r.boxes.subarray(4 * k, 4 * k + 4);
-      const x = rect.x + x0 * sx;
-      const y = rect.y + y0 * sy;
-      ctx.strokeRect(x, y, (x1 - x0) * sx, (y1 - y0) * sy);
-      ctx.fillText(r.scores[k].toFixed(2), x, Math.max(y - 3 * rect.dpr, 12 * rect.dpr));
-    }
-  }
-}
-
-class Engine {
-  constructor(opts) {
-    this.opts = opts;
-    this.trackers = new Map();
-    this.seg = null;
-    this.segLoading = null;
-    this.failed = false;
-    this.inFlight = 0;
-    this.seq = 0;
-    this.stats = new Stats();
-    this.firstFrame = true;
-  }
-
-  /// Loads the wasm module and creates the segmenter (once).
-  loadSegmenter() {
-    if (!this.segLoading) {
-      this.segLoading = (async () => {
-        if (!navigator.gpu) throw new Error('WebGPU is not available (navigator.gpu missing)');
-        const t0 = now();
-        const mod = await import(this.opts.pkgUrl + 'brandmask_web.js');
-        await mod.default({ module_or_path: this.opts.pkgUrl + 'brandmask_web_bg.wasm' });
-        const t1 = now();
-        const seg = await mod.Segmenter.create();
-        console.info(TAG, `segmenter ready on ${seg.describe()} (wasm load ${(t1 - t0).toFixed(0)} ms, device + weights ${(now() - t1).toFixed(0)} ms)`);
-        this.seg = seg;
-        return seg;
-      })().catch((e) => {
-        this.failed = true;
-        console.warn(TAG, 'segmenter unavailable:', e);
-      });
-    }
-    return this.segLoading;
-  }
-
-  track(video) {
-    if (this.trackers.has(video)) return;
-    this.trackers.set(video, new Tracker(this, video));
-  }
-
-  untrack(video) {
-    const t = this.trackers.get(video);
-    if (t) {
-      t.dispose();
-      this.trackers.delete(video);
-    }
-  }
-
-  /// A new frame of `t`'s video: segmented if fewer than maxInFlight frames are in flight,
-  /// else skipped.
-  offer(t) {
-    if (this.failed) return;
-    if (this.inFlight >= this.opts.maxInFlight) {
-      this.stats.skipped++;
-      return;
-    }
-    if (!t.usable()) return;
-    if (!this.seg) {
-      this.loadSegmenter();
-      return;
-    }
-    this.inFlight++;
-    this.process(t)
-      .catch((e) => logOnce('frame-error:' + e, 'frame failed:', e))
-      .finally(() => {
-        this.inFlight--;
-      });
-  }
-
-  async process(t) {
+    const eng = this.engine;
+    if (!v || !eng || this.blocked) return;
+    if (v.readyState < 2 || v.videoWidth === 0) return;
+    this.checkSource();
+    if (this.blocked) return;
+    this.busy = true;
     const t0 = now();
-    const seq = ++this.seq;
-    let r;
-    let t1;
-    if (this.opts.zeroCopy && this.seg.runImage && t.video.readyState >= 2) {
-      if (!t.readable()) return;
-      t1 = now();
-      r = await this.seg.runImage(t.video);
-    } else {
-      const img = t.grab();
-      if (!img) return;
-      t1 = now();
-      r = await this.seg.run(new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength), img.width, img.height);
-    }
-    const t2 = now();
-    // read the wasm-side timings before free(): the getters dereference the freed object
-    const wasmTimes = { upload: r.t_upload, gpu: r.t_gpu, net: r.t_net, read: r.t_gpu - r.t_net, post: r.t_post };
     try {
-      // a newer frame's result already drawn (results normally arrive in submission order)
-      if (!t.alive || seq < (t.drawnSeq || 0)) return;
-      t.drawnSeq = seq;
-      t.setResult(r);
-      t.draw();
+      const w = v.videoWidth;
+      const h = v.videoHeight;
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = this.debugCanvas.width = w;
+        this.canvas.height = this.debugCanvas.height = h;
+      }
+      const f = await eng.process(v);
+      if (!this.alive || this.engine !== eng) return;
+      const ms = now() - t0;
+      eng.frameDone(ms);
+      const s = this.stats;
+      s.frames++;
+      s.sumMs += ms;
+      s.lastMs = ms;
+      s.maxMs = Math.max(s.maxMs, ms);
+      s.budget = f.budget;
+      s.ema = f.ema_ms;
+      s.alternating = f.alternating;
+      s.masked = f.masked;
+      if (f.flow_only) s.flowOnly++;
+      this.lastFrame = { w: f.width, h: f.height, records: f.records, flowOnly: f.flow_only };
+      if (this.opts.keepRecords) this.records.push(f.records);
+      f.free();
+      if (this.layout()) {
+        this.canvas.style.display = 'block';
+        this.drawDebug();
+      }
+      // Status for tests and debugging (the page can read it; it holds no page data).
+      if (s.frames % 15 === 1) this.canvas.dataset.stats = JSON.stringify(this.status());
+      this.setStatus(v.paused ? STATUS.paused : STATUS.masking);
+    } catch (e) {
+      console.warn(TAG, 'frame failed:', e);
+      this.setStatus(STATUS.error, String(e && e.message ? e.message : e));
     } finally {
-      r.free();
+      this.busy = false;
     }
-    const t3 = now();
-    const times = { capture: t1 - t0, ...wasmTimes, draw: t3 - t2, total: t3 - t0 };
-    if (this.firstFrame) {
-      this.firstFrame = false;
-      console.info(TAG, `first frame (includes shader compilation): ${times.total.toFixed(0)} ms`, times);
+    if (this.pendingNow) {
+      this.pendingNow = false;
+      this.process();
+    }
+  }
+
+  drawDebug() {
+    const c = this.debugCanvas;
+    if (!c || !this.settings.debug) {
+      if (c) c.style.display = 'none';
       return;
     }
-    this.stats.add(times);
-    if (this.stats.n >= this.opts.logEvery) {
-      console.info(TAG, this.stats.line());
-      this.stats.reset();
+    c.style.display = 'block';
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, c.width, c.height);
+    const recs = JSON.parse(this.lastFrame.records);
+    const px = Math.max(1, c.width / 640);
+    g.lineWidth = 2 * px;
+    g.font = `${Math.round(13 * px)}px sans-serif`;
+    for (const r of recs) {
+      if (!r.bbox && !r.geometry) continue;
+      const b = r.bbox || null;
+      if (!b) continue;
+      g.strokeStyle = r.action === 'mask' ? '#ff3b6b' : '#3bd1ff';
+      g.fillStyle = g.strokeStyle;
+      g.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+      g.fillText(`${r.brand} ${r.source}`, b[0], Math.max(b[1] - 4 * px, 14 * px));
     }
+    const s = this.status();
+    const text = `${s.lastMs.toFixed(1)} ms (mean ${s.meanMs.toFixed(1)}) budget ${s.budget}${s.alternating ? ' alt' : ''} dropped ${s.dropped}`;
+    g.fillStyle = 'rgba(0,0,0,0.6)';
+    g.fillRect(0, 0, g.measureText(text).width + 12 * px, 20 * px);
+    g.fillStyle = '#fff';
+    g.fillText(text, 6 * px, 15 * px);
   }
-
-  scan(root = document) {
-    for (const v of root.querySelectorAll('video')) this.track(v);
-  }
-}
-
-/// Starts watching the document's videos. Returns the engine (for the test page's console).
-export async function start(options = {}) {
-  const opts = { ...DEFAULTS, ...options };
-  if (!opts.pkgUrl) throw new Error('start: pkgUrl is required');
-  const engine = new Engine(opts);
-  engine.scan();
-  new MutationObserver((records) => {
-    for (const rec of records) {
-      for (const n of rec.addedNodes) {
-        if (n.nodeType !== 1) continue;
-        if (n.nodeName === 'VIDEO') engine.track(n);
-        else if (n.querySelector) engine.scan(n);
-      }
-      for (const n of rec.removedNodes) {
-        if (n.nodeType !== 1) continue;
-        const gone = n.nodeName === 'VIDEO' ? [n] : n.querySelectorAll ? [...n.querySelectorAll('video')] : [];
-        for (const v of gone) if (!v.isConnected) engine.untrack(v);
-      }
-    }
-  }).observe(document.documentElement, { childList: true, subtree: true });
-  const relayout = () => {
-    for (const t of engine.trackers.values()) t.queueLayout();
-  };
-  window.addEventListener('scroll', relayout, { capture: true, passive: true });
-  window.addEventListener('resize', relayout, { passive: true });
-  document.addEventListener('fullscreenchange', relayout);
-  return engine;
 }

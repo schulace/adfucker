@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>brandmask parity</title>
+</head>
+<body>
+<pre id="log">running...</pre>
+<script type="module">
+  // Native parity (extension/DESIGN.md §5): the browser engine on decoded still frames of a
+  // held-out clip (media/parity/<clip>/000000.png ...), with the operating point of
+  // models/config.json (frame-time controller off), one frame after another like a video.
+  // window.__parity resolves to one JSON array of detection records per frame, for
+  // test/run.mjs to compare with native run2's detections.jsonl on the same PNGs.
+  // ?clip=NAME&n=FRAMES
+  const q = new URLSearchParams(location.search);
+  const clip = q.get('clip');
+  const n = Number(q.get('n') || 120);
+  const log = document.getElementById('log');
+  window.__parity = (async () => {
+    const mod = await import('../pkg/brandmask_web.js');
+    await mod.default({ module_or_path: '../pkg/brandmask_web_bg.wasm' });
+    const get = async (p, text) => {
+      const r = await fetch('../models/' + p);
+      return text ? r.text() : new Uint8Array(await r.arrayBuffer());
+    };
+    const eng = await mod.Engine.create(
+      await get('segmenter.safetensors'), await get('segmenter.json', true), await get('classifier/student_arch.json', true),
+      await get('classifier/student.safetensors'), await get('classifier/head.json', true), await get('classifier/head.safetensors'), await get('config.json', true));
+    const frames = [];
+    const ms = [];
+    for (let i = 0; i < n; i++) {
+      const r = await fetch(`media/parity/${clip}/${String(i).padStart(6, '0')}.png`);
+      if (!r.ok) break;
+      const bmp = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+      const f = await eng.process(bmp);
+      frames.push(f.records);
+      ms.push(f.t_total);
+      f.free();
+      bmp.close();
+      if (i % 20 === 0) log.textContent = `${clip}: frame ${i}`;
+    }
+    const adapter = eng.describe();
+    eng.destroy();
+    log.textContent = `${clip}: ${frames.length} frames done`;
+    return { frames, ms, adapter };
+  })();
+</script>
+</body>
+</html>

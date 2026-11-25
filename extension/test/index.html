@@ -3,51 +3,62 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>brandmask overlay test</title>
+<title>brandmask test player</title>
 <style>
   body { font: 14px system-ui, sans-serif; margin: 16px; background: #fafafa; color: #222; }
-  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
-  #player { position: relative; width: 960px; max-width: 100%; height: 440px; background: #000; resize: both; overflow: hidden; }
-  #player video { width: 100%; height: 100%; display: block; object-fit: contain; }
-  .spacer { height: 800px; }
-  code { background: #eee; padding: 1px 4px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+  /* A site-like player: the video sits in a positioned container, the site's controls and
+     captions are later siblings stacked above it (like YouTube's .html5-video-container and
+     .ytp-chrome-bottom). */
+  #player { position: relative; width: 960px; height: 480px; background: #000; overflow: hidden; }
+  #player.theater { width: 1280px; height: 600px; }
+  #player:fullscreen { width: 100vw; height: 100vh; }
+  .video-container { position: absolute; inset: 0; z-index: 10; }
+  #v { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
+  #controls { position: absolute; left: 0; right: 0; bottom: 0; height: 36px; background: rgb(0, 255, 0); z-index: 59; }
+  #caption { position: absolute; left: 40%; bottom: 60px; padding: 4px 10px; background: rgb(0, 0, 255); color: #fff; z-index: 40; }
+  .spacer { height: 400px; }
 </style>
 </head>
 <body>
-<h1>brandmask overlay test</h1>
-<p>Runs <code>../src/overlay.js</code> (the extension's content-script logic) on the video below. The player box is
-not 16:9, so <code>contain</code> letterboxes; drag its corner to resize. Timings go to the console.</p>
-<div class="controls">
-  <label>Video file <input id="file" type="file" accept="video/*"></label>
-  <label>object-fit
-    <select id="fit"><option>contain</option><option>cover</option><option>fill</option><option>none</option><option>scale-down</option></select>
-  </label>
-  <label><input id="boxes" type="checkbox" checked> boxes</label>
-  <label>opacity <input id="alpha" type="range" min="0" max="1" step="0.05" value="0.6"></label>
-  <button id="fs">Fullscreen player</button>
-  <span id="status">loading...</span>
+<div class="bar">
+  <button id="play">Play / pause</button>
+  <button id="theater">Theater</button>
+  <button id="fs">Fullscreen</button>
+  <span id="info"></span>
 </div>
 <div id="player">
-  <video id="v" src="media/test.mp4" controls muted loop playsinline></video>
+  <div class="video-container"><video id="v" muted loop playsinline></video></div>
+  <div id="caption">caption</div>
+  <div id="controls"></div>
 </div>
 <div class="spacer"></div>
 <script type="module">
-  import { start } from '../src/overlay.js';
-  const status = document.getElementById('status');
+  // ?src=media/test720.mp4 (default) &fit=contain|cover|fill &standalone=1 (run the masker
+  // without the extension, from ../src/overlay.js) &cross=URL (a cross-origin source)
+  // &drm=1 (Clear Key MediaKeys on the video: treated as protected).
+  const q = new URLSearchParams(location.search);
   const v = document.getElementById('v');
-  const engine = await start({ pkgUrl: new URL('../pkg/', import.meta.url).href });
-  window.bm = engine; // console access: bm.opts, bm.seg.configure(threshold, budget, minCells)
-  status.textContent = 'loading segmenter...';
-  engine.loadSegmenter().then(() => { status.textContent = engine.seg ? `segmenter on ${engine.seg.describe()}` : 'segmenter failed (see console)'; });
-  document.getElementById('file').onchange = (e) => {
-    const f = e.target.files[0];
-    if (f) { v.src = URL.createObjectURL(f); v.play(); }
-  };
-  document.getElementById('fit').onchange = (e) => { v.style.objectFit = e.target.value; };
-  document.getElementById('boxes').onchange = (e) => { engine.opts.boxes = e.target.checked; };
-  document.getElementById('alpha').oninput = (e) => { engine.opts.alpha = +e.target.value; };
-  document.getElementById('fs').onclick = () => document.getElementById('player').requestFullscreen();
-  v.play().catch(() => {});
+  v.src = q.get('cross') || q.get('src') || 'media/test720.mp4';
+  if (q.get('fit')) v.style.objectFit = q.get('fit');
+  const info = document.getElementById('info');
+  window.__ready = (async () => {
+    if (q.get('drm') === '1') {
+      const access = await navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }]);
+      await v.setMediaKeys(await access.createMediaKeys());
+    }
+    await v.play().catch(() => {});
+    if (q.get('standalone') === '1') {
+      const { Masker } = await import('../src/overlay.js');
+      const m = new Masker({ baseUrl: new URL('../', location.href).href, settings: { debug: q.get('debug') === '1' } });
+      window.bm = m;
+      await m.start();
+    }
+  })();
+  document.getElementById('play').onclick = () => (v.paused ? v.play() : v.pause());
+  document.getElementById('theater').onclick = () => document.getElementById('player').classList.toggle('theater');
+  document.getElementById('fs').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.getElementById('player').requestFullscreen());
+  setInterval(() => (info.textContent = `${v.videoWidth}x${v.videoHeight} t=${v.currentTime.toFixed(1)}`), 500);
 </script>
 </body>
 </html>

@@ -225,6 +225,18 @@ mod kernel {
         out[word as usize] = v;
     }
 
+    /// Working frame (one u32 per pixel, R | G << 8 | B << 16) -> opaque RGBA8 rows of
+    /// `stride` words (a texture copy's row pitch). One unit per pixel.
+    #[cube(launch)]
+    pub fn to_rgba(px: &[u32], out: &mut [u32], w: u32, h: u32, stride: u32) {
+        let x = ABSOLUTE_POS_X;
+        let y = ABSOLUTE_POS_Y;
+        if x >= w || y >= h {
+            terminate!();
+        }
+        out[(y * stride + x) as usize] = px[(y * w + x) as usize] | 0xff000000u32;
+    }
+
     /// Patch + ROI geometry of the fill kernels (frame px).
     #[derive(CubeLaunch, CubeType)]
     pub struct Patch {
@@ -664,7 +676,25 @@ impl GpuMasker {
         Ok(self.run(w, h, None, jobs, false)?.0)
     }
 
-    fn run(&self, w: u32, h: u32, frame: Option<&GpuRgb>, jobs: &[MaskJob], want_frame: bool) -> Result<(GrayImage, Option<RgbImage>)> {
+    /// [`GpuMasker::render`] without any read-back (the browser): the filled frame as RGBA8
+    /// rows of `stride` bytes (`4 w` rounded up to 256, opaque alpha), ready for a
+    /// buffer-to-texture copy (see `GpuContext::present`). Returns the buffer and the stride.
+    pub fn render_rgba(&self, frame: &GpuRgb, jobs: &[MaskJob]) -> Result<(Handle, u32)> {
+        let (w, h) = (frame.w, frame.h);
+        let (_, px) = self.queue(w, h, Some(frame), jobs)?;
+        let px = px.expect("a frame was given");
+        let c = &self.ctx;
+        let stride = (4 * w).next_multiple_of(256);
+        let out = c.alloc(stride as u64 * h as u64);
+        let (count, dim) = Self::grid2(w, h);
+        let n = w as usize * h as usize;
+        kernel::to_rgba::launch(&c.client, count, dim, c.arg(&px, n), c.arg(&out, (stride / 4 * h) as usize), w, h, stride / 4);
+        Ok((out, stride))
+    }
+
+    /// Queues the masks (and fills) of `jobs`: the full-frame mask (one u32 per pixel) and,
+    /// with a frame, the filled working frame (one u32 per pixel).
+    fn queue(&self, w: u32, h: u32, frame: Option<&GpuRgb>, jobs: &[MaskJob]) -> Result<(Handle, Option<Handle>)> {
         let c = &self.ctx;
         let n = w as u64 * h as u64;
         let frame_px = frame.map(|f| {
@@ -688,6 +718,13 @@ impl GpuMasker {
             let (Some(px), Some(fill)) = (&frame_px, job.fill) else { continue };
             self.fill(job, fill, &alpha, px, w, h)?;
         }
+        Ok((mask, frame_px))
+    }
+
+    fn run(&self, w: u32, h: u32, frame: Option<&GpuRgb>, jobs: &[MaskJob], want_frame: bool) -> Result<(GrayImage, Option<RgbImage>)> {
+        let c = &self.ctx;
+        let n = w as u64 * h as u64;
+        let (mask, frame_px) = self.queue(w, h, frame, jobs)?;
         let mask_words = n.div_ceil(4);
         let mask_u8 = c.alloc(mask_words * 4);
         let (count, dim) = self.grid1(mask_words);

@@ -240,7 +240,13 @@ pub mod kernel {
             }
             let mut vx = 0.0f32;
             let mut vy = 0.0f32;
-            if det > 1e-6 * tr * tr + 1e-9 {
+            // Every unit of the cube runs every barrier: the loop always runs `iters` times and
+            // the window test / convergence only gate the updates (same results as stopping:
+            // a converged or flat window changes nothing further). WebGPU (Tint) rejects
+            // barriers under a branch on shared-memory values (WGSL uniformity analysis).
+            let good = det > 1e-6 * tr * tr + 1e-9;
+            let mut live = good;
+            {
                 let mut it = 0u32;
                 while it < iters {
                     let mut sjx = 0.0f32;
@@ -259,22 +265,24 @@ pub mod kernel {
                         }
                     }
                     reduce4(&mut red, li, sjx, sjy, sj, sjj);
-                    mu_j = red[128] / fw;
-                    let var_j = f32::max(red[192] / fw - mu_j * mu_j, 0.0);
-                    alpha = 1.0;
-                    if var_i > 1e-3 {
-                        alpha = f32::clamp(f32::sqrt(var_j / var_i), 0.25, 4.0);
+                    if live {
+                        mu_j = red[128] / fw;
+                        let var_j = f32::max(red[192] / fw - mu_j * mu_j, 0.0);
+                        alpha = 1.0;
+                        if var_i > 1e-3 {
+                            alpha = f32::clamp(f32::sqrt(var_j / var_i), 0.25, 4.0);
+                        }
+                        let c1 = (alpha * px - (red[0] - mx * red[128])) / alpha;
+                        let c2 = (alpha * py - (red[64] - my * red[128])) / alpha;
+                        let ex = (g22 * c1 - g12 * c2) / det;
+                        let ey = (g11 * c2 - g12 * c1) / det;
+                        vx += ex;
+                        vy += ey;
+                        if ex * ex + ey * ey < eps * eps {
+                            live = false;
+                        }
                     }
-                    let c1 = (alpha * px - (red[0] - mx * red[128])) / alpha;
-                    let c2 = (alpha * py - (red[64] - my * red[128])) / alpha;
-                    let ex = (g22 * c1 - g12 * c2) / det;
-                    let ey = (g11 * c2 - g12 * c1) / det;
-                    vx += ex;
-                    vy += ey;
                     it += 1;
-                    if ex * ex + ey * ey < eps * eps {
-                        it = iters;
-                    }
                 }
                 if lv == 0 {
                     // Final mean |residual| under the photometric model.
@@ -288,9 +296,12 @@ pub mod kernel {
                         }
                     }
                     reduce4(&mut red, li, sa, 0.0, 0.0, 0.0);
-                    err = red[0] / fw;
+                    if good {
+                        err = red[0] / fw;
+                    }
                 }
-            } else {
+            }
+            if !good {
                 status = 0.0;
             }
             if lv > 0 {
@@ -383,6 +394,7 @@ impl GpuFlow {
     }
 
     /// Compiles the kernels. Blocking.
+    #[cfg(not(target_family = "wasm"))]
     pub fn warm_up(&self) -> Result<()> {
         let g = GpuGray { w: 64, h: 64, buf: self.ctx.upload_bytes(&[0u8; 64 * 64]) };
         let p = self.pyramid(&g);
@@ -421,13 +433,25 @@ impl GpuFlow {
 
     /// Flow of each point (level-0 pixels of `prev`) from `prev` to `cur`, starting from no
     /// motion. Blocking (reads the results back).
+    #[cfg(not(target_family = "wasm"))]
     pub fn track(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 2]]) -> Result<Vec<PointFlow>> {
+        crate::block_on(self.track_async(prev, cur, pts))
+    }
+
+    /// [`GpuFlow::track`] without blocking the thread.
+    pub async fn track_async(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 2]]) -> Result<Vec<PointFlow>> {
         let guess: Vec<[f32; 4]> = pts.iter().map(|p| [p[0], p[1], 0.0, 0.0]).collect();
-        self.track_from(prev, cur, &guess)
+        self.track_from_async(prev, cur, &guess).await
     }
 
     /// [`GpuFlow::track`] with an initial displacement per point: `[x, y, gx, gy]`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn track_from(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 4]]) -> Result<Vec<PointFlow>> {
+        crate::block_on(self.track_from_async(prev, cur, pts))
+    }
+
+    /// [`GpuFlow::track_from`] without blocking the thread (the one implementation).
+    pub async fn track_from_async(&self, prev: &GpuPyramid, cur: &GpuPyramid, pts: &[[f32; 4]]) -> Result<Vec<PointFlow>> {
         ensure!(prev.levels == cur.levels, "flow needs pyramids of one shape");
         ensure!(self.cfg.radius >= 1 && (2 * self.cfg.radius + 1).pow(2) <= UNITS * SLOTS, "window radius {} not in 1..=7", self.cfg.radius);
         if pts.is_empty() {
@@ -455,7 +479,7 @@ impl GpuFlow {
             self.cfg.iters,
             self.cfg.eps,
         );
-        let raw: Vec<f32> = c.read(&out, n_out)?;
+        let raw: Vec<f32> = c.read_async(&out, n_out).await?;
         Ok(raw.as_chunks::<OUT>().0.iter().map(|v| PointFlow { dx: v[0], dy: v[1], err: v[2], min_eig: v[3], ok: v[4] > 0.5 }).collect())
     }
 

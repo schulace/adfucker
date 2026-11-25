@@ -20,12 +20,20 @@ bytemuck = { version = "1", features = ["derive"] }
 # fusion: elementwise ops fused into kernels (32 crops embed in 6.3 ms instead of 8.7 ms on an
 # RTX 3080 Ti, DX12). Always on: Cargo unifies Burn's features across the workspace, and the
 # segmenter (crates/segment) shares the same Burn backend type.
-burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence", "fusion"] }
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "persistence", "fusion"] }
 cubecl = { version = "=0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
 safetensors = "0.8"
 csv = "1"
 image.workspace = true
 unicode-normalization = "0.1"
+
+# Burn autotune native-only, as in crates/segment: in the browser a failing autotune candidate
+# poisons the WebGPU device (decisions.md 5.5).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "persistence", "fusion"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "webgpu", "persistence", "fusion"] }
 
 [dev-dependencies]
 criterion = "0.8"
