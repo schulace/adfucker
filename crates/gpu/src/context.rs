@@ -379,7 +379,9 @@ impl GpuContext {
         if count == 0 {
             return Ok(Vec::new());
         }
+        let t = crate::profile::start();
         let mut all = self.client.read_async(vec![h.clone()]).await.map_err(|e| anyhow!("reading a GPU buffer: {e:?}"))?;
+        crate::profile::record("read", t);
         first_elements(&all.remove(0), count)
     }
 }

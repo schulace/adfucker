@@ -35,6 +35,7 @@ use brandmask_core::geom::{convex_hull, pt, BBox};
 use brandmask_core::raster::dilate;
 use brandmask_core::timing::StageTimer;
 use brandmask_core::warp::{Geometry, Homography, Similarity, Warp};
+use brandmask_gpu::profile;
 use brandmask_gpu::{GpuBlockMatcher, GpuContext, GpuFill, GpuFrameOps, GpuGray, GpuMasker, GpuRgb, MaskJob, MaskPoly};
 use brandmask_policy::log::DetectionRecord;
 use brandmask_policy::{Action, Profile, Subject};
@@ -642,9 +643,11 @@ impl Engine {
     /// The quarter-size gray copy for flow and block matching.
     fn small_gray(&self, m: &Models, rgb: &GpuRgb, timer: &StageTimer) -> Result<GpuGray> {
         let t = (self.clock)();
+        let p0 = profile::start();
         let g = m.ops.gray(rgb);
         let small = m.ops.downscale(&g, (rgb.w as f64 / MOTION_W as f64).max(1.0));
         timer.add("motion.prep", self.time(t));
+        profile::record("motion.prep", p0);
         small
     }
 
@@ -656,7 +659,11 @@ impl Engine {
         let flow = opts.track_mode.uses_flow();
         let small = self.small_gray(m, rgb, timer)?;
         let t = (self.clock)();
-        let mut seg = segmenter.segment_async(rgb).await?;
+        let p0 = profile::start();
+        let (prob, raw_mask) = segmenter.maps_async(rgb).await?;
+        profile::record("segment.net", p0);
+        let p0 = profile::start();
+        let mut seg = segmenter.segments_of(rgb.w, rgb.h, prob, raw_mask);
         timer.add("segment", (self.clock)() - t);
         if opts.merge_gap_frac > 0.0 {
             seg.segments = merge_fragments(mem::take(&mut seg.segments), opts.merge_gap_frac, MERGE_MIN_GAP_PX);
@@ -665,6 +672,7 @@ impl Engine {
             seg.segments.sort_by(|a, b| b.max_prob.total_cmp(&a.max_prob).then(b.area_cells.cmp(&a.area_cells)));
             seg.segments.truncate(opts.top_segments);
         }
+        profile::record("segment.cpu", p0);
         // Flow: move every locked track's mask (and box, for matching) to this frame.
         let small_w = small.w;
         let f = w as f64 / small_w as f64;
@@ -672,12 +680,14 @@ impl Engine {
         let mut small = Some(small);
         let cur_tf = if flow {
             let t_flow = (self.clock)();
+            let p0 = profile::start();
             let tf = tracker.prepare(small.take().unwrap(), true);
             if let Some(prev) = &self.prev_tf {
                 self.kp_frames += (mode == TrackMode::RegionKp) as usize;
                 step_locks(tracker, mode, opts.track_model, prev, &tf, &mut self.tracks, f, &mut self.flow_rng).await?;
             }
             timer.add("flow", (self.clock)() - t_flow);
+            profile::record("flow", p0);
             Some(tf)
         } else {
             None
@@ -685,6 +695,7 @@ impl Engine {
         let tracks = &mut self.tracks;
         // Match segments to tracks (greedy, best IoU first).
         let t_track = (self.clock)();
+        let p_track = profile::start();
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
         for (si, s) in seg.segments.iter().enumerate() {
             for (ti, t) in tracks.iter().enumerate() {
@@ -717,6 +728,7 @@ impl Engine {
             tracks[ti].last_seen = idx;
         }
         timer.add("track", (self.clock)() - t_track);
+        profile::record("track", p_track);
         // Classify new tracks and those due for a re-check.
         let mut due: Vec<(usize, usize)> = (0..seg.segments.len())
             .filter_map(|si| {
@@ -745,8 +757,10 @@ impl Engine {
                 })
                 .collect();
             let t = (self.clock)();
+            let p0 = profile::start();
             let decisions = classify_padded(cls, rgb, &boxes).await?;
             timer.add("classify", (self.clock)() - t);
+            profile::record("classify", p0);
             classified = decisions.len();
             for (&si, d) in due.iter().zip(decisions) {
                 let t = &mut tracks[seg_track[si].unwrap()];
@@ -779,6 +793,7 @@ impl Engine {
         }
         self.classified += classified;
         // Policy, then masks: masked pieces of one logo share one hull (group_masked, group_job).
+        let p_hulls = profile::start();
         let time_s = self.shown as f64 / self.fps;
         let frame_no = self.shown;
         let decisions: Vec<(bool, String, Option<usize>)> = seg
@@ -880,7 +895,9 @@ impl Engine {
         // Carry-forward: masked tracks the segmenter missed this frame keep their last mask,
         // moved by the block-matched motion of its box, unless the match is poor (cut, heavy
         // change) or a current mask already covers the place.
+        profile::record("policy+hulls", p_hulls);
         let t_carry = (self.clock)();
+        let p_carry = profile::start();
         let mut carry: Vec<usize> = Vec::new();
         let mut carried_rois: Vec<[u32; 4]> = Vec::new();
         if flow {
@@ -972,6 +989,7 @@ impl Engine {
             }
         }
         timer.add("carry", (self.clock)() - t_carry);
+        profile::record("carry", p_carry);
         if flow {
             self.prev_tf = cur_tf;
         } else {

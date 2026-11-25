@@ -12,6 +12,7 @@ pub mod flow;
 pub mod frame;
 pub mod mask;
 pub mod motion;
+pub mod profile;
 pub mod upsample;
 
 pub use context::GpuContext;
