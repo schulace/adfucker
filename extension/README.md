@@ -61,9 +61,9 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked   # = wasm-bindgen in 
 scripts/package_extension.sh     # wasm -> extension/pkg/, then target/dist/brandmask-extension-<version>.zip
 ```
 
-The model weights are not in git (like `data/models`): copy them into `extension/models/` first
-(see "Model swap"; the placeholders are `data/models/seg_closed_hr` and
-`data/models/stage2_closed_hr`).
+The model weights (`*.safetensors`, ~9 MB: `data/models/seg_closed_hr_kd` and
+`data/models/stage2_closed_hr_kd`) are in Git LFS: run `git lfs pull` after cloning if they are
+pointer files.
 
 ## Model swap (final weights)
 

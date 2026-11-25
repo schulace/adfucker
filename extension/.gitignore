@@ -2,10 +2,6 @@
 /pkg/
 # Local test media (make with the ffmpeg command in README.md).
 /test/media/
-# Model weights: copies of the data/models exports (like data/models, weights are not in git;
-# the .json files and config.json are). See README.md "Model swap".
-/models/*.safetensors
-/models/classifier/*.safetensors
 # Browser tests: dependencies and results.
 /test/node_modules/
 /test/out/

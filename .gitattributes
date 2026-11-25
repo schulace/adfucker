@@ -1,0 +1,2 @@
+extension/models/*.safetensors filter=lfs diff=lfs merge=lfs -text
+extension/models/classifier/*.safetensors filter=lfs diff=lfs merge=lfs -text
