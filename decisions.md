@@ -699,6 +699,7 @@ These are the user's standing rules, recorded here because they shape the design
 - The version is `extension/manifest.json`'s: it's the one Chrome shows and the zip is named after it. The crate version (0.1.0) isn't used.
 - Triggers: a master push that bumps the manifest version, a pushed `v*` tag (must match the manifest), or a manual run (rebuilds and replaces the current version's zip). A release on every push was dropped as noise.
 - No wasm-opt in CI, matching the local builds (binaryen isn't installed here either).
+- Builds on the dev PC (self-hosted runner, label `brandmask-pc`, warm `target/`) when it is online, else in the cloud. A first job on ubuntu checks the runner list (needs the `RUNNER_STATUS_TOKEN` secret), because a self-hosted job would otherwise wait in the queue while the PC is off. The runner runs as the user at logon, not as a service, so it has the user's Rust, wasm-bindgen and Python.
 
 ## 7. Open decisions
 

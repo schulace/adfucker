@@ -5,6 +5,11 @@
 #   - a tag v* is pushed (must equal v<manifest version>),
 #   - it is started by hand (Actions > extension release > Run workflow), which rebuilds and
 #     replaces the zip on the release for the current version.
+#
+# Where it builds: on the self-hosted runner labelled brandmask-pc (the dev PC, warm target/,
+# tools already installed) when it is online, else on GitHub's ubuntu-latest. Checking whether the
+# runner is online needs the repo secret RUNNER_STATUS_TOKEN (fine-grained PAT, this repo,
+# "Administration: read"); without it every build goes to the cloud.
 name: extension release
 
 on:
@@ -20,13 +25,23 @@ permissions:
 concurrency:
   group: extension-release
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  build:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+      runner: ${{ steps.r.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
-          lfs: true # model weights (extension/models/*.safetensors)
+          sparse-checkout: extension/manifest.json
+          sparse-checkout-cone-mode: false
 
       - name: Version and whether to release
         id: v
@@ -44,46 +59,77 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
 
+      - name: Pick the runner (dev PC if online, else cloud)
+        id: r
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          runner='"ubuntu-latest"'
+          if [[ -z $GH_TOKEN ]]; then
+            echo "::notice::no RUNNER_STATUS_TOKEN secret; building in the cloud"
+          elif online=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" \
+              --jq '[.runners[] | select(.status == "online" and any(.labels[]; .name == "brandmask-pc"))] | length'); then
+            if [[ $online -gt 0 ]]; then
+              runner='["self-hosted", "brandmask-pc"]'
+              echo "::notice::dev PC runner online; building there"
+            else
+              echo "::notice::dev PC runner offline; building in the cloud"
+            fi
+          else
+            echo "::warning::could not list runners (check RUNNER_STATUS_TOKEN); building in the cloud"
+          fi
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true # model weights (extension/models/*.safetensors)
+          # On the dev PC keep the ignored target/ between runs (clean would git clean -ffdx it).
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      # Cloud only: the dev PC already has Rust + wasm32, the wasm-bindgen CLI and Python.
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.v.outputs.release == 'true'
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
-        if: steps.v.outputs.release == 'true'
+        if: runner.environment == 'github-hosted'
         with:
           cache-targets: true
 
       - name: wasm-bindgen version from Cargo.lock
         id: wb
-        if: steps.v.outputs.release == 'true'
+        if: runner.environment == 'github-hosted'
         run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - uses: taiki-e/install-action@v2
-        if: steps.v.outputs.release == 'true'
+        if: runner.environment == 'github-hosted'
         with:
           tool: wasm-bindgen@${{ steps.wb.outputs.version }}
 
       - uses: actions/setup-python@v5
-        if: steps.v.outputs.release == 'true'
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.x"
 
       - name: Build and package the extension
-        if: steps.v.outputs.release == 'true'
         run: bash scripts/package_extension.sh
 
       - name: Publish release
-        if: steps.v.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.v.outputs.tag }}
+          tag_name: ${{ needs.plan.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: brandmask-extension ${{ steps.v.outputs.version }}
+          name: brandmask-extension ${{ needs.plan.outputs.version }}
           body: |
-            Chrome extension ${{ steps.v.outputs.version }}, built from ${{ github.sha }}.
+            Chrome extension ${{ needs.plan.outputs.version }}, built from ${{ github.sha }} (${{ runner.environment == 'github-hosted' && 'cloud' || 'dev PC' }}).
 
             Install: unzip, then chrome://extensions > Developer mode > Load unpacked > pick the brandmask-extension folder (see INSTALL.txt inside).
-          files: target/dist/brandmask-extension-${{ steps.v.outputs.version }}.zip
+          files: target/dist/brandmask-extension-${{ needs.plan.outputs.version }}.zip
           overwrite_files: true
           make_latest: true
