@@ -694,6 +694,10 @@ These are the user's standing rules, recorded here because they shape the design
 
 ---
 
+### 6.10 Extension zip released from CI on every master push
+- `.github/workflows/extension-release.yml` runs `scripts/package_extension.sh` on ubuntu (stable Rust, wasm-bindgen CLI at the Cargo.lock version, LFS weights) and publishes the zip as a GitHub release tagged `ext-<short sha>`, marked latest.
+- No wasm-opt in CI, matching the local builds (binaryen isn't installed here either).
+
 ## 7. Open decisions
 
 ### 7.1 Ship the real-ad segmenter?

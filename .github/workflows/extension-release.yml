@@ -1,0 +1,67 @@
+# Builds the Chrome extension zip (scripts/package_extension.sh) on every push to master and
+# publishes it as a GitHub release for that commit, tagged ext-<short sha>.
+name: extension release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extension-release-${{ github.sha }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true # model weights (extension/models/*.safetensors)
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: true
+
+      - name: wasm-bindgen version from Cargo.lock
+        id: wb
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wb.outputs.version }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Build and package the extension
+        id: pkg
+        run: |
+          bash scripts/package_extension.sh
+          zip=$(ls target/dist/brandmask-extension-*.zip)
+          version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' extension/manifest.json | head -n 1)
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ext-${{ steps.pkg.outputs.short }}
+          target_commitish: ${{ github.sha }}
+          name: brandmask-extension ${{ steps.pkg.outputs.version }} (${{ steps.pkg.outputs.short }})
+          body: |
+            Chrome extension built from ${{ github.sha }}.
+
+            ${{ github.event.head_commit.message }}
+
+            Install: unzip, then chrome://extensions > Developer mode > Load unpacked > pick the brandmask-extension folder (see INSTALL.txt inside).
+          files: ${{ steps.pkg.outputs.zip }}
+          make_latest: true
