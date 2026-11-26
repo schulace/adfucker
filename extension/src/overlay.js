@@ -166,6 +166,7 @@ export class Masker {
     this.debugCanvas = null;
     this.busy = false;
     this.held = null;
+    this.rvfc = null; // the pending requestVideoFrameCallback id (at most one)
     this.alive = false;
     this.stats = { frames: 0, dropped: 0, flowOnly: 0, sumMs: 0, lastMs: NaN, budget: 0, ema: NaN, maxMs: 0, alternating: false, masked: 0 };
     this.records = [];
@@ -309,7 +310,7 @@ export class Masker {
     this.engine.reset();
     this.checkSource();
     this.layout();
-    v.requestVideoFrameCallback(this.onFrame);
+    this.armFrame();
     if (v.paused) this.processNow();
   }
 
@@ -318,7 +319,9 @@ export class Masker {
     const v = this.video;
     if (v) {
       for (const ev of ['seeked', 'pause', 'emptied', 'loadeddata', 'play']) v.removeEventListener(ev, this.onEvent);
+      if (this.rvfc !== null) v.cancelVideoFrameCallback(this.rvfc);
     }
+    this.rvfc = null;
     if (this.ro) this.ro.disconnect();
     this.ro = null;
     if (this.canvas) this.canvas.remove();
@@ -363,13 +366,21 @@ export class Masker {
       if (e.type === 'seeked') this.engine && this.engine.reset();
       this.processNow();
     }
-    if (e.type === 'play' && this.video) this.video.requestVideoFrameCallback(this.onFrame);
+    if (e.type === 'play') this.armFrame();
+  }
+
+  /// Requests the next frame callback unless one is pending: a pending callback survives a
+  /// pause, so re-arming on every 'play' (YouTube fires several around an ad switch) would
+  /// run two loops and process every frame twice.
+  armFrame() {
+    if (this.alive && this.video && this.rvfc === null) this.rvfc = this.video.requestVideoFrameCallback(this.onFrame);
   }
 
   onFrame() {
+    this.rvfc = null;
     const v = this.video;
     if (!this.alive || !v) return;
-    v.requestVideoFrameCallback(this.onFrame);
+    this.armFrame();
     if (this.busy) {
       this.hold(v);
       return;
