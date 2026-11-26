@@ -694,8 +694,10 @@ These are the user's standing rules, recorded here because they shape the design
 
 ---
 
-### 6.10 Extension zip released from CI on every master push
-- `.github/workflows/extension-release.yml` runs `scripts/package_extension.sh` on ubuntu (stable Rust, wasm-bindgen CLI at the Cargo.lock version, LFS weights) and publishes the zip as a GitHub release tagged `ext-<short sha>`, marked latest.
+### 6.10 Extension releases from CI on a version bump, not every push
+- `.github/workflows/extension-release.yml` runs `scripts/package_extension.sh` on ubuntu (stable Rust, wasm-bindgen CLI at the Cargo.lock version, LFS weights) and publishes the zip as the GitHub release `v<version>`.
+- The version is `extension/manifest.json`'s: it's the one Chrome shows and the zip is named after it. The crate version (0.1.0) isn't used.
+- Triggers: a master push that bumps the manifest version, a pushed `v*` tag (must match the manifest), or a manual run (rebuilds and replaces the current version's zip). A release on every push was dropped as noise.
 - No wasm-opt in CI, matching the local builds (binaryen isn't installed here either).
 
 ## 7. Open decisions

@@ -1,17 +1,24 @@
-# Builds the Chrome extension zip (scripts/package_extension.sh) on every push to master and
-# publishes it as a GitHub release for that commit, tagged ext-<short sha>.
+# Builds the Chrome extension zip (scripts/package_extension.sh) and publishes it as the GitHub
+# release v<version>, where <version> is "version" in extension/manifest.json. Runs when:
+#   - a push to master changes the manifest version (no release v<version> yet; other manifest
+#     edits are skipped),
+#   - a tag v* is pushed (must equal v<manifest version>),
+#   - it is started by hand (Actions > extension release > Run workflow), which rebuilds and
+#     replaces the zip on the release for the current version.
 name: extension release
 
 on:
   push:
     branches: [master]
+    paths: [extension/manifest.json]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: extension-release-${{ github.sha }}
+  group: extension-release
 
 jobs:
   build:
@@ -21,47 +28,62 @@ jobs:
         with:
           lfs: true # model weights (extension/models/*.safetensors)
 
+      - name: Version and whether to release
+        id: v
+        run: |
+          version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' extension/manifest.json | head -n 1)
+          tag=v$version
+          release=true
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            [[ $GITHUB_REF_NAME == "$tag" ]] || { echo "::error::tag $GITHUB_REF_NAME but manifest.json version is $version"; exit 1; }
+          elif [[ $GITHUB_EVENT_NAME == push ]] && git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::notice::$tag already exists; manifest.json changed without a version bump, no release"
+            release=false
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.v.outputs.release == 'true'
         with:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
+        if: steps.v.outputs.release == 'true'
         with:
           cache-targets: true
 
       - name: wasm-bindgen version from Cargo.lock
         id: wb
+        if: steps.v.outputs.release == 'true'
         run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - uses: taiki-e/install-action@v2
+        if: steps.v.outputs.release == 'true'
         with:
           tool: wasm-bindgen@${{ steps.wb.outputs.version }}
 
       - uses: actions/setup-python@v5
+        if: steps.v.outputs.release == 'true'
         with:
           python-version: "3.x"
 
       - name: Build and package the extension
-        id: pkg
-        run: |
-          bash scripts/package_extension.sh
-          zip=$(ls target/dist/brandmask-extension-*.zip)
-          version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' extension/manifest.json | head -n 1)
-          echo "zip=$zip" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+        if: steps.v.outputs.release == 'true'
+        run: bash scripts/package_extension.sh
 
       - name: Publish release
+        if: steps.v.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ext-${{ steps.pkg.outputs.short }}
+          tag_name: ${{ steps.v.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: brandmask-extension ${{ steps.pkg.outputs.version }} (${{ steps.pkg.outputs.short }})
+          name: brandmask-extension ${{ steps.v.outputs.version }}
           body: |
-            Chrome extension built from ${{ github.sha }}.
-
-            ${{ github.event.head_commit.message }}
+            Chrome extension ${{ steps.v.outputs.version }}, built from ${{ github.sha }}.
 
             Install: unzip, then chrome://extensions > Developer mode > Load unpacked > pick the brandmask-extension folder (see INSTALL.txt inside).
-          files: ${{ steps.pkg.outputs.zip }}
+          files: target/dist/brandmask-extension-${{ steps.v.outputs.version }}.zip
+          overwrite_files: true
           make_latest: true
