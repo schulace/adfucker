@@ -107,9 +107,11 @@ finish, the only remaining step is dropping in the final weights and hyperparame
   the work. Native keeps its embedded default.
 
 ### 3.5 Frame scheduling and the frame-time target (decided)
-- **Every presented frame gets a processed frame.** `requestVideoFrameCallback`; frames are never
-  queued. With the whole-frame overlay, a frame that isn't processed leaves the previous processed frame
-  on screen.
+- **Every presented frame gets a processed frame.** `requestVideoFrameCallback`. A frame arriving
+  while one is in flight is held (one slot: a `VideoFrame` of it, the latest wins) and processed right
+  after, so a slow full frame followed by a quick flow-only one keeps up with the video; a held frame
+  replaced before its turn is dropped, so the picture never lags by more than one extra frame. With the
+  whole-frame overlay, a frame that isn't processed leaves the previous processed frame on screen.
 - **Frame-time target.** An options setting, default 16 ms (60 fps), adjustable from 8 to 33 ms. A
   controller adjusts the classifier budget live to meet it:
   - The budget is the most crops classified per frame (`max_classify_per_frame`), kept between 4 and 16.

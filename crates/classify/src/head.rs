@@ -1,14 +1,20 @@
 //! Prototype head on the GPU: scaled cosine logits against the learned prototypes
 //! (`head.safetensors`, 765 variants + 4 unknown-branding + 8 not-branding), softmax over
-//! all prototypes, then per-level probabilities as sums over each label's prototypes (one
-//! matmul with a 0/1 membership matrix). This equals the export's definition (group logit
-//! = logsumexp of member logits, softmax over groups + the two reject classes).
+//! all prototypes, then per-level probabilities as sums over each label's prototypes. This
+//! equals the export's definition (group logit = logsumexp of member logits, softmax over
+//! groups + the two reject classes).
+//!
+//! All three steps are one kernel (`kernel::head_scores`, one cube per crop): with Burn they
+//! were two matmuls and a softmax, and without autotune (the browser) Burn's matmul took
+//! ~15 ms for 4 crops on an Apple M2 under WebGPU; the kernel takes well under 1 ms.
 
 use std::fs;
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
-use burn::tensor::{activation, Tensor};
+use burn::tensor::Tensor;
+use cubecl::prelude::*;
+use cubecl::server::Handle;
 use serde::Deserialize;
 
 use crate::burn_gpu::{to_vec, to_vec_async, BurnGpu};
@@ -55,6 +61,8 @@ pub struct Head {
     gpu: BurnGpu,
     /// scale * prototypes^T, [dim, n_protos].
     protos_t: Tensor<2>,
+    /// The same prototypes for the head kernel: row-major [n_protos, dim], times `scale`.
+    protos: Handle,
 }
 
 /// The most probable label at a level.
@@ -107,9 +115,11 @@ impl Decision {
 /// A level ready to score on the GPU.
 pub struct LevelHead {
     pub grouping: Grouping,
-    /// [n_protos, cols] 0/1: brand-level columns (brands, unknown, not branding), then the
-    /// level's columns (groups, unknown, not branding) unless the level is brand.
-    membership: Tensor<2>,
+    /// The column of each prototype (u32, [sections, n_protos]): its brand-level column
+    /// (brands, unknown, not branding), then, unless the level is brand, its column among the
+    /// level's (groups, unknown, not branding), offset by `brand_cols`.
+    cols: Handle,
+    sections: usize,
     brand_cols: usize,
     level_cols: usize,
 }
@@ -180,8 +190,10 @@ impl Head {
             brands: h.brands,
         };
         let scale = h.scale as f32;
+        ensure!(n_protos <= kernel::MAX_PROTOS, "{n_protos} prototypes: the head kernel takes at most {}", kernel::MAX_PROTOS);
+        let protos_rows: Vec<f32> = protos.data.iter().map(|&v| scale * v).collect();
         let protos_t: Vec<f32> = (0..dim).flat_map(|d| (0..n_protos).map(move |p| (d, p))).map(|(d, p)| scale * protos.data[p * dim + d]).collect();
-        Ok(Head { labels, scale, n_unknown: h.n_unknown, n_not_branding: h.n_not_branding, reject_threshold: h.reject_threshold as f32, branding_mass: h.branding_mass.map(|m| m as f32), not_branding_bias: h.not_branding_bias.map(|b| b as f32), gpu: gpu.clone(), protos_t: gpu.tensor(protos_t, [dim, n_protos]) })
+        Ok(Head { labels, scale, n_unknown: h.n_unknown, n_not_branding: h.n_not_branding, reject_threshold: h.reject_threshold as f32, branding_mass: h.branding_mass.map(|m| m as f32), not_branding_bias: h.not_branding_bias.map(|b| b as f32), gpu: gpu.clone(), protos_t: gpu.tensor(protos_t, [dim, n_protos]), protos: gpu.ctx.upload(&protos_rows) })
     }
 
     pub fn n_variants(&self) -> usize {
@@ -206,51 +218,63 @@ impl Head {
         to_vec(self.proto_logits(e))
     }
 
-    /// Writes the membership columns of `g` (groups, unknown, not branding) into `m`
-    /// (row-major [n_protos, width]) starting at column `first`.
-    fn fill_columns(&self, g: &Grouping, m: &mut [f32], width: usize, first: usize) {
+    /// The column of each prototype in `g` (its group, unknown, not branding), plus `first`.
+    fn columns(&self, g: &Grouping, first: usize) -> Vec<u32> {
         let nv = self.n_variants();
-        for (v, &grp) in g.variant_group.iter().enumerate() {
-            m[v * width + first + grp] = 1.0;
-        }
-        for p in nv..nv + self.n_unknown {
-            m[p * width + first + g.len()] = 1.0;
-        }
-        for p in nv + self.n_unknown..self.n_protos() {
-            m[p * width + first + g.len() + 1] = 1.0;
-        }
+        let mut c = Vec::with_capacity(self.n_protos());
+        c.extend(g.variant_group.iter().map(|&grp| (first + grp) as u32));
+        debug_assert_eq!(c.len(), nv);
+        c.extend((0..self.n_unknown).map(|_| (first + g.len()) as u32));
+        c.extend((0..self.n_not_branding).map(|_| (first + g.len() + 1) as u32));
+        c
     }
 
-    /// Prepares `grouping` for scoring (uploads its membership matrix).
+    /// Prepares `grouping` for scoring (uploads its prototype columns).
     pub fn level(&self, grouping: Grouping) -> LevelHead {
         let brands = Grouping::brands(&self.labels);
         let brand_cols = brands.len() + 2;
         let level_cols = if grouping.level == Level::Brand { 0 } else { grouping.len() + 2 };
-        let width = brand_cols + level_cols;
-        let mut m = vec![0f32; self.n_protos() * width];
-        self.fill_columns(&brands, &mut m, width, 0);
+        let mut cols = self.columns(&brands, 0);
         if level_cols > 0 {
-            self.fill_columns(&grouping, &mut m, width, brand_cols);
+            cols.extend(self.columns(&grouping, brand_cols));
         }
-        LevelHead { grouping, membership: self.gpu.tensor(m, [self.n_protos(), width]), brand_cols, level_cols }
+        LevelHead { grouping, cols: self.gpu.ctx.upload(&cols), sections: if level_cols > 0 { 2 } else { 1 }, brand_cols, level_cols }
     }
 
     /// Brand- and level-probabilities of each embedding (GPU; one readback).
     pub fn scores(&self, lh: &LevelHead, e: &Embeddings) -> Result<Scores> {
-        let all = to_vec(self.scores_tensor(lh, e))?;
+        let all = to_vec(self.scores_tensor(lh, e)?)?;
         Ok(Self::split_scores(lh, e.len(), all))
     }
 
     /// [`Head::scores`] without blocking the thread.
     pub async fn scores_async(&self, lh: &LevelHead, e: &Embeddings) -> Result<Scores> {
-        let all = to_vec_async(self.scores_tensor(lh, e)).await?;
+        let all = to_vec_async(self.scores_tensor(lh, e)?).await?;
         Ok(Self::split_scores(lh, e.len(), all))
     }
 
     /// The probabilities of [`Head::scores`] on the GPU, [n, brand + level columns].
-    fn scores_tensor(&self, lh: &LevelHead, e: &Embeddings) -> Tensor<2> {
-        let p = activation::softmax(self.proto_logits(e), 1);
-        p.matmul(lh.membership.clone())
+    fn scores_tensor(&self, lh: &LevelHead, e: &Embeddings) -> Result<Tensor<2>> {
+        let (n, dim, np) = (e.len(), self.dim(), self.n_protos());
+        let width = lh.brand_cols + lh.level_cols;
+        let out = self.gpu.empty([n, width]);
+        let (emb, emb_len) = self.gpu.buffer(&e.t)?;
+        let (dst, dst_len) = self.gpu.buffer(&out)?;
+        let ctx = &self.gpu.ctx;
+        kernel::head_scores::launch(
+            &ctx.client,
+            CubeCount::Static(n as u32, 1, 1),
+            CubeDim::new_1d(kernel::UNITS),
+            ctx.arg(&emb, emb_len),
+            ctx.arg(&self.protos, np * dim),
+            ctx.arg(&lh.cols, lh.sections * np),
+            ctx.arg(&dst, dst_len),
+            np as u32,
+            dim as u32,
+            width as u32,
+            lh.brand_cols as u32,
+        );
+        Ok(out)
     }
 
     fn split_scores(lh: &LevelHead, n: usize, all: Vec<f32>) -> Scores {
@@ -315,6 +339,93 @@ impl Head {
             top_brand,
             top_brand_prob: brow[tb],
             p_not_branding,
+        }
+    }
+}
+
+mod kernel {
+    use cubecl::prelude::*;
+
+    /// Units per cube of [`head_scores`] (one cube per crop).
+    pub const UNITS: u32 = 256;
+    /// Largest prototype count (shared memory holds one probability per prototype).
+    pub const MAX_PROTOS: usize = 2048;
+
+    /// Head probabilities of crop `k` = CUBE_POS_X: logits[p] = emb[k] . protos[p] (the
+    /// prototypes carry the scale), softmax over all prototypes (exp(l - max) / sum, as Burn's
+    /// softmax), then out[k, c] = sum of the probabilities of the prototypes in column c, where
+    /// a prototype's column is `cols[p]` for c < `brand_cols` and `cols[np + p]` above (the
+    /// level's section, absent at brand level).
+    #[cube(launch)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn head_scores(emb: &[f32], protos: &[f32], cols: &[u32], out: &mut [f32], np: u32, dim: u32, width: u32, brand_cols: u32) {
+        let li = UNIT_POS;
+        let k = CUBE_POS_X;
+        let mut prob = Shared::<[f32]>::new_slice(MAX_PROTOS);
+        let mut red = Shared::<[f32]>::new_slice(UNITS as usize);
+        let e0 = k * dim;
+        let mut mx = 0.0f32;
+        mx -= 1e30f32;
+        let mut p = li;
+        while p < np {
+            let p0 = p * dim;
+            let mut acc = 0.0f32;
+            let mut d = 0u32;
+            while d < dim {
+                acc += emb[(e0 + d) as usize] * protos[(p0 + d) as usize];
+                d += 1;
+            }
+            prob[p as usize] = acc;
+            mx = f32::max(mx, acc);
+            p += UNITS;
+        }
+        red[li as usize] = mx;
+        sync_cube();
+        let mut h = 128u32;
+        while h > 0 {
+            if li < h {
+                red[li as usize] = f32::max(red[li as usize], red[(li + h) as usize]);
+            }
+            sync_cube();
+            h >>= 1;
+        }
+        let m = red[0];
+        sync_cube();
+        let mut sum = 0.0f32;
+        let mut p = li;
+        while p < np {
+            let v = f32::exp(prob[p as usize] - m);
+            prob[p as usize] = v;
+            sum += v;
+            p += UNITS;
+        }
+        red[li as usize] = sum;
+        sync_cube();
+        let mut h = 128u32;
+        while h > 0 {
+            if li < h {
+                red[li as usize] += red[(li + h) as usize];
+            }
+            sync_cube();
+            h >>= 1;
+        }
+        let inv = 1.0f32 / red[0];
+        let mut c = li;
+        while c < width {
+            let mut base = 0u32;
+            if c >= brand_cols {
+                base = np;
+            }
+            let mut acc = 0.0f32;
+            let mut q = 0u32;
+            while q < np {
+                if cols[(base + q) as usize] == c {
+                    acc += prob[q as usize];
+                }
+                q += 1;
+            }
+            out[(k * width + c) as usize] = acc * inv;
+            c += UNITS;
         }
     }
 }

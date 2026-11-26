@@ -101,6 +101,11 @@ impl Classifier {
         &self.level.grouping
     }
 
+    /// How the student runs its convolutions ([`crate::ConvMode`]; same results up to rounding).
+    pub fn set_conv_mode(&self, mode: crate::student::ConvMode) {
+        self.model.set_conv_mode(mode);
+    }
+
     pub fn threshold(&self) -> f32 {
         self.threshold
     }

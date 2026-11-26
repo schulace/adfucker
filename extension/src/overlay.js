@@ -9,9 +9,11 @@
 // pointer-events: none, so whatever the site stacks above the video (controls, captions, ad
 // UI) stays above the canvas, and it moves into fullscreen with the video's container.
 //
-// Frames (§3.5): requestVideoFrameCallback; every presented frame is processed unless the
-// previous one is still in flight (then it is dropped, never queued, and the previous
-// processed frame stays on screen). On pause and seek the current frame is processed once.
+// Frames (§3.5): requestVideoFrameCallback; every presented frame is processed. One arriving
+// while the previous one is in flight is held (a VideoFrame of it, the latest only) and
+// processed as soon as that one is done, so a slow full frame followed by a quick flow-only
+// one keeps up with the video; a frame replaced in the slot before its turn is dropped, so
+// the lag never grows past one frame. On pause and seek the current frame is processed once.
 // The frame-time controller in the engine adjusts the classifier budget to the target.
 //
 // No WebGPU, no `subgroups`, DRM (EME) or cross-origin (tainted) video: nothing is drawn and
@@ -146,7 +148,7 @@ async function loadEngine(baseUrl, log) {
   ]);
   const t1 = now();
   const engine = await mod.Engine.create(segSt, segJson, arch, student, headJson, head, config);
-  log(`engine ready on ${engine.describe()}: wasm + models ${(t1 - t0).toFixed(0)} ms, device + weights + warm-up ${(now() - t1).toFixed(0)} ms`);
+  log(`engine ready on ${engine.describe()}: wasm + models ${(t1 - t0).toFixed(0)} ms, device + weights + warm-up ${(now() - t1).toFixed(0)} ms; convolutions ${engine.convChoice()}`);
   return engine;
 }
 
@@ -163,6 +165,7 @@ export class Masker {
     this.canvas = null;
     this.debugCanvas = null;
     this.busy = false;
+    this.held = null;
     this.alive = false;
     this.stats = { frames: 0, dropped: 0, flowOnly: 0, sumMs: 0, lastMs: NaN, budget: 0, ema: NaN, maxMs: 0, alternating: false, masked: 0 };
     this.records = [];
@@ -311,6 +314,7 @@ export class Masker {
   }
 
   detach() {
+    this.dropHeld();
     const v = this.video;
     if (v) {
       for (const ev of ['seeked', 'pause', 'emptied', 'loadeddata', 'play']) v.removeEventListener(ev, this.onEvent);
@@ -367,10 +371,34 @@ export class Masker {
     if (!this.alive || !v) return;
     v.requestVideoFrameCallback(this.onFrame);
     if (this.busy) {
-      this.stats.dropped++;
+      this.hold(v);
       return;
     }
     this.process();
+  }
+
+  /// Holds the frame `v` shows (one slot, the latest wins) for after the frame in flight.
+  hold(v) {
+    this.dropHeld();
+    let f = null;
+    if (!this.blocked) {
+      try {
+        f = new VideoFrame(v);
+      } catch (_) {
+        f = null;
+      }
+    }
+    if (f) this.held = f;
+    else this.stats.dropped++;
+  }
+
+  /// Drops the held frame, if any.
+  dropHeld() {
+    if (this.held) {
+      this.held.close();
+      this.held = null;
+      this.stats.dropped++;
+    }
   }
 
   processNow() {
@@ -424,23 +452,29 @@ export class Masker {
     return true;
   }
 
-  async process() {
+  /// Processes `frame` (a held VideoFrame, closed here) or else the frame the video shows.
+  async process(frame = null) {
     const v = this.video;
     const eng = this.engine;
-    if (!v || !eng || this.blocked) return;
-    if (v.readyState < 2 || v.videoWidth === 0) return;
+    if (!v || !eng || this.blocked || v.readyState < 2 || v.videoWidth === 0) {
+      if (frame) frame.close();
+      return;
+    }
     this.checkSource();
-    if (this.blocked) return;
+    if (this.blocked) {
+      if (frame) frame.close();
+      return;
+    }
     this.busy = true;
     const t0 = now();
     try {
-      const w = v.videoWidth;
-      const h = v.videoHeight;
+      const w = frame ? frame.displayWidth : v.videoWidth;
+      const h = frame ? frame.displayHeight : v.videoHeight;
       if (this.canvas.width !== w || this.canvas.height !== h) {
         this.canvas.width = this.debugCanvas.width = w;
         this.canvas.height = this.debugCanvas.height = h;
       }
-      const f = await eng.process(v);
+      const f = await eng.process(frame || v);
       if (!this.alive || this.engine !== eng) return;
       const ms = now() - t0;
       eng.frameDone(ms);
@@ -468,11 +502,17 @@ export class Masker {
       console.warn(TAG, 'frame failed:', e);
       this.setStatus(STATUS.error, String(e && e.message ? e.message : e));
     } finally {
+      if (frame) frame.close();
       this.busy = false;
     }
     if (this.pendingNow) {
       this.pendingNow = false;
+      this.dropHeld();
       this.process();
+    } else if (this.held && this.alive) {
+      const f = this.held;
+      this.held = null;
+      this.process(f);
     }
   }
 

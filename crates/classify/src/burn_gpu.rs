@@ -60,6 +60,30 @@ impl BurnGpu {
     }
 }
 
+impl BurnGpu {
+    /// `act(conv(x, weight) + bias + residual)` with our NCHW kernel ([`brandmask_gpu::conv`]);
+    /// `weight` in [`brandmask_gpu::conv::weights_for_kernel`] order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn conv2d(&self, x: &Tensor<4>, weight: &Handle, bias: &Handle, residual: Option<&Tensor<4>>, cout: usize, k: usize, stride: usize, pad: usize, dilation: usize, act: brandmask_gpu::conv::Act) -> Result<Tensor<4>> {
+        use brandmask_gpu::conv::{conv2d, Conv2d};
+        let [n, cin, h, w] = x.dims();
+        let c = Conv2d::new(n, cin, h, w, cout, k, stride, pad, dilation, act);
+        let (ho, wo) = c.out_size();
+        let out = self.empty([n, cout, ho as usize, wo as usize]);
+        let (src, _) = self.buffer(x)?;
+        let (dst, _) = self.buffer(&out)?;
+        let res = match residual {
+            Some(r) => {
+                ensure!(r.dims() == out.dims(), "residual {:?} for a conv output {:?}", r.dims(), out.dims());
+                Some(self.buffer(r)?.0)
+            }
+            None => None,
+        };
+        conv2d(&self.ctx, &c, &src, weight, bias, res.as_ref(), &dst);
+        Ok(out)
+    }
+}
+
 /// Host copy of an f32 tensor (blocking readback).
 pub fn to_vec<const D: usize>(t: Tensor<D>) -> Result<Vec<f32>> {
     t.into_data().try_to_vec::<f32>().map_err(|e| anyhow!("reading back a Burn tensor: {e:?}"))

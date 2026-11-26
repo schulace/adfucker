@@ -295,6 +295,8 @@ pub async fn flow_self_test() -> Result<String, JsError> {
 #[wasm_bindgen]
 pub struct Engine {
     models: brandmask_engine::Models,
+    /// The convolution paths the warm-up timed and kept.
+    conv: brandmask_engine::ConvChoice,
     /// Borrowed across awaits by [`Engine::process`] only (one frame at a time: `busy`).
     engine: RefCell<brandmask_engine::Engine>,
     profile: RefCell<brandmask_policy::Profile>,
@@ -325,10 +327,11 @@ impl Engine {
         let gpu = brandmask_classify::BurnGpu::new(ctx.clone()).map_err(js_err)?;
         let cls = brandmask_classify::Classifier::from_bytes(&gpu, &student_arch, student, &head_json, head).map_err(js_err)?;
         let models = brandmask_engine::Models::new(ctx, segmenter, gpu, cls);
-        models.warm_up_async().await.map_err(js_err)?;
+        let conv = models.warm_up_async(&perf_now).await.map_err(js_err)?;
         let engine = brandmask_engine::Engine::new(opts, 30.0, Box::new(perf_now));
         Ok(Engine {
             models,
+            conv,
             engine: RefCell::new(engine),
             profile: RefCell::new(brandmask_policy::Profile::default()),
             timer: Default::default(),
@@ -339,6 +342,31 @@ impl Engine {
             pending_reset: Cell::new(false),
             destroyed: Cell::new(false),
         })
+    }
+
+    /// The convolution paths the warm-up chose (JSON: the classifier's `mode` and `ms` per
+    /// candidate; `segmenter_kernel` and `segmenter_ms` for Burn's graph and the kernel).
+    #[wasm_bindgen(js_name = convChoice)]
+    pub fn conv_choice(&self) -> String {
+        let c = &self.conv;
+        serde_json::json!({ "mode": format!("{:?}", c.mode), "ms": c.ms.iter().map(|(m, t)| (format!("{m:?}"), *t)).collect::<std::collections::BTreeMap<_, _>>(), "segmenter_kernel": c.seg_kernel, "segmenter_ms": { "burn": c.seg_ms[0], "kernel": c.seg_ms[1] } }).to_string()
+    }
+
+    /// Span profiling of the frame path on (`brandmask_gpu::profile`, clock `performance.now()`)
+    /// or off.
+    #[wasm_bindgen(js_name = setProfiling)]
+    pub fn set_profiling(&self, on: bool) {
+        fn clock() -> f64 {
+            perf_now()
+        }
+        brandmask_gpu::profile::enable(on.then_some(clock as fn() -> f64));
+    }
+
+    /// The spans recorded since the last call (JSON array of `[name, start_ms, end_ms]`).
+    #[wasm_bindgen(js_name = takeSpans)]
+    pub fn take_spans(&self) -> String {
+        let v: Vec<(&str, f64, f64)> = brandmask_gpu::profile::take().into_iter().map(|s| (s.name, s.start, s.end)).collect();
+        serde_json::to_string(&v).unwrap_or_default()
     }
 
     /// Adapter name, backend and type.
@@ -461,14 +489,17 @@ impl Engine {
         let profile = self.profile.borrow().clone();
         let rgb = self.upload(source)?;
         let t1 = perf_now();
+        brandmask_gpu::profile::record("upload", t0);
         let out = engine.frame(&self.models, &rgb, &profile, &self.timer).await.map_err(js_err)?;
         let t2 = perf_now();
+        brandmask_gpu::profile::record("engine", t1);
         #[cfg(target_family = "wasm")]
         if let Some(canvas) = self.canvas.borrow_mut().as_mut() {
             let (buf, stride) = self.models.masker.render_rgba(&rgb, &out.jobs).map_err(js_err)?;
             self.models.ctx.present(canvas, &buf, rgb.w, rgb.h, stride).map_err(js_err)?;
         }
         let t3 = perf_now();
+        brandmask_gpu::profile::record("render+present", t2);
         let masked = out.records.iter().filter(|r| r.action.masks()).count() as u32;
         Ok(EngineFrame {
             width: rgb.w,

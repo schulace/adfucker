@@ -74,4 +74,6 @@ pub trait EmbedModel {
     }
     /// Embeds `crops` (side must be `input_side`). Records GPU work only; nothing is read back.
     fn embed(&self, crops: &CropBatch) -> Embeddings;
+    /// How the network runs its convolutions (models without a choice ignore it).
+    fn set_conv_mode(&self, _mode: crate::student::ConvMode) {}
 }

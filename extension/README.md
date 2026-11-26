@@ -39,8 +39,8 @@ them the popup says the browser or GPU can't run it; there is no CPU fallback.
   with `chrome.scripting` under `activeTab` (no host permissions). `popup.js` injects on its own.
 - `content.js`: the injected script; loads `src/overlay.js` and answers start / stop / status.
 - `src/overlay.js`: picks the video, loads the wasm and the models, and per presented frame
-  (`requestVideoFrameCallback`; never queued: a frame arriving while one is in flight is
-  dropped) runs `Engine.process(video)`: GPU capture (`copyExternalImageToTexture`), the engine,
+  (`requestVideoFrameCallback`; a frame arriving while one is in flight is held in a one-frame
+  slot, the latest wins, and processed next) runs `Engine.process(video)`: GPU capture (`copyExternalImageToTexture`), the engine,
   the GPU masker, and a buffer-to-texture copy onto a WebGPU canvas. The canvas shows the whole
   processed frame exactly over the video's picture, as the video's next sibling with its
   z-index and `pointer-events: none`, so the site's controls, captions and ad UI stay above it,

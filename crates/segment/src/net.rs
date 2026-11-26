@@ -42,4 +42,9 @@ pub trait SegNet {
     fn run(&self, input: NetInput) -> Result<NetBuffer>;
     /// The input tensor's values (blocking; for tests).
     fn read_input(&self, input: &NetInput) -> Result<Vec<f32>>;
+    /// Runs the convolutions with brandmask's own kernel ([`brandmask_gpu::conv`]) instead of
+    /// the framework's, where the net supports it. Returns whether the kernel is in use.
+    fn set_kernel_conv(&self, _on: bool) -> bool {
+        false
+    }
 }

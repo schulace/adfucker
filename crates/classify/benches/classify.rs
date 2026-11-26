@@ -65,7 +65,7 @@ fn setup() -> Option<Setup> {
     eprintln!("gpu: {}", ctx.describe());
     let gpu = BurnGpu::new(ctx.clone()).expect("Burn on our device");
     let cls = Classifier::load(&gpu, &dir).expect("stage-2 model");
-    let mut direct = StudentNet::load(&gpu, &dir).expect("stage-2 model");
+    let direct = StudentNet::load(&gpu, &dir).expect("stage-2 model");
     direct.set_conv_mode(ConvMode::Direct);
     let img = RgbImage::from_fn(2560, 1440, |x, y| {
         let h = x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503);

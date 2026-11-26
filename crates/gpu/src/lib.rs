@@ -1,6 +1,7 @@
 //! GPU compute for brandmask: CubeCL kernels on one device shared with Burn (see [`context`]).
 //! The kernels are runtime-agnostic and use no optional features.
 //!
+//! - [`conv`]: NCHW 2-D convolution (bias, ReLU fused) for the networks' Burn graphs.
 //! - [`frame`]: GPU-resident frames: gray, area downscale, segmenter training input.
 //! - [`mask`]: per-object mask regions, compositing and fills on the GPU frame.
 //! - [`flow`]: pyramidal Lucas-Kanade optical flow of points (mask tracking).
@@ -8,6 +9,7 @@
 //! - [`upsample`]: edge-aware, coverage-preserving low-res -> full-res mask alpha upsampling.
 
 pub mod context;
+pub mod conv;
 pub mod flow;
 pub mod frame;
 pub mod mask;

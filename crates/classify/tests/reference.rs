@@ -51,14 +51,14 @@ fn embeddings_logits_and_probabilities_match_the_pytorch_reference() {
     let Some(dir) = model_dir() else { return };
     let gpu = gpu();
     eprintln!("adapter: {}", gpu.ctx.describe());
-    let mut net = StudentNet::load(&gpu, &dir).unwrap();
+    let net = StudentNet::load(&gpu, &dir).unwrap();
     let head = Head::load(&gpu, &dir).unwrap();
     let r = SafetensorsFile::open(&dir.join("reference.safetensors")).unwrap();
     let input = r.f32("input").unwrap();
     let k = input.shape[0];
     let crops = CropBatch::from_host(&gpu, input.data, 48).unwrap();
     let want = r.f32("embedding").unwrap();
-    for mode in [ConvMode::Direct, ConvMode::Im2col] {
+    for mode in [ConvMode::Direct, ConvMode::Im2col, ConvMode::Kernel] {
         net.set_conv_mode(mode);
         let got = net.embed(&crops).to_vec().unwrap();
         let (rel, abs) = row_errors(&got, &want.data, 128);

@@ -30,7 +30,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use image::{GrayImage, Luma, RgbImage};
 
-use brandmask_classify::{BurnGpu, Classifier, Decision, Label};
+use brandmask_classify::{BurnGpu, Classifier, ConvMode, Decision, Label};
 use brandmask_core::geom::{convex_hull, pt, BBox};
 use brandmask_core::raster::dilate;
 use brandmask_core::timing::StageTimer;
@@ -137,6 +137,26 @@ const HISTORY: usize = 3;
 /// so Burn compiles and autotunes its kernels once per size (warmed up at load) instead of
 /// once per new crop count. Larger requests are split.
 pub const BATCHES: [usize; 4] = [1, 4, 16, 64];
+/// Batch sizes the browser's conv-mode choice is timed at (the frame-time controller's
+/// budget is 4-16 crops), and the repeats per size (the fastest counts).
+const CONV_PICK_BATCHES: [usize; 2] = [4, 16];
+const CONV_PICK_REPS: usize = 3;
+
+/// The classifier convolution modes [`Models::warm_up_async`] times.
+const CONV_CANDIDATES: [ConvMode; 3] = [ConvMode::Im2col, ConvMode::Direct, ConvMode::Kernel];
+
+/// The convolution paths [`Models::warm_up_async`] kept: the classifier's mode and each
+/// candidate's time (ms: the best of [`CONV_PICK_REPS`] at each of [`CONV_PICK_BATCHES`],
+/// summed), and whether the segmenter runs on our kernel, with the best of
+/// [`CONV_PICK_REPS`] segmenter calls on Burn's graph and on the kernel (ms; infinite if
+/// not available).
+#[derive(Clone, Debug)]
+pub struct ConvChoice {
+    pub mode: ConvMode,
+    pub ms: Vec<(ConvMode, f64)>,
+    pub seg_kernel: bool,
+    pub seg_ms: [f64; 2],
+}
 
 /// Classifies `boxes` in fixed-size batches (see [`BATCHES`]).
 async fn classify_padded(cls: &Classifier, rgb: &GpuRgb, boxes: &[BBox]) -> Result<Vec<Decision>> {
@@ -264,13 +284,17 @@ fn group_job(segs: &[&Segment], scale: [f64; 2], margin: f64, fill: f64, w: u32,
     for seg in segs {
         let [cx0, cy0, cx1, _] = seg.cells;
         let cw = (cx1 - cx0) as usize;
-        for (k, &v) in seg.mask.iter().enumerate() {
-            if v == 0 {
-                continue;
-            }
-            let (x, y) = ((cx0 as usize + k % cw) as f64, (cy0 as usize + k / cw) as f64);
-            for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                corners.push(pt((x + dx) * scale[0], (y + dy) * scale[1]));
+        // The hull of a row's cells is the hull of its leftmost and rightmost cell: the other
+        // corners lie on the same two horizontal lines between them (collinear, dropped by
+        // convex_hull), so only those two cells' corners go in.
+        for (r, row) in seg.mask.chunks_exact(cw.max(1)).enumerate() {
+            let (Some(a), Some(b)) = (row.iter().position(|&v| v != 0), row.iter().rposition(|&v| v != 0)) else { continue };
+            let y = (cy0 as usize + r) as f64;
+            for c in if a == b { vec![a] } else { vec![a, b] } {
+                let x = (cx0 as usize + c) as f64;
+                for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    corners.push(pt((x + dx) * scale[0], (y + dy) * scale[1]));
+                }
             }
         }
         for i in 0..2 {
@@ -375,6 +399,31 @@ fn group_masked(boxes: &[[f32; 4]], keys: &[Option<String>], gap_frac: f64) -> V
 /// motion and moves the track's box (so the segment matching sees it where it is now).
 /// Tracks of one group share one mask: it is measured once.
 #[allow(clippy::too_many_arguments)]
+/// Polls `a` and `b` together (both start before either is awaited) and returns both outputs.
+async fn join2<A: std::future::Future, B: std::future::Future>(a: A, b: B) -> (A::Output, B::Output) {
+    use std::task::Poll;
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    let (mut ra, mut rb) = (None, None);
+    std::future::poll_fn(|cx| {
+        if ra.is_none() {
+            if let Poll::Ready(v) = a.as_mut().poll(cx) {
+                ra = Some(v);
+            }
+        }
+        if rb.is_none() {
+            if let Poll::Ready(v) = b.as_mut().poll(cx) {
+                rb = Some(v);
+            }
+        }
+        if ra.is_some() && rb.is_some() {
+            Poll::Ready((ra.take().unwrap(), rb.take().unwrap()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
 async fn step_locks(tracker: &Tracker, mode: TrackMode, model: TrackModel, prev: &TrackFrame, cur: &TrackFrame, tracks: &mut [Track], f: f64, rng: &mut brandmask_core::rng::Rng) -> Result<()> {
     let kp = mode == TrackMode::RegionKp;
     // One mask per distinct (anchor, anchor frame): the first locked track owning it.
@@ -504,15 +553,51 @@ impl Models {
     }
 
     /// The warm-up without blocking (the browser): the networks at every batch size and the
-    /// segmenter; the remaining kernels compile on the first frames.
-    pub async fn warm_up_async(&self) -> Result<()> {
+    /// segmenter; the remaining kernels compile on the first frames. With no autotune in the
+    /// browser, the convolution paths are chosen here by timing: the classifier's mode at the
+    /// budget's batch sizes, and the segmenter on Burn's graph or the fused graph on our
+    /// kernel; the fastest is kept. Burn's untuned matmul (im2col) is ~20x slower than its
+    /// direct conv2d on an Apple M2 under WebGPU and our kernel beats both there (fewer
+    /// dispatches, ~0.2 ms each), while im2col was the fastest on the RTX (DX12). `clock`: ms.
+    pub async fn warm_up_async(&self, clock: &dyn Fn() -> f64) -> Result<ConvChoice> {
         let probe = self.ops.upload_rgb(&RgbImage::new(256, 256));
         let b = BBox { x0: 64.0, y0: 64.0, x1: 160.0, y1: 160.0 };
-        for &n in &BATCHES {
-            self.cls.classify_async(&probe, &vec![b; n]).await?;
+        let mut ms = Vec::new();
+        for mode in CONV_CANDIDATES {
+            self.cls.set_conv_mode(mode);
+            for &n in &BATCHES {
+                self.cls.classify_async(&probe, &vec![b; n]).await?;
+            }
+            let mut total = 0.0;
+            for &n in &CONV_PICK_BATCHES {
+                let boxes = vec![b; n];
+                let mut best = f64::INFINITY;
+                for _ in 0..CONV_PICK_REPS {
+                    let t = clock();
+                    self.cls.classify_async(&probe, &boxes).await?;
+                    best = best.min(clock() - t);
+                }
+                total += best;
+            }
+            ms.push((mode, total));
         }
-        self.segmenter.segment_async(&probe).await?;
-        Ok(())
+        let mode = ms.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|m| m.0).unwrap_or(ConvMode::Im2col);
+        self.cls.set_conv_mode(mode);
+        // The segmenter: Burn's graph or the fused one on our kernel (export-loaded nets).
+        let mut seg_ms = [f64::INFINITY; 2];
+        for (i, on) in [false, true].into_iter().enumerate() {
+            if self.segmenter.set_kernel_conv(on) != on {
+                continue;
+            }
+            self.segmenter.segment_async(&probe).await?;
+            for _ in 0..CONV_PICK_REPS {
+                let t = clock();
+                self.segmenter.segment_async(&probe).await?;
+                seg_ms[i] = seg_ms[i].min(clock() - t);
+            }
+        }
+        let seg_kernel = self.segmenter.set_kernel_conv(seg_ms[1] < seg_ms[0]);
+        Ok(ConvChoice { mode, ms, seg_kernel, seg_ms })
     }
 }
 
@@ -658,9 +743,32 @@ impl Engine {
         let idx = self.idx;
         let flow = opts.track_mode.uses_flow();
         let small = self.small_gray(m, rgb, timer)?;
+        let small_w = small.w;
+        let f = w as f64 / small_w as f64;
+        let mode = self.switch.current();
+        // The segmenter and the flow of the locked tracks are independent (flow moves the
+        // previous frame's masks): both are queued before either read-back is awaited, so the
+        // GPU runs them back to back and the frame waits for one round trip instead of two
+        // (each costs a GPU-process round trip in the browser).
         let t = (self.clock)();
         let p0 = profile::start();
-        let (prob, raw_mask) = segmenter.maps_async(rgb).await?;
+        let mut small = Some(small);
+        let tf = if flow { Some(tracker.prepare(small.take().unwrap(), true)) } else { None };
+        let (maps, flowed) = {
+            let seg_fut = segmenter.maps_async(rgb);
+            let flow_fut = async {
+                match (&tf, &self.prev_tf) {
+                    (Some(tf), Some(prev)) => step_locks(tracker, mode, opts.track_model, prev, tf, &mut self.tracks, f, &mut self.flow_rng).await.map(|()| true),
+                    _ => Ok(false),
+                }
+            };
+            join2(seg_fut, flow_fut).await
+        };
+        let (prob, raw_mask) = maps?;
+        if flowed? {
+            self.kp_frames += (mode == TrackMode::RegionKp) as usize;
+        }
+        // On full frames the "segment" stage includes the flow that ran beside it.
         profile::record("segment.net", p0);
         let p0 = profile::start();
         let mut seg = segmenter.segments_of(rgb.w, rgb.h, prob, raw_mask);
@@ -673,25 +781,7 @@ impl Engine {
             seg.segments.truncate(opts.top_segments);
         }
         profile::record("segment.cpu", p0);
-        // Flow: move every locked track's mask (and box, for matching) to this frame.
-        let small_w = small.w;
-        let f = w as f64 / small_w as f64;
-        let mode = self.switch.current();
-        let mut small = Some(small);
-        let cur_tf = if flow {
-            let t_flow = (self.clock)();
-            let p0 = profile::start();
-            let tf = tracker.prepare(small.take().unwrap(), true);
-            if let Some(prev) = &self.prev_tf {
-                self.kp_frames += (mode == TrackMode::RegionKp) as usize;
-                step_locks(tracker, mode, opts.track_model, prev, &tf, &mut self.tracks, f, &mut self.flow_rng).await?;
-            }
-            timer.add("flow", (self.clock)() - t_flow);
-            profile::record("flow", p0);
-            Some(tf)
-        } else {
-            None
-        };
+        let cur_tf = tf;
         let tracks = &mut self.tracks;
         // Match segments to tracks (greedy, best IoU first).
         let t_track = (self.clock)();
@@ -1079,6 +1169,44 @@ fn flow_record(frame: usize, time_s: f64, track_id: u64, brand: &str, acc: &Homo
 
 #[cfg(test)]
 mod tests {
+
+    /// The group hull from each row's extreme cells equals the hull of every cell corner.
+    #[test]
+    fn group_hull_from_row_extremes_equals_the_hull_of_all_cells() {
+        let mut rng = 0x2545F4914F6CDD1Du64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for case in 0..200 {
+            let (cw, ch) = (1 + (next() % 23) as u32, 1 + (next() % 17) as u32);
+            let (cx0, cy0) = ((next() % 50) as u32, (next() % 40) as u32);
+            let density = 1 + next() % 4;
+            let mask: Vec<u8> = (0..cw * ch).map(|_| if next() % density == 0 { 255 } else { 0 }).collect();
+            if mask.iter().all(|&v| v == 0) {
+                continue;
+            }
+            let scale = [[2.0, 2.0], [1.334375, 1.3333333333333333], [4.0, 4.0]][case % 3];
+            let seg = Segment { bbox: [cx0 as f32 * scale[0] as f32, cy0 as f32 * scale[1] as f32, (cx0 + cw) as f32 * scale[0] as f32, (cy0 + ch) as f32 * scale[1] as f32], cells: [cx0, cy0, cx0 + cw, cy0 + ch], area_cells: 0, area_px: 0.0, mean_prob: 0.0, max_prob: 0.0, mask: mask.clone() };
+            let mut all = Vec::new();
+            for (k, &v) in mask.iter().enumerate() {
+                if v != 0 {
+                    let (x, y) = ((cx0 as usize + k % cw as usize) as f64, (cy0 as usize + k / cw as usize) as f64);
+                    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                        all.push(pt((x + dx) * scale[0], (y + dy) * scale[1]));
+                    }
+                }
+            }
+            let want: Vec<[f32; 2]> = convex_hull(&all).iter().map(|p| [p.x as f32, p.y as f32]).collect();
+            let Some(job) = group_job(&[&seg], scale, 4.0, 2.0, 4000, 4000, None, 0) else {
+                assert!(want.len() < 3, "case {case}: no job for a hull of {} points", want.len());
+                continue;
+            };
+            assert_eq!(job.polys[0].pts, want, "case {case}");
+        }
+    }
     use super::*;
 
     /// A segment at scale 1 (net px = frame px) from a `w`x`h` grid at (`x0`, `y0`).
