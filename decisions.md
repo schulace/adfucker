@@ -721,3 +721,4 @@ These are the user's standing rules, recorded here because they shape the design
 ### 7.4 fp16 storage, fp32 compute for the inference kernels
 - Proposed in FUTURE_WORK §2: the segmenter is memory-bound, and fp16 didn't change solo recall.
 - Not started.
+- Shipped weights stay f32 (2026-11-26): if f32 helps even slightly it wins over f16; the ~4 MB f16 would save on an 18 MB zip doesn't matter. Any f16 work here is for GPU memory bandwidth (speed) only, and only if accuracy is unchanged.
