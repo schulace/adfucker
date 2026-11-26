@@ -77,6 +77,11 @@ pub struct CropSquare {
     pub side: u32,
 }
 
+/// `squares` as the kernels read them: x, y, side per square.
+fn squares_words(squares: &[CropSquare]) -> Vec<i32> {
+    squares.iter().flat_map(|q| [q.x, q.y, q.side as i32]).collect()
+}
+
 /// The crop square of `b` (see the module docs).
 pub fn crop_square(b: &BBox) -> CropSquare {
     let side = (CROP_CONTEXT * b.width().max(b.height())).max(2.0);
@@ -338,28 +343,34 @@ impl GpuCropper {
     /// Crops of `boxes` deskewed (see the module docs) at `side` x `side`, values u8 / 255.
     pub fn crops_deskewed(&self, frame: &GpuRgb, boxes: &[BBox], side: usize, d: &Deskew) -> Result<CropBatch> {
         let squares: Vec<CropSquare> = boxes.iter().map(crop_square).collect();
-        let angles = self.skew(frame, &squares, d)?;
-        self.crops_rotated(frame, &squares, &angles, side)
+        // one upload of the squares for both kernels (a buffer write splits CubeCL's submission)
+        let squares_buf = self.ctx().upload(&squares_words(&squares));
+        let angles = self.skew_of(frame, &squares_buf, squares.len(), d)?;
+        self.crops_rotated_of(frame, &squares, &squares_buf, &angles, side)
     }
 
     /// Skew of each square (GPU buffer of one f32 per square, radians).
     pub fn skew(&self, frame: &GpuRgb, squares: &[CropSquare], d: &Deskew) -> Result<Handle> {
-        let n = squares.len();
+        let squares_buf = self.ctx().upload(&squares_words(squares));
+        self.skew_of(frame, &squares_buf, squares.len(), d)
+    }
+
+    /// [`GpuCropper::skew`] of `n` squares already uploaded ([`squares_words`]).
+    fn skew_of(&self, frame: &GpuRgb, squares_buf: &Handle, n: usize, d: &Deskew) -> Result<Handle> {
         ensure!(n > 0 && n <= u16::MAX as usize, "{n} crops");
         ensure!(d.side >= 3, "deskew side {}", d.side);
         let ctx = self.ctx();
         let s = d.side;
         let grey_len = 3 * n * (s * s) as usize;
         let grey = ctx.alloc((4 * grey_len) as u64);
-        let sq: Vec<i32> = squares.iter().flat_map(|q| [q.x, q.y, q.side as i32]).collect();
-        let squares_buf = ctx.upload(&sq);
+        let sq_len = 3 * n;
         let g = s.div_ceil(8);
         kernel::crop_area::launch(
             &ctx.client,
             CubeCount::Static(g, g, n as u32),
             CubeDim::new_3d(8, 8, 1),
             ctx.arg(&frame.buf, frame.words() as usize),
-            ctx.arg(&squares_buf, sq.len()),
+            ctx.arg(squares_buf, sq_len),
             ctx.arg(&grey, grey_len),
             frame.w,
             frame.h,
@@ -383,13 +394,18 @@ impl GpuCropper {
 
     /// Crops of `squares`, each rotated by its angle in `angles` (GPU, one f32 radian per square).
     pub fn crops_rotated(&self, frame: &GpuRgb, squares: &[CropSquare], angles: &Handle, side: usize) -> Result<CropBatch> {
+        let squares_buf = self.ctx().upload(&squares_words(squares));
+        self.crops_rotated_of(frame, squares, &squares_buf, angles, side)
+    }
+
+    /// [`GpuCropper::crops_rotated`] with `squares` already uploaded as `squares_buf`.
+    fn crops_rotated_of(&self, frame: &GpuRgb, squares: &[CropSquare], squares_buf: &Handle, angles: &Handle, side: usize) -> Result<CropBatch> {
         let n = squares.len();
         ensure!(n > 0 && n <= u16::MAX as usize, "{n} crops");
         ensure!(side > 0 && squares.iter().all(|q| q.side > 0), "empty crop");
         let out = self.gpu.empty([n, 3, side, side]);
-        let sq: Vec<i32> = squares.iter().flat_map(|q| [q.x, q.y, q.side as i32]).collect();
+        let sq_len = 3 * n;
         let ctx = self.ctx();
-        let squares_buf = ctx.upload(&sq);
         let (dst, len) = self.gpu.buffer(&out)?;
         let g = (side as u32).div_ceil(8);
         kernel::crop_rot::launch(
@@ -397,7 +413,7 @@ impl GpuCropper {
             CubeCount::Static(g, g, n as u32),
             CubeDim::new_3d(8, 8, 1),
             ctx.arg(&frame.buf, frame.words() as usize),
-            ctx.arg(&squares_buf, sq.len()),
+            ctx.arg(squares_buf, sq_len),
             ctx.arg(angles, n),
             ctx.arg(&dst, len),
             frame.w,

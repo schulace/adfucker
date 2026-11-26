@@ -16,6 +16,7 @@ use anyhow::{bail, ensure, Context, Result};
 use burn::tensor::module::conv2d;
 use burn::tensor::ops::{ConvOptions, PadMode};
 use burn::tensor::{activation, s, Tensor};
+use cubecl::server::Handle;
 use serde::Deserialize;
 
 use crate::burn_gpu::BurnGpu;
@@ -104,6 +105,9 @@ struct ArchFile {
 pub enum ConvMode {
     Direct,
     Im2col,
+    /// Our register-blocked NCHW kernel ([`brandmask_gpu::conv`], bias and ReLU fused; the
+    /// final linear layer as a 1 x 1 convolution).
+    Kernel,
 }
 
 /// `k` x `k` convolution (zero padding `pad`, `stride`) as im2col + matmul: the taps of
@@ -127,11 +131,14 @@ fn conv_im2col(x: Tensor<4>, w2: &Tensor<3>, b2: &Tensor<3>, k: usize, stride: u
 enum Op {
     /// Weights twice: [cout, cin/groups, k, k] for Burn's conv2d, and [1, cout, cin k k]
     /// (bias [1, cout, 1]) for the im2col form.
-    Conv { w: Tensor<4>, b: Tensor<1>, w2: Tensor<3>, b2: Tensor<3>, k: usize, stride: usize, pad: usize, opts: ConvOptions<2>, relu: bool },
+    /// `wk` / `bk`: the same in [`brandmask_gpu::conv::weights_for_kernel`] order for
+    /// [`ConvMode::Kernel`].
+    Conv { w: Tensor<4>, b: Tensor<1>, w2: Tensor<3>, b2: Tensor<3>, wk: Handle, bk: Handle, cout: usize, k: usize, stride: usize, pad: usize, opts: ConvOptions<2>, relu: bool },
     Add { relu: bool },
     GlobalAvgPool,
     /// `x @ wt + b`, wt [cin, cout], b [1, cout].
-    Linear { wt: Tensor<2>, b: Tensor<2> },
+    /// `wk` / `bk`: the weight as a 1 x 1 convolution for [`ConvMode::Kernel`].
+    Linear { wt: Tensor<2>, b: Tensor<2>, wk: Handle, bk: Handle, cout: usize },
     L2Normalize { eps: f32 },
 }
 
@@ -161,8 +168,9 @@ pub struct StudentNet {
     output: usize,
     /// For each slot, the index of the last layer reading it (values are dropped after).
     last_use: Vec<usize>,
-    conv_mode: ConvMode,
+    conv_mode: std::cell::Cell<ConvMode>,
     deskew: Option<Deskew>,
+    gpu: BurnGpu,
 }
 
 /// Conv weight [cout, cin/groups, k, k] and BatchNorm folded: w * g / sqrt(v + eps),
@@ -210,7 +218,12 @@ impl StudentNet {
                     let (gamma, beta, mean, var) = (get("weight")?, get("bias")?, get("running_mean")?, get("running_var")?);
                     ensure!([&gamma, &beta, &mean, &var].iter().all(|v| v.len() == *cout), "{bn}: BatchNorm size is not {cout}");
                     let (wf, bf) = fold_bn(&w.data, &gamma, &beta, &mean, &var, spec.bn_eps);
+                    let wk = if *groups == 1 { gpu.ctx.upload(&brandmask_gpu::conv::weights_for_kernel(&wf, *cout, *cin, *k)) } else { gpu.ctx.upload(&[0f32]) };
+                    let bk = gpu.ctx.upload(&bf);
                     let op = Op::Conv {
+                        wk,
+                        bk,
+                        cout: *cout,
                         w2: gpu.tensor(wf.clone(), [1, *cout, cin / groups * k * k]),
                         b2: gpu.tensor(bf.clone(), [1, *cout, 1]),
                         w: gpu.tensor(wf, [*cout, cin / groups, *k, *k]),
@@ -232,7 +245,9 @@ impl StudentNet {
                     // Transposed on the host: [cin, cout].
                     let wt: Vec<f32> = (0..*cin).flat_map(|i| (0..*cout).map(move |o| (i, o))).map(|(i, o)| w.data[o * cin + i]).collect();
                     dim = *cout;
-                    (Op::Linear { wt: gpu.tensor(wt, [*cin, *cout]), b: gpu.tensor(b.data, [1, *cout]) }, vec![slot_of(&slots, input)?], out)
+                    let wk = gpu.ctx.upload(&brandmask_gpu::conv::weights_for_kernel(&w.data, *cout, *cin, 1));
+                    let bk = gpu.ctx.upload(&b.data);
+                    (Op::Linear { wt: gpu.tensor(wt, [*cin, *cout]), b: gpu.tensor(b.data, [1, *cout]), wk, bk, cout: *cout }, vec![slot_of(&slots, input)?], out)
                 }
                 LayerSpec::L2Normalize { input, out, eps } => (Op::L2Normalize { eps: *eps as f32 }, vec![slot_of(&slots, input)?], out),
             };
@@ -264,34 +279,78 @@ impl StudentNet {
             n_slots: slots.len(),
             output,
             last_use,
-            conv_mode: ConvMode::Im2col,
+            conv_mode: std::cell::Cell::new(ConvMode::Im2col),
+            gpu: gpu.clone(),
         })
     }
 
     /// Chooses how convolutions run (default [`ConvMode::Im2col`]; the same results up to
     /// float rounding).
-    pub fn set_conv_mode(&mut self, mode: ConvMode) {
-        self.conv_mode = mode;
+    pub fn set_conv_mode(&self, mode: ConvMode) {
+        self.conv_mode.set(mode);
+    }
+
+    /// For [`ConvMode::Kernel`]: layer `i` is a convolution without ReLU whose output only the
+    /// next layer reads, an add: the add (its other input as the residual, its ReLU) runs in
+    /// the convolution's epilogue. Returns the add's other input slot and ReLU.
+    fn fused_add(&self, i: usize) -> Option<(usize, bool)> {
+        let l = &self.layers[i];
+        let Op::Conv { relu: false, opts, .. } = &l.op else { return None };
+        let next = self.layers.get(i + 1)?;
+        let Op::Add { relu } = next.op else { return None };
+        if opts.groups != 1 || self.last_use[l.out] != i + 1 || l.out == self.output {
+            return None;
+        }
+        let other = match next.inputs.as_slice() {
+            [a, b] if *a == l.out && *b != l.out => *b,
+            [a, b] if *b == l.out && *a != l.out => *a,
+            _ => return None,
+        };
+        Some((other, relu))
     }
 
     fn run(&self, x: Tensor<4>) -> Tensor<2> {
+        use brandmask_gpu::conv::Act;
+        let act = |relu: bool| if relu { Act::Relu } else { Act::None };
+        let kernel = self.conv_mode.get() == ConvMode::Kernel;
         let mut vals: Vec<Option<Value>> = vec![None; self.n_slots];
         vals[0] = Some(Value::Map(x * self.scale.clone() + self.shift.clone()));
-        for (i, l) in self.layers.iter().enumerate() {
+        let mut i = 0;
+        while i < self.layers.len() {
+            let l = &self.layers[i];
+            let fused = if kernel { self.fused_add(i) } else { None };
             let mut args: Vec<Value> = l.inputs.iter().map(|&s| vals[s].clone().expect("defined before use (checked at load)")).collect();
+            if let Some((other, relu)) = fused {
+                let (Op::Conv { wk, bk, cout, k, stride, pad, .. }, Value::Map(x), Some(Value::Map(r))) = (&l.op, args.remove(0), vals[other].clone()) else {
+                    panic!("layer {i}: fused conv + add of the wrong ranks")
+                };
+                let add = &self.layers[i + 1];
+                for &s in l.inputs.iter().chain(&add.inputs) {
+                    if (self.last_use[s] == i || self.last_use[s] == i + 1) && s != self.output {
+                        vals[s] = None;
+                    }
+                }
+                let y = self.gpu.conv2d(&x, wk, bk, Some(&r), *cout, *k, *stride, *pad, 1, act(relu)).expect("student conv (contiguous f32 input)");
+                vals[add.out] = Some(Value::Map(y));
+                i += 2;
+                continue;
+            }
             for &s in &l.inputs {
                 if self.last_use[s] == i && s != self.output {
                     vals[s] = None;
                 }
             }
             let out = match (&l.op, args.remove(0)) {
-                (Op::Conv { w, b, w2, b2, k, stride, pad, opts, relu }, Value::Map(x)) => {
-                    let y = match self.conv_mode {
-                        ConvMode::Im2col if opts.groups == 1 => conv_im2col(x, w2, b2, *k, *stride, *pad),
-                        _ => conv2d(x, w.clone(), Some(b.clone()), opts.clone()),
-                    };
-                    Value::Map(if *relu { activation::relu(y) } else { y })
-                }
+                (Op::Conv { w, b, w2, b2, wk, bk, cout, k, stride, pad, opts, relu }, Value::Map(x)) => match self.conv_mode.get() {
+                    ConvMode::Kernel if opts.groups == 1 => Value::Map(self.gpu.conv2d(&x, wk, bk, None, *cout, *k, *stride, *pad, 1, act(*relu)).expect("student conv (contiguous f32 input)")),
+                    mode => {
+                        let y = match mode {
+                            ConvMode::Im2col if opts.groups == 1 => conv_im2col(x, w2, b2, *k, *stride, *pad),
+                            _ => conv2d(x, w.clone(), Some(b.clone()), opts.clone()),
+                        };
+                        Value::Map(if *relu { activation::relu(y) } else { y })
+                    }
+                },
                 (Op::Add { relu }, Value::Map(a)) => {
                     let Value::Map(b) = args.remove(0) else { panic!("add of a vector and a feature map") };
                     let y = a + b;
@@ -301,7 +360,14 @@ impl StudentNet {
                     let [n, c, h, w] = x.dims();
                     Value::Vec(x.reshape([n, c, h * w]).mean_dim(2).reshape([n, c]))
                 }
-                (Op::Linear { wt, b }, Value::Vec(x)) => Value::Vec(x.matmul(wt.clone()) + b.clone()),
+                (Op::Linear { wt, b, wk, bk, cout }, Value::Vec(x)) => match self.conv_mode.get() {
+                    ConvMode::Kernel => {
+                        let [n, c] = x.dims();
+                        let y = self.gpu.conv2d(&x.reshape([n, c, 1, 1]), wk, bk, None, *cout, 1, 1, 0, 1, Act::None).expect("student linear (contiguous f32 input)");
+                        Value::Vec(y.reshape([n, *cout]))
+                    }
+                    _ => Value::Vec(x.matmul(wt.clone()) + b.clone()),
+                },
                 (Op::L2Normalize { eps }, Value::Vec(x)) => {
                     let norm = (x.clone() * x.clone()).sum_dim(1).sqrt().clamp_min(*eps);
                     Value::Vec(x / norm)
@@ -309,6 +375,7 @@ impl StudentNet {
                 _ => panic!("layer {i}: input has the wrong rank"),
             };
             vals[l.out] = Some(out);
+            i += 1;
         }
         match vals[self.output].take() {
             Some(Value::Vec(e)) => e,
@@ -334,4 +401,9 @@ impl EmbedModel for StudentNet {
         assert_eq!(crops.side(), self.side, "crop side");
         Embeddings { t: self.run(crops.t.clone()) }
     }
+
+    fn set_conv_mode(&self, mode: ConvMode) {
+        StudentNet::set_conv_mode(self, mode);
+    }
+
 }

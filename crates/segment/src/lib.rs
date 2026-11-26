@@ -117,6 +117,12 @@ impl Segmenter {
         &self.ctx
     }
 
+    /// The net's convolutions on brandmask's own kernel (on) or the framework's (off); see
+    /// [`SegNet::set_kernel_conv`]. Returns whether the kernel is in use.
+    pub fn set_kernel_conv(&self, on: bool) -> bool {
+        self.net.set_kernel_conv(on)
+    }
+
     /// Net-resolution size of a `w` x `h` frame: 640 wide, height by the aspect ratio (at most
     /// the net's input height).
     pub fn net_dims(&self, w: u32, h: u32) -> (u32, u32) {
