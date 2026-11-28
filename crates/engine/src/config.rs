@@ -38,6 +38,7 @@ pub struct RunConfig {
     pub lock_recheck: usize,
     pub lock_unlock_strikes: usize,
     pub unknown_reclassify: usize,
+    pub scene_cuts: bool,
     /// run2's fixed settings (not flags): 0.3, 5, 0.04.
     pub match_iou: f64,
     pub max_missing: usize,
@@ -75,6 +76,7 @@ impl RunConfig {
             lock_recheck: self.lock_recheck,
             lock_unlock_strikes: self.lock_unlock_strikes,
             unknown_reclassify: self.unknown_reclassify,
+            scene_cuts: self.scene_cuts,
             frame_target_ms: self.frame_target_ms,
         })
     }
@@ -90,6 +92,7 @@ mod tests {
         let o = RunConfig::parse(text).unwrap().engine_options().unwrap();
         assert_eq!(o.segment.threshold, 0.3);
         assert_eq!((o.max_classify_per_frame, o.top_segments, o.lock_recheck, o.lock_unlock_strikes, o.unknown_reclassify), (64, 8, 5, 2, 1));
+        assert!(o.scene_cuts);
         assert_eq!(o.track_mode, TrackMode::RegionKp);
         assert!(RunConfig::parse(&text.replacen("\"seg_threshold\"", "\"seg_thresh\"", 1)).is_err(), "unknown keys are refused");
     }

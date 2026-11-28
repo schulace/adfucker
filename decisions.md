@@ -477,6 +477,20 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
 - **Result** (Tide): masked area 11.9% → 7.2% of the frame, unknown-branding masks 9,283 → 2,229, the real Tide logo still covered (1,908 Tide masks, from 1,876). The user: "fixed version is a LOT better".
 - **Status:** in force (`--lock-recheck 5 --lock-unlock-strikes 2 --unknown-reclassify 1`).
 
+### 4.4b Scene cuts end every lock, detected at the flow stage by block matching
+- **When:** 2026-11-27. **By:** user (the problem, and fixing it at the flow stage); Claude (the detector).
+- **Problem** (the user): at a sudden scene change the flow lock kept drawing the blur where the branded content had been, for seconds, until the classifier ran again. Measured on 6 held-out ads with 81 cuts (`scripts/scenecut_stale.ts`): 36 cuts left masks of earlier tracks behind, up to the 2 s measuring window, 96% of them drawn by the flow lock. Region flow on a new shot often finds a "motion" it trusts, so the lock never counts as lost, and a segment at the old place re-anchors it.
+- **What:**
+  - Every step (previous tracking frame to this one, 640 px wide), an 8×4 grid of blocks is matched within ±12 px (the existing GPU block matcher, queued beside the segmenter and the flow, so no extra GPU round trip). The step's change is the mean best-match MAD.
+  - A cut is a change ≥ 30 gray levels that jumped ≥ 20 over the previous step's. Shots that stay high (snow, rain, flicker) aren't cuts; the step into them is.
+  - At a cut every track is forgotten, locks included. The frame's segments start new tracks, classified first. Full and flow-only frames alike, flow and block modes (`crates/track/src/cut.rs`, `--scene-cuts`, config.json `scene_cuts`).
+- **Why this detector** (`scripts/scenecut_calib.ts`, labels from ffmpeg's scene score: ≥ 0.4 cut, < 0.1 same shot):
+  - The Lucas-Kanade residual of a probe grid, and the coherence of its flows, could not tell cuts from snow, rain and fast hand-held motion: LK finds *some* matching patch in a new shot. At 2 false cuts, residual caught 19% of cuts and coherence 0%.
+  - Block-matched MAD with the jump rule: tuning set 81/81 cuts, 0 false in 9,045 same-shot steps; 9 unseen ads 144/145, 0 false in 10,502.
+  - Steps ffmpeg scores 0.1–0.4 that the rule calls cuts are mostly real cuts, dissolves and fades. A few are strobe lighting or a graphics overlay changing (T-Mobile, Santos): those cost re-classifying the shot's logos and lose a lock the segmenter misses in that frame.
+- **Instead of:** per-lock appearance checks against the anchor (catches slow dissolves too, but needs the anchor frame kept and one more flow launch per lock); a global intensity histogram (a new kernel; misses cuts between similar-coloured shots); lowering `track_lost` (doesn't help: the flow is trusted after a cut).
+- **Status:** in force.
+
 ### 4.5 Never delay classification to smooth frame times
 - **When:** 2026-11-19. **By:** user.
 - **What:**

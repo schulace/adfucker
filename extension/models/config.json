@@ -21,6 +21,7 @@
   "lock_recheck": 5,
   "lock_unlock_strikes": 2,
   "unknown_reclassify": 1,
+  "scene_cuts": true,
   "match_iou": 0.3,
   "max_missing": 5,
   "margin_frac": 0.04,

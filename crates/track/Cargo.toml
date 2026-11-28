@@ -27,6 +27,10 @@ path = "src/bin/flow_eval.rs"
 name = "flow_real"
 path = "src/bin/flow_real.rs"
 
+[[bin]]
+name = "cut_probe"
+path = "src/bin/cut_probe.rs"
+
 [[bench]]
 name = "flow_bench"
 harness = false

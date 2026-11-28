@@ -41,7 +41,7 @@ use brandmask_policy::log::DetectionRecord;
 use brandmask_policy::{Action, Profile, Subject};
 use brandmask_segment::{merge_fragments, Segment, SegmentConfig, Segmenter, MERGE_MIN_GAP_PX};
 use brandmask_track::tracker::TrackFrame;
-use brandmask_track::{Carried, Tracker, TrackerConfig};
+use brandmask_track::{Carried, CutConfig, CutDetector, Tracker, TrackerConfig};
 
 pub use budget::FrameTimeController;
 pub use config::RunConfig;
@@ -108,6 +108,9 @@ pub struct EngineOptions {
     /// (it is never locked and its verdict is never carried: as it comes into focus the classifier
     /// can name the brand or reject it).
     pub unknown_reclassify: usize,
+    /// Detect scene cuts ([`CutDetector`]): on a cut every track is forgotten, locks included
+    /// (a cut moves nothing to where flow could follow it).
+    pub scene_cuts: bool,
     /// The frame-time controller's target (ms, 8-33): None = off (the fixed
     /// `max_classify_per_frame`, every frame processed).
     pub frame_target_ms: Option<f64>,
@@ -617,6 +620,8 @@ pub struct FrameOut {
     pub classified: usize,
     /// The frame was flow-only (frame-time controller): no segmenter or classifier.
     pub flow_only: bool,
+    /// The frame starts a new shot ([`EngineOptions::scene_cuts`]): every earlier track was dropped.
+    pub cut: bool,
 }
 
 /// The per-video state: tracks, locks, the previous frame for flow, counters. One per video
@@ -629,6 +634,7 @@ pub struct Engine {
     prev_tf: Option<TrackFrame>,
     prev_small: Option<GpuGray>,
     flow_rng: brandmask_core::rng::Rng,
+    cut: CutDetector,
     tracks: Vec<Track>,
     next_id: u64,
     /// Fully processed frames so far (tracks' ages count these).
@@ -641,6 +647,8 @@ pub struct Engine {
     pub kp_frames: usize,
     /// Crops classified so far.
     pub classified: usize,
+    /// Scene cuts so far.
+    pub cuts: usize,
     /// Build the `segments.jsonl` rows ([`FrameOut::segments`]).
     pub log_segments: bool,
     /// Whether the last frame was a full one (for [`Engine::frame_done`]).
@@ -658,6 +666,7 @@ impl Engine {
             prev_tf: None,
             prev_small: None,
             flow_rng: brandmask_core::rng::Rng::new(1),
+            cut: CutDetector::new(CutConfig::default()),
             tracks: Vec::new(),
             next_id: 1,
             idx: 0,
@@ -665,6 +674,7 @@ impl Engine {
             clock,
             kp_frames: 0,
             classified: 0,
+            cuts: 0,
             log_segments: false,
             last_full: true,
         }
@@ -700,6 +710,7 @@ impl Engine {
         self.tracks.clear();
         self.prev_tf = None;
         self.prev_small = None;
+        self.cut.forget();
     }
 
     /// Records the whole frame's time (ms, as the front end measures it: capture to drawn).
@@ -738,7 +749,7 @@ impl Engine {
 
     async fn full_frame(&mut self, m: &Models, rgb: &GpuRgb, profile: &Profile, timer: &StageTimer) -> Result<FrameOut> {
         let opts = &self.opts;
-        let Models { segmenter, cls, tracker, .. } = m;
+        let Models { segmenter, cls, tracker, motion, .. } = m;
         let (w, h) = (rgb.w, rgb.h);
         let idx = self.idx;
         let flow = opts.track_mode.uses_flow();
@@ -754,20 +765,36 @@ impl Engine {
         let p0 = profile::start();
         let mut small = Some(small);
         let tf = if flow { Some(tracker.prepare(small.take().unwrap(), true)) } else { None };
-        let (maps, flowed) = {
+        // The scene-cut check (block matching of the previous and this tracking frame) is queued
+        // beside them too.
+        let cut_pair = match (opts.scene_cuts, &tf, &self.prev_tf) {
+            (false, ..) => None,
+            (true, Some(tf), Some(prev)) => Some((&prev.gray, &tf.gray)),
+            (true, None, _) => self.prev_small.as_ref().zip(small.as_ref()),
+            _ => None,
+        };
+        let (prev_tf, tracks, flow_rng, cut_det) = (&self.prev_tf, &mut self.tracks, &mut self.flow_rng, &self.cut);
+        let (maps, (flowed, change)) = {
             let seg_fut = segmenter.maps_async(rgb);
             let flow_fut = async {
-                match (&tf, &self.prev_tf) {
-                    (Some(tf), Some(prev)) => step_locks(tracker, mode, opts.track_model, prev, tf, &mut self.tracks, f, &mut self.flow_rng).await.map(|()| true),
+                match (&tf, prev_tf) {
+                    (Some(tf), Some(prev)) => step_locks(tracker, mode, opts.track_model, prev, tf, tracks, f, flow_rng).await.map(|()| true),
                     _ => Ok(false),
                 }
             };
-            join2(seg_fut, flow_fut).await
+            let cut_fut = async {
+                match cut_pair {
+                    Some((p, c)) => cut_det.measure_async(motion, p, c).await.map(Some),
+                    None => Ok(None),
+                }
+            };
+            join2(seg_fut, join2(flow_fut, cut_fut)).await
         };
         let (prob, raw_mask) = maps?;
         if flowed? {
             self.kp_frames += (mode == TrackMode::RegionKp) as usize;
         }
+        let cut = scene_cut(&mut self.cut, &mut self.tracks, &mut self.cuts, change?);
         // On full frames the "segment" stage includes the flow that ran beside it.
         profile::record("segment.net", p0);
         let p0 = profile::start();
@@ -1088,7 +1115,7 @@ impl Engine {
         let max_missing = opts.max_missing;
         tracks.retain(|t| idx - t.last_seen <= max_missing || t.lock.is_some());
         self.idx += 1;
-        Ok(FrameOut { jobs, records, segments, classified, flow_only: false })
+        Ok(FrameOut { jobs, records, segments, classified, flow_only: false, cut })
     }
 
     /// A flow-only frame (frame-time controller, every other frame): no segmenter or
@@ -1101,9 +1128,20 @@ impl Engine {
         let mode = self.switch.current();
         let t_flow = (self.clock)();
         let tf = m.tracker.prepare(small, true);
+        let mut cut = false;
         if let Some(prev) = &self.prev_tf {
             self.kp_frames += (mode == TrackMode::RegionKp) as usize;
-            step_locks(&m.tracker, mode, self.opts.track_model, prev, &tf, &mut self.tracks, f, &mut self.flow_rng).await?;
+            let (tracks, flow_rng, cut_det, scene_cuts) = (&mut self.tracks, &mut self.flow_rng, &self.cut, self.opts.scene_cuts);
+            let flow_fut = step_locks(&m.tracker, mode, self.opts.track_model, prev, &tf, tracks, f, flow_rng);
+            let cut_fut = async {
+                match scene_cuts {
+                    true => cut_det.measure_async(&m.motion, &prev.gray, &tf.gray).await.map(Some),
+                    false => Ok(None),
+                }
+            };
+            let (flowed, change) = join2(flow_fut, cut_fut).await;
+            flowed?;
+            cut = scene_cut(&mut self.cut, &mut self.tracks, &mut self.cuts, change?);
         }
         self.prev_tf = Some(tf);
         timer.add("flow", (self.clock)() - t_flow);
@@ -1141,8 +1179,22 @@ impl Engine {
                 }
             }
         }
-        Ok(FrameOut { jobs, records, segments: Vec::new(), classified: 0, flow_only: true })
+        Ok(FrameOut { jobs, records, segments: Vec::new(), classified: 0, flow_only: true, cut })
     }
+
+}
+
+/// Records a step's scene change (None: not measured); at a cut every track is dropped, locks
+/// included (nothing tracked is where it was), and the frame starts afresh: its segments make
+/// new tracks, classified before any re-check.
+fn scene_cut(det: &mut CutDetector, tracks: &mut Vec<Track>, cuts: &mut usize, change: Option<f32>) -> bool {
+    let Some(c) = change else { return false };
+    if !det.step(c) {
+        return false;
+    }
+    tracks.clear();
+    *cuts += 1;
+    true
 }
 
 /// The record of a mask carried without a segment (flow-moved lock, or held in a flow-only

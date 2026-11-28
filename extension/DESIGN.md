@@ -32,7 +32,7 @@ finish, the only remaining step is dropping in the final weights and hyperparame
   5. policy (profile: allow/mask rules per brand);
   6. hulls grouping the pieces of a logo;
   7. flow lock: masked named-brand tracks follow the logo by optical flow and are re-checked every N
-     frames;
+     frames; a scene cut (block-matched change between frames that jumps) forgets every track;
   8. GPU masker: blur/fill.
 
   It is synchronous, and it lives in the CLI crate.

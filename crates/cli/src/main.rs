@@ -317,6 +317,10 @@ enum Cmd {
         /// tracks are never locked and their verdict is never carried).
         #[arg(long, default_value_t = 1)]
         unknown_reclassify: usize,
+        /// Forget every track, locked ones included, at a scene cut (a jump in the block-matched
+        /// change between frames).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        scene_cuts: bool,
         /// Segmenter export to load at run time (segmenter.safetensors + segmenter.json, arch s1)
         /// instead of the one compiled in.
         #[arg(long)]
@@ -512,6 +516,7 @@ fn main() -> Result<()> {
                     lock_recheck: 0,
                     lock_unlock_strikes: 2,
                     unknown_reclassify: 15,
+                    scene_cuts: false,
                     frame_target_ms: None,
                 },
             };
@@ -554,7 +559,7 @@ fn main() -> Result<()> {
             stamp(&format!("metrics -> {}, previews -> {}", out.join("metrics.md").display(), out.join("previews").display()));
             Ok(())
         }
-        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, lock_recheck, lock_unlock_strikes, unknown_reclassify, segmenter, frame_target_ms, cls } => {
+        Cmd::Run2 { input, out, profile, fps, masks_only, video, force, seg_threshold, seg_merge_px, reclassify_every, merge_gap, max_classify, top_segments, group_gap, hull_fill, carry_frames, carry_max_mad, mask_hold, carry_min_streak, track, track_model, frame_budget_ms, track_lost, lock_recheck, lock_unlock_strikes, unknown_reclassify, scene_cuts, segmenter, frame_target_ms, cls } => {
             let profile = match profile {
                 Some(p) => Profile::load(&p)?,
                 None => Profile::default(),
@@ -589,6 +594,7 @@ fn main() -> Result<()> {
                     lock_recheck,
                     lock_unlock_strikes,
                     unknown_reclassify,
+                    scene_cuts,
                     frame_target_ms: (frame_target_ms > 0.0).then_some(frame_target_ms),
                 },
             };
