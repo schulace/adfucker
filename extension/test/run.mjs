@@ -524,6 +524,20 @@ async function testMemory(minutes) {
 async function testPerf() {
   const rows = [];
   const { browser, ext } = await launch();
+  {
+    // The WebGPU adapter Chrome gives a page, asked as the extension asks (extension/src/overlay.js):
+    // the bench's hardware line (scripts/bench_summary.ts).
+    const page = await browser.newPage();
+    await page.goto(`${BASE}test/index.html`);
+    const info = await page.evaluate(async () => {
+      const a = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+      const i = a?.info || {};
+      return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '', description: i.description || '' };
+    });
+    fs.writeFileSync(path.join(OUT, 'chrome_adapter.json'), JSON.stringify(info));
+    kv({ chrome_adapter: [info.vendor, info.architecture, info.description].filter(Boolean).join(' ') });
+    await page.close();
+  }
   for (const [res, src] of [
     ['720p', 'media/test720.mp4'],
     ['1080p', 'media/test1080.mp4'],

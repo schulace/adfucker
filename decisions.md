@@ -483,6 +483,7 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
 - **What:**
   - Every step (previous tracking frame to this one, 640 px wide), an 8×4 grid of blocks is matched within ±12 px (the existing GPU block matcher, queued beside the segmenter and the flow, so no extra GPU round trip). The step's change is the mean best-match MAD.
   - A cut is a change ≥ 30 gray levels that jumped ≥ 20 over the previous step's. Shots that stay high (snow, rain, flicker) aren't cuts; the step into them is.
+  - Full frames only, against the last full frame: in Chrome at the 16 ms target every other frame is flow-only, and there the check was the frame's one extra GPU round trip (flow stage +0.4–0.8 ms). A cut in a flow-only frame is caught at the next full frame, one frame late. (Skipping the check while nothing is tracked was tried first: no measurable gain, the test video almost always has a track.)
   - At a cut every track is forgotten, locks included. The frame's segments start new tracks, classified first. Full and flow-only frames alike, flow and block modes (`crates/track/src/cut.rs`, `--scene-cuts`, config.json `scene_cuts`).
 - **Why this detector** (`scripts/scenecut_calib.ts`, labels from ffmpeg's scene score: ≥ 0.4 cut, < 0.1 same shot):
   - The Lucas-Kanade residual of a probe grid, and the coherence of its flows, could not tell cuts from snow, rain and fast hand-held motion: LK finds *some* matching patch in a new shot. At 2 false cuts, residual caught 19% of cuts and coherence 0%.
@@ -640,6 +641,11 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
   - Off until asked: no content script in the manifest; `activeTab` + `chrome.scripting` from the popup, a context-menu entry on videos and Alt+Shift+M. No host permissions.
   - Frame-time controller in the engine (`budget.rs`): EMA (weight 0.15) of the processed frame time, budget 4-16 crops, a quarter down when over target, +1 under 80% of it, 8 frames between changes; at 4 and still over, every other frame is flow-only (locked masks moved by flow, unlocked masked tracks held). Native: `--frame-target-ms`, off by default (output unchanged).
   - Unknown branding off is expressed in the existing profile model: default `allow` plus a last rule `mask *` (unknown branding has no brand, so only the default applies to it).
+- **Status:** in force.
+
+### 5.12a Every commit carries a benchmark
+- **When:** 2026-11-27. **By:** user.
+- **What:** before each commit `scripts/bench.sh` runs the engine stage by stage and end to end (criterion, `crates/engine/benches/engine_bench.rs`, extension operating point, real parity frames with a hard cut) and the rebuilt extension end to end in Chrome (`scripts/ext_test.sh perf`). Its summary (`scripts/bench_summary.ts`) goes into the commit message, headed by a hardware line in one fixed format so the same CPU and GPU always read the same: `Hardware: cpu="…" gpu="…" backend=… chrome_gpu="…"` (OS CPU name, the wgpu adapter the bench used, Chrome's WebGPU adapter).
 - **Status:** in force.
 
 ### 5.12 Python through uv, its environment and caches inside the repo
