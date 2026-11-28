@@ -1,4 +1,4 @@
-"""Self-test of the stage-2 storage rules (run in the Windows venv: python ml/test_cls_storage.py).
+"""Self-test of the stage-2 storage rules (run in the uv environment (scripts/py): python ml/test_cls_storage.py).
 
 - cls_pack.py --base extends a pack with new sets' shards (set indices and names preserved,
   rendered views re-indexed after all sets), and --delete-sources / --delete-base remove the

@@ -3,7 +3,7 @@
 # L6 loss (BCE pos_weight 2 with size weights p=0.5, + per-logo focal Tversky, exponent 0.75)
 # + copy-paste (adjacent placement) + occlusion + perspective, 30 epochs x 500 steps (5x the grid).
 cd "$(dirname "$0")/.."
-PY="${PY:-$HOME/brandmask-ml/venv/bin/python}"
+PY="${PY:-$(cd "$(dirname "$0")" && pwd)/py}"
 ck=data/real_ads/models/seg_l6_aug.pt
 (cd ml && $PY train_segmenter.py --packs ../data/real_ads/packs --train real_train_abl --val real_val_abl \
     --out ../$ck --arch s1 --epochs 30 --steps-per-epoch 500 --batch 16 --select "iou*inst50" \

@@ -642,6 +642,15 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
   - Unknown branding off is expressed in the existing profile model: default `allow` plus a last rule `mask *` (unknown branding has no brand, so only the default applies to it).
 - **Status:** in force.
 
+### 5.12 Python through uv, its environment and caches inside the repo
+- **When:** 2026-11-27. **By:** user.
+- **What:**
+  - `ml/pyproject.toml` + `ml/uv.lock` declare the Python dependencies: numpy, scipy and Pillow by default (the evaluations), and a `train` extra (PyTorch from the CUDA 12.8 index, safetensors, matplotlib).
+  - `scripts/py` (`$PY` in `scripts/_job.sh`) runs `uv run --project ml python`.
+  - The environment and the training caches live in `brandmask-ml/` at the repo root (`$ML_HOME`, gitignored), instead of `%USERPROFILE%\brandmask-ml`. `scripts/setup_ml.sh` syncs the train extra, replacing `setup_ml_windows.sh` (pip into a hand-made venv).
+- **Why:** the old `%USERPROFILE%\brandmask-ml` was gone after the drive move (venv, checkpoints and crop caches); a locked, declared environment rebuilds in seconds, and keeping it beside the code means it moves with the repo.
+- **Status:** in force. The training caches (`cls_cache`, `seg1_cache`) are lost and must be rebuilt (or copied back) before any training job.
+
 ---
 
 ## 6. Engineering practice

@@ -8,7 +8,7 @@ Writes into --out DIR:
                         pixel bounding box in gt_inst (as ml/cls_data.py cuts it)
   parity.safetensors   "x48" float32 [K,3,48,48]: the evaluation input of each item
 
-Usage (Windows venv, CPU only):
+Usage (uv environment, CPU only):
   python cls_parity_fixture.py --cache C/cls_test_fg --synth S/cls_test_fg --library L --out DIR
       [--n N] [--seed S]       (default: every clean brand crop)
 """

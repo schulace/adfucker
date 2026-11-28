@@ -3,7 +3,7 @@
 #   1. waits until the crop extractor has written every shard (scripts/cls_extract.sh)
 #   2. renders the reference views once (ml/cls_refs.py -> cls_cache/refs_v20.npz)
 #   3. trains each run ARCH:INPUT:ALPHA (ml/train_classifier.py), skipping finished checkpoints
-#      checkpoints: %USERPROFILE%\brandmask-ml\cls_cache\ckpt\<arch>_i<input>_a<alpha>.pt
+#      checkpoints: brandmask-ml\cls_cache\ckpt\<arch>_i<input>_a<alpha>.pt
 #   4. evaluates them (ml/eval_classifier.py) -> cls_cache\results\<ckpt>.json
 # Runs in job window cls-train, log logs/cls-train.log.
 # Usage: scripts/cls_train.sh --runs "dino:112:0.5 mnv3:64:0.5" [--epochs 30] [--batch 512] [--views 20]
@@ -32,8 +32,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$runs" ]] || { log "no --runs"; exit 2; }
-py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
-cache="$WIN_HOME/brandmask-ml/cls_cache"
+py="$PY"
+cache="$ML_HOME/cls_cache"
 w() { cygpath -w "$1"; }
 run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
 

@@ -6,7 +6,7 @@
 # ml/eval_budget.py (recall / solo recall / merged-segment share vs classifier budget) into
 # logs/grid_budget/<name>.json. Size weights: ref 6400 px, cap 8, exponent p.
 cd "$(dirname "$0")/.."
-PY="${PY:-$HOME/brandmask-ml/venv/bin/python}"
+PY="${PY:-$(cd "$(dirname "$0")" && pwd)/py}"
 EP=${EP:-15}; ST=${ST:-200}
 mkdir -p logs/grid_budget
 run() {

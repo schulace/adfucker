@@ -7,7 +7,7 @@
 # 2. Trains that loss + each augmentation (ml/train_segmenter.py copy_paste / occlude / perspective),
 #    2 seeds per variant; the grid's own two runs of the winning cell are the control. Same schedule.
 cd "$(dirname "$0")/.."
-PY="${PY:-$HOME/brandmask-ml/venv/bin/python}"
+PY="${PY:-$(cd "$(dirname "$0")" && pwd)/py}"
 EP=${EP:-15}; ST=${ST:-200}
 LOSS=$($PY -I - <<'EOF'
 import json, glob, re, torch

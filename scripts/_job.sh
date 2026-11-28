@@ -8,13 +8,15 @@
 # runs, logs/<name>.running holds its bash pid. BM_NO_WINDOW=1 (or BM_NO_TMUX=1): run in the
 # foreground instead. Without Windows Terminal: nohup in the background.
 #
-# Also: BM_ROOT, WIN_HOME, PY (training venv python), w PATH (Windows form), log, job_running,
+# Also: BM_ROOT, WIN_HOME, ML_HOME (venv and training caches), PY (python through uv: scripts/py), w PATH (Windows form), log, job_running,
 # wait_job, c_free_gb, the GPU lock (gpu_lock_acquire / gpu_lock_release / with_gpu_lock) and
 # gpu_env (DX12 environment for brandmask.exe).
 
 BM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WIN_HOME="$(cygpath -u "$USERPROFILE")"
-PY="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
+# The ML side (gitignored): uv environment brandmask-ml/venv and the training caches.
+ML_HOME="$BM_ROOT/brandmask-ml"
+PY="$BM_ROOT/scripts/py"
 export PYTHONUNBUFFERED=1
 w() { cygpath -w "$1"; }
 

@@ -6,7 +6,7 @@
 # Logs: logs/abl_<name>.log, checkpoints data/real_ads/models/abl_<name>.pt (+ .history.json),
 # summary: logs/abl_summary.tsv
 cd "$(dirname "$0")/.."
-PY="${PY:-$HOME/brandmask-ml/venv/bin/python}"
+PY="${PY:-$(cd "$(dirname "$0")" && pwd)/py}"
 EP=${EP:-15}; ST=${ST:-200}
 run() {
   name=$1; shift

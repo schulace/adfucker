@@ -1,7 +1,7 @@
 """Shared pieces of the stage-2 classifier experiment: label hierarchy, ad spend, shard loading,
 GPU-side resizing / augmentation, models, prototype logits and the hierarchical loss.
 
-Runs in the Windows venv (torch + CUDA). Crops are 128x128 uint8 RGB (ml/cls_data.py).
+Runs in the uv environment (scripts/py) (torch + CUDA). Crops are 128x128 uint8 RGB (ml/cls_data.py).
 """
 import json
 import math

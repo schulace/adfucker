@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_job.sh
 in_job_window flow-cls "$@"
-cache=$WIN_HOME/brandmask-ml/cls_cache
+cache=$ML_HOME/cls_cache
 w() { cygpath -w "$1"; }
 lib=(--library data/library_bench --spend ml/brand_spend.tsv)
 run_py() { "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -vE "xFormers|store [0-9]|Warning" | tee -a "$LOG"; }

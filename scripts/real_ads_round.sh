@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 R=$1; EP=${2:-25}; ST=${3:-150}; ARCH=${ARCH:-s1}
 # ARCH=s1w (or s1n) picks the segmenter width; the round tag gets the arch suffix, the pack is shared
 TAG=$R; [ "$ARCH" = s1 ] || TAG=${R}_$ARCH
-PY="${PY:-$HOME/brandmask-ml/venv/bin/python}"
+PY="${PY:-$(cd "$(dirname "$0")" && pwd)/py}"
 D=data/real_ads
 VAL=$(cat $D/val_videos.txt)
 TR=$(ls $D/ann | sed 's/\.json$//' | grep -vxF "$VAL")

@@ -1,4 +1,4 @@
-"""Runs a Python script (Windows venv) restricted to a CPU set and a thread budget.
+"""Runs a Python script (uv environment) restricted to a CPU set and a thread budget.
 
 taskset from WSL has no effect on Windows processes, so local jobs on the Windows side go through
 this wrapper: it pins its own process to the given logical CPUs (Windows child processes, and so

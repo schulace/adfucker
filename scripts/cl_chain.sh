@@ -36,7 +36,7 @@ mv_train=(); mv_test=()
 [[ -n "${CL_MOVIE_TRAIN:-}" ]] && mv_train=(${P}_train_mv)
 [[ -n "${CL_MOVIE_TEST:-}" ]] && mv_test=(${P}_test_mv)
 for s in ${P}_train_fg ${P}_train_foot ${P}_val_fg ${P}_test_fg ${P}_test_foot "${mv_train[@]}" "${mv_test[@]}"; do
-    "$PY" "$(cygpath -w ml/seg_crops_check.py)" --shards "C:\\Users\\schulace\\brandmask-ml\\cls_cache\\$s" 2>&1 | tr -d '\r' | tail -n 6 | tee -a "$LOG"
+    "$PY" "$(cygpath -w ml/seg_crops_check.py)" --shards "$(w "$ML_HOME/cls_cache/$s")" 2>&1 | tr -d '\r' | tail -n 6 | tee -a "$LOG"
 done
 f=$(free_c); log "C: ${f} GB free before packing"
 if [[ ${f:-0} -lt 25 ]]; then log "less than 25 GB free on C:; not packing"; exit 1; fi

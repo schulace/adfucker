@@ -4,10 +4,10 @@
 #   scripts/seg_train.sh pack [--inst] [--prune] NAME=SYNTHDIR ...
 #       `brandmask seg-pack` in WSL (downscale kernels on the default adapter, llvmpipe)
 #       -> data/seg1_cache/packs/NAME, then copied to the Windows ML cache
-#       (%USERPROFILE%\brandmask-ml\seg1_cache\packs; ~0.4 MB per frame). --prune deletes
+#       (brandmask-ml\seg1_cache\packs; ~0.4 MB per frame). --prune deletes
 #       the packed (training) clips' frames and gt_* dirs once the pack is verified.  window s1-pack
 #   scripts/seg_train.sh train --run NAME [--train "P ..."] [--val P] [ARGS for ml/train_segmenter.py]
-#       Windows venv (scripts/setup_ml_windows.sh), holds logs/gpu.lock;
+#       uv environment (scripts/setup_ml.sh), holds logs/gpu.lock;
 #       checkpoint seg1_cache\ckpt\NAME.pt                                         window s1-train
 #   scripts/seg_train.sh export --run NAME [--ref-frames "PNG ..."]
 #       ml/seg_export.py (CPU) -> seg1_cache\export\NAME (ONNX, safetensors, references) window s1-export
@@ -23,8 +23,8 @@ esac
 in_job_window "s1-$cmd" "$@"
 shift
 
-py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
-cache="$WIN_HOME/brandmask-ml/seg1_cache"
+py="$PY"
+cache="$ML_HOME/seg1_cache"
 mkdir -p "$cache/packs" "$cache/ckpt" "$cache/export"
 w() { cygpath -w "$(realpath "$1")"; }
 run_py() { "$py" "$@" 2>&1 | sed -u 's/\r$//' | tee -a "$LOG"; }

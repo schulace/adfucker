@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stage-2 classifier: renders rendered training views of every library variant (ml/cls_refs.py,
-# Windows venv, CPU only) into %USERPROFILE%\brandmask-ml\cls_cache\<NAME> (directory form:
+# uv environment, CPU only) into brandmask-ml\cls_cache\<NAME> (directory form:
 # crops.npy + variant.npy). Skips if the output exists.
 # Runs in job window cls-views, log logs/cls-views.log.
 # Usage: scripts/cls_views.sh --views N --seed S --name NAME [--workers 8]
@@ -21,8 +21,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$views" && -n "$seed" && -n "$name" ]] || { log "need --views, --seed and --name"; exit 2; }
-py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
-out="$WIN_HOME/brandmask-ml/cls_cache/$name"
+py="$PY"
+out="$ML_HOME/cls_cache/$name"
 w() { cygpath -w "$1"; }
 if [[ -d "$out" ]]; then log "have $out"; exit 0; fi
 workers=$(cap "$workers")

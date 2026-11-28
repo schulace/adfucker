@@ -13,7 +13,7 @@ clip/cues/*.png maps that `brandmask cue-maps` writes with the same GPU kernel i
 Inference does not use Python: `--out` is a JSON weight file that the WGSL kernels in
 crates/gpu/src/proposal.rs run.
 
-Run via scripts/train_proposal.sh (Windows venv with CUDA).
+Run via scripts/train_proposal.sh (uv environment with CUDA).
 """
 
 import argparse

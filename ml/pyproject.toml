@@ -1,0 +1,23 @@
+# The Python side of brandmask (training and evaluation scripts in ml/), run through uv:
+# scripts/py (= $PY in scripts/_job.sh) is `uv run --project ml python` with the environment in
+# brandmask-ml/venv (gitignored, beside the training caches). Default dependencies cover the
+# evaluations; `scripts/setup_ml.sh` adds the training extra (PyTorch with CUDA).
+[project]
+name = "brandmask-ml"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy", "scipy", "pillow"]
+
+[project.optional-dependencies]
+train = ["torch", "safetensors", "matplotlib"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

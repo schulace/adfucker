@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_job.sh
 in_job_window wide "$@"
-cache=$WIN_HOME/brandmask-ml/cls_cache
+cache=$ML_HOME/cls_cache
 w() { cygpath -w "$1"; }
 lib=(--library data/library_bench --spend ml/brand_spend.tsv)
 epochs=${EPOCHS:-60}

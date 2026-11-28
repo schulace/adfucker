@@ -16,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_job.sh
 in_job_window rot-cls "$@"
-cache=$WIN_HOME/brandmask-ml/cls_cache
+cache=$ML_HOME/cls_cache
 c6=$cache/ckpt/c6r_plain_emb4.pt
 w() { cygpath -w "$1"; }
 lib=(--library data/library_bench --spend ml/brand_spend.tsv)

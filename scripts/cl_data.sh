@@ -32,7 +32,7 @@ BATCH=${BATCH:-250}
 MIN_FREE_GB=${MIN_FREE_GB:-22}
 bin="$PWD/target/release/brandmask"
 [[ -x "$bin" ]] || { log "no brandmask binary at $bin"; exit 1; }
-cache="$WIN_HOME/brandmask-ml/cls_cache"
+cache="$ML_HOME/cls_cache"
 
 c_free() { c_free_gb; }
 check_disk() {

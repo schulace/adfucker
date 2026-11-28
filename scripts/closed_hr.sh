@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_job.sh
 in_job_window closed-hr "$@"
-cls=$WIN_HOME/brandmask-ml/cls_cache/ckpt/flowS_deskew_s1.pt
+cls=$ML_HOME/cls_cache/ckpt/flowS_deskew_s1.pt
 seg=data/real_ads/models/seg_l6_aug.pt
 lib=(--library data/library_bench --spend ml/brand_spend.tsv)
 d=$BM_ROOT/data/runs/closed_hr

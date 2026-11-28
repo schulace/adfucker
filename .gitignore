@@ -32,3 +32,6 @@ __pycache__/
 ._*
 .DS_Store
 /.claude/
+
+# Python environment and training caches (scripts/py, scripts/setup_ml.sh)
+/brandmask-ml/

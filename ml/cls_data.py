@@ -1,7 +1,7 @@
 """Stage-2 classifier crops: extracts 128x128 crops from synth clips into one npz shard per clip.
 
 Polls the given synth sets and processes each clip as soon as its DONE file appears; exits
-when every expected clip of every set has a shard. Runs in the Windows venv (PIL + numpy).
+when every expected clip of every set has a shard. Runs in the uv environment (scripts/py) (PIL + numpy).
 
 Crop rule: square of side 1.2 x the longest box side, centred on the box, from the full-res
 frame (edge replication at the borders), resized to 128x128 (area when shrinking).

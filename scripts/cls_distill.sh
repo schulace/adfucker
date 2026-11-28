@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stage-2 classifier, distillation round: packing, teacher training, student distillation and
-# evaluation (Windows venv; caches in %USERPROFILE%\brandmask-ml\cls_cache).
+# evaluation (uv environment, scripts/py; caches in brandmask-ml\cls_cache).
 # Optional CPU pinning: BM_CPUS / BM_THREADS (scripts/_cpus.sh, ml/winlimit.py); none by default.
 # Every GPU run holds the shared GPU lock (logs/gpu.lock.d, scripts/_job.sh) for its whole duration, one lock
 # per run, so that timing jobs of other agents can get in between runs.
@@ -36,8 +36,8 @@ esac
 in_job_window "${BM_WIN_PREFIX:-cls}-$cmd" "$@"
 shift
 
-py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
-cache="$WIN_HOME/brandmask-ml/cls_cache"
+py="$PY"
+cache="$ML_HOME/cls_cache"
 w() { cygpath -w "$1"; }
 run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
 # gpu_py ARGS...: run_py under the exclusive GPU lock (held until the python process exits)

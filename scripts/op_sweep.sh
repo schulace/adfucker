@@ -10,7 +10,7 @@ source scripts/_job.sh
 in_job_window op-sweep "$@"
 lib=(--library data/library_bench --spend ml/brand_spend.tsv)
 biases=-2,-1,0,1,2,3,4,6,8
-cls=$WIN_HOME/brandmask-ml/cls_cache/ckpt/flowS_deskew_s1.pt
+cls=$ML_HOME/cls_cache/ckpt/flowS_deskew_s1.pt
 out=$BM_ROOT/data/runs/op_sweep
 mkdir -p "$out"
 log "before the closed loop: waiting for the GPU lock"

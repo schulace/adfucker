@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Stage-2 classifier experiment: crop extractor (ml/cls_data.py, Windows venv). Polls the synth
-# sets and writes one npz shard per finished clip to %USERPROFILE%\brandmask-ml\cls_cache\<set>\.
+# Stage-2 classifier experiment: crop extractor (ml/cls_data.py, uv environment). Polls the synth
+# sets and writes one npz shard per finished clip to brandmask-ml\cls_cache\<set>\.
 # Exits when every expected clip of every set is processed. Test sets (existing eval sets) use
 # the held-out look-alike fonts.
 # Disk: training clips' raw frames are deleted once their shard is verified (the crops are what
@@ -25,9 +25,9 @@ while [[ $# -gt 0 ]]; do
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
-venv_py="$WIN_HOME/brandmask-ml/venv/Scripts/python.exe"
+venv_py="$PY"
 [[ -x "$venv_py" ]] || { log "no venv at $venv_py"; exit 1; }
-cache="${cache:-$WIN_HOME/brandmask-ml/cls_cache}"
+cache="${cache:-$ML_HOME/cls_cache}"
 mkdir -p "$cache"
 w() { cygpath -w "$1"; }
 

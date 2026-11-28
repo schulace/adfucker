@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The project's Python, through uv: ml/pyproject.toml (ml/uv.lock), environment brandmask-ml/venv.
+# Usage: scripts/py SCRIPT.py ARGS...   (as $PY from scripts/_job.sh). PY_EXTRAS="train" also
+# installs those optional dependencies; once installed they stay (uv run only adds what is missing).
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export UV_PROJECT_ENVIRONMENT="$(cygpath -w "$root/brandmask-ml/venv" 2>/dev/null || echo "$root/brandmask-ml/venv")"
+extras=()
+for e in ${PY_EXTRAS:-}; do extras+=(--extra "$e"); done
+exec uv run --quiet --project "$root/ml" "${extras[@]}" python "$@"
