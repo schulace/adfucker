@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "brandmask",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Masks brand logos in the video you are watching. Runs locally on your GPU (WebGPU); nothing is sent anywhere. Off until you turn it on.",
   "minimum_chrome_version": "134",
   "permissions": ["activeTab", "scripting", "contextMenus", "storage"],
