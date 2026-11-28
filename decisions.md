@@ -488,6 +488,14 @@ The high-level decisions behind brandmask, with their reasons, oldest first with
   - The Lucas-Kanade residual of a probe grid, and the coherence of its flows, could not tell cuts from snow, rain and fast hand-held motion: LK finds *some* matching patch in a new shot. At 2 false cuts, residual caught 19% of cuts and coherence 0%.
   - Block-matched MAD with the jump rule: tuning set 81/81 cuts, 0 false in 9,045 same-shot steps; 9 unseen ads 144/145, 0 false in 10,502.
   - Steps ffmpeg scores 0.1–0.4 that the rule calls cuts are mostly real cuts, dissolves and fades. A few are strobe lighting or a graphics overlay changing (T-Mobile, Santos): those cost re-classifying the shot's logos and lose a lock the segmenter misses in that frame.
+- **Hand-mask score** (`ml/run2_e2e_eval.py`, extension operating point; 106 hand-masked frames, 157 logos on the 15 ads):
+
+  | | logos masked | false masks per frame | false area (% of frame) | masked area |
+  |---|---|---|---|---|
+  | tuning ads, before → after | 85.7% → 85.7% | 1.00 → 0.73 | 2.75 → 2.07 | 4.80 → 4.12 |
+  | unseen ads, before → after | 80.2% → 80.2% | 0.73 → 0.60 | 3.45 → 3.16 | 8.88 → 8.54 |
+
+  No logo lost (right brand unchanged too), fewer false masks: the stale post-cut blur was a share of the false masks.
 - **Instead of:** per-lock appearance checks against the anchor (catches slow dissolves too, but needs the anchor frame kept and one more flow launch per lock); a global intensity histogram (a new kernel; misses cuts between similar-coloured shots); lowering `track_lost` (doesn't help: the flow is trusted after a cut).
 - **Status:** in force.
 
