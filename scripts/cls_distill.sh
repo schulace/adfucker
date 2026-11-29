@@ -37,7 +37,7 @@ in_job_window "${BM_WIN_PREFIX:-cls}-$cmd" "$@"
 shift
 
 py="$PY"
-cache="$ML_HOME/cls_cache"
+cache="${CLS_CACHE:-$ML_HOME/cls_cache}"
 w() { cygpath -w "$1"; }
 run_py() { pinned "$py" $(winpin) "$@" 2>&1 | sed -u 's/\r$//' | grep --line-buffered -v "xFormers" | tee -a "$LOG"; }
 # gpu_py ARGS...: run_py under the exclusive GPU lock (held until the python process exits)

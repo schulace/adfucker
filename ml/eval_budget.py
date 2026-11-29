@@ -24,7 +24,7 @@ import numpy as np
 import torch
 from scipy import ndimage
 
-from seg_model import Segmenter
+from seg_model import branding_prob, load_segmenter
 from train_segmenter import SIZE_BINS, load_pack, to_input
 
 EIGHT = np.ones((3, 3), bool)
@@ -35,7 +35,7 @@ def probs(model, x, device):
     out = np.empty(x.shape[:3], np.float16)
     for i in range(0, len(x), 16):
         xb = torch.from_numpy(x[i : i + 16]).to(device)
-        p = torch.sigmoid(model(to_input(xb)).float())[:, 0, : x.shape[1]]
+        p = branding_prob(model(to_input(xb)).float())[:, 0, : x.shape[1]]  # router: 1 - P(not branding)
         out[i : i + 16] = p.cpu().numpy()
     return out
 
@@ -129,9 +129,8 @@ def main():
     x, y, inst, meta = load_pack(pack.parent, pack.name, inst=True)
     allres = {}
     for c in a.ckpts:
-        ck = torch.load(c, map_location="cpu")
-        model = Segmenter(ck["arch"])
-        model.load_state_dict(ck["model"])
+        ck = torch.load(c, map_location="cpu", weights_only=False)
+        model = load_segmenter(ck)
         model = model.to(a.device).eval()
         P = probs(model, x, a.device)
         res = evaluate(P, inst, meta, a.thresholds, a.budgets, a.min_area)

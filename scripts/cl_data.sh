@@ -30,9 +30,13 @@ in_job_window cl-data "$@"
 P=${CL_PREFIX:-cl}
 BATCH=${BATCH:-250}
 MIN_FREE_GB=${MIN_FREE_GB:-22}
-bin="$PWD/target/release/brandmask"
+bin="${BM_BIN:-$PWD/target/release/brandmask}"  # BM_BIN: e.g. a segmenter-variant binary
 [[ -x "$bin" ]] || { log "no brandmask binary at $bin"; exit 1; }
-cache="$ML_HOME/cls_cache"
+cache="${CLS_CACHE:-$ML_HOME/cls_cache}"
+# Clip counts and sources: the defaults are the recipe (smaller values for a smoke test).
+TRAIN_CLIPS=${CL_TRAIN_CLIPS:-2000}; VAL_CLIPS=${CL_VAL_CLIPS:-200}
+TEST_FG=${CL_TEST_FG:-data/synth/cls_test_fg}
+FOOT_TRAIN=${CL_FOOT_TRAIN:-data/footage/frames_train}; FOOT_TEST=${CL_FOOT_TEST:-data/footage/frames_test}
 
 c_free() { c_free_gb; }
 check_disk() {
@@ -45,8 +49,9 @@ synth() {
     local set="$1" clips="$2" seed="$3"
     local have; have=$(ls data/synth/"$set"/clip_*/DONE 2>/dev/null | wc -l || true)
     if [[ "$have" -ge "$clips" ]]; then log "$set: $clips clips done"; return; fi
-    log "synth $set: clips 0-$((clips - 1)) seed $seed ($have done)"
-    "$bin" synth --library data/library_bench --out "data/synth/$set" --width 2560 --height 1440 --clips "$clips" \
+    log "synth $set: clips 0-$((clips - 1)) seed $seed ($have done); waiting for the GPU lock"
+    # synth renders on the GPU (synth.rule_gpu), so it holds the lease too
+    with_gpu_lock "$bin" synth --library data/library_bench --out "data/synth/$set" --width 2560 --height 1440 --clips "$clips" \
         --frames 4 --seed "$seed" --backgrounds data/footage/frames_train --distractors 64 --distractors-max 4 2>&1 \
         | grep --line-buffered -v " done: " | tee -a "$LOG"
 }
@@ -61,12 +66,13 @@ seg_crops() {
 
 case "$cmd" in
 train)
-    for ((n = BATCH; n <= 2000; n += BATCH)); do
+    for ((n = BATCH; n < TRAIN_CLIPS + BATCH; n += BATCH)); do
+        ((n <= TRAIN_CLIPS)) || n=$TRAIN_CLIPS
         check_disk
         synth ${P}_train_fg "$n" 9501
         seg_crops --sets ${P}_train_fg=data/synth/${P}_train_fg --prune
     done
-    seg_crops --footage ${P}_train_foot=data/footage/frames_train
+    seg_crops --footage ${P}_train_foot=$FOOT_TRAIN
     # movie-background overlay clips (synth --movies), composed while cropping
     if [[ -n "${CL_MOVIE_TRAIN:-}" ]]; then
         movie_mount
@@ -75,9 +81,9 @@ train)
     ;;
 eval)
     check_disk
-    synth ${P}_val_fg 200 9502
-    seg_crops --sets ${P}_val_fg=data/synth/${P}_val_fg ${P}_test_fg=data/synth/cls_test_fg:test \
-        --footage ${P}_test_foot=data/footage/frames_test --prune
+    synth ${P}_val_fg "$VAL_CLIPS" 9502
+    seg_crops --sets ${P}_val_fg=data/synth/${P}_val_fg ${P}_test_fg=$TEST_FG:test \
+        --footage ${P}_test_foot=$FOOT_TEST --prune
     if [[ -n "${CL_MOVIE_TEST:-}" ]]; then
         movie_mount
         seg_crops --sets ${P}_test_mv=$CL_MOVIE_TEST:test

@@ -532,6 +532,26 @@ def loss_fn(logits, cover, valid, pos_weight, a, wt=None, cid=None):
     return bce + a.tversky_weight * tv, bce.detach(), tv.detach()
 
 
+def router_loss(logits, gt, inst):
+    """Routing term of the router segmenter (reports/moe_plan.md P2b): cross-entropy of the expert channels
+    (logits [B,N+1,H,W], channel 0 = not branding), renormalised among the experts (log_softmax over
+    channels 1..N), on the pixels of logos whose brand is in a group. gt long [B,H,W] = group 0..N-1 of the
+    logo under the pixel, -1 elsewhere (background, ignore, unknown-brand logos: those get the branding term
+    only); inst long [B,H,W] = logo id (0..255). Averaged per logo (every logo counts once, as L6), then over
+    the logos of the batch. -> (loss, number of logos)."""
+    on = gt >= 0
+    if not on.any():
+        return logits.sum() * 0.0, 0
+    lp = F.log_softmax(logits[:, 1:].float(), 1)  # B,N,H,W
+    ce = -lp.gather(1, gt.clamp(min=0)[:, None])[:, 0]  # B,H,W
+    B = logits.shape[0]
+    key = (torch.arange(B, device=logits.device).view(B, 1, 1) * 256 + inst)[on]
+    s = torch.zeros(B * 256, device=logits.device).index_add_(0, key, ce[on])
+    n = torch.zeros(B * 256, device=logits.device).index_add_(0, key, torch.ones_like(ce[on]))
+    have = n > 0
+    return (s[have] / n[have]).mean(), int(have.sum())
+
+
 def to_input(xb):
     """uint8 NHWC 640x360 -> normalised NCHW zero-padded to 384 rows."""
     x = xb.permute(0, 3, 1, 2).float() / 255.0 - 0.5

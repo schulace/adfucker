@@ -4,11 +4,15 @@
                           384x640): RGB planar, u8/255 - 0.5 of the frame area-downscaled to 640x360,
                           zero rows below. Output "prob" float32 [1,1,H,W] = sigmoid(logits).
                           Ops: Conv, Relu, Add, Resize (nearest), Sigmoid (checked against ALLOWED_OPS).
+                          Router (checkpoint with "experts": N, ml/train_router.py; reports/moe_format.md):
+                          "prob" float32 [1,N+1,H,W] = softmax over the channels, channel 0 = P(not
+                          branding), 1 + k = P(expert k); Softmax instead of Sigmoid.
   segmenter.safetensors   folded fp32 weights (conv weight [cout,cin,k,k] + bias), PyTorch names.
-  segmenter.json          architecture name, input geometry/normalisation, training metadata.
+  segmenter.json          architecture name, input geometry/normalisation, training metadata; a router adds
+                          "outputs": {"channels": N + 1, "not_branding": 0, "experts": N} (absent = 1 channel).
   reference.json          every 97th output value of the hash input and of each reference frame
                           (sampled, for the Rust tests; frames named from their "data/" component).
-  reference.safetensors   "input" float32 [K,3,H,W] and "prob" float32 [K,1,H,W] (fp32 CPU): input 0
+  reference.safetensors   "input" float32 [K,3,H,W] and "prob" float32 [K,C,H,W] (fp32 CPU): input 0
                           is a hash pattern (value = ((i * 2654435761 mod 2^32) >> 13) & 255 over the
                           flat CHW index of a uint8 image, then /255 - 0.5), the rest real frames
                           from --ref-frames (PNG paths, area-downscaled like the GPU kernel does).
@@ -25,9 +29,10 @@ import torch
 from PIL import Image
 from safetensors.torch import save_file
 
-from seg_model import Exported, Segmenter, fold_bn, macs
+from seg_model import Exported, Segmenter, fold_bn, load_segmenter, macs
 
 ALLOWED_OPS = {"Conv", "Relu", "Add", "Resize", "Sigmoid", "Constant"}
+ROUTER_OPS = ALLOWED_OPS - {"Sigmoid"} | {"Softmax"}
 OPSET = 17
 IN_W, IN_H, PAD_H = 640, 360, 384
 REF_STRIDE = 97
@@ -52,13 +57,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt")
     ap.add_argument("--random")
+    ap.add_argument("--experts", type=int, default=0, help="--random: a router with N experts; --ckpt: grow a 1-channel checkpoint (test exports)")
+    ap.add_argument("--route-tap", type=int, default=0, help="with --experts on a 1-channel checkpoint: grow with this routing tap")
     ap.add_argument("--out", required=True)
     ap.add_argument("--ref-frames", nargs="*", default=[])
     a = ap.parse_args()
     meta = {}
     if a.random:
         torch.manual_seed(0)
-        model = Segmenter(a.random)
+        model = Segmenter(a.random, a.experts)
         # non-trivial BN statistics so folding is exercised
         for m in model.modules():
             if isinstance(m, torch.nn.BatchNorm2d):
@@ -68,9 +75,8 @@ def main():
                 m.bias.data.uniform_(-0.1, 0.1)
     else:
         ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
-        model = Segmenter(ck["arch"])
-        model.load_state_dict(ck["model"])
-        meta = {k: v for k, v in ck.items() if k not in ("model", "opt")}
+        model = load_segmenter(ck, a.experts, a.route_tap)
+        meta = {k: v for k, v in ck.items() if k not in ("model", "opt", "hist", "rng", "groups")}
     model.eval()
     folded = fold_bn(model).eval()
     out = Path(a.out)
@@ -79,7 +85,7 @@ def main():
 
     x0 = torch.from_numpy(hash_input(3, PAD_H, IN_W))
     with torch.no_grad():
-        ref_unfolded = torch.sigmoid(model(x0))
+        ref_unfolded = Exported(model).eval()(x0)
         ref_folded = wrapper(x0)
     print(f"fold check: max |diff| {float((ref_unfolded - ref_folded).abs().max()):.2e}")
 
@@ -90,7 +96,7 @@ def main():
 
     g = onnx.load(str(onnx_path))
     ops = sorted({n.op_type for n in g.graph.node})
-    bad = set(ops) - ALLOWED_OPS
+    bad = set(ops) - (ROUTER_OPS if model.experts else ALLOWED_OPS)
     if bad:
         raise SystemExit(f"ONNX graph uses ops outside ALLOWED_OPS: {bad}")
     print(f"onnx ops: {ops}, nodes {len(g.graph.node)}")
@@ -126,6 +132,8 @@ def main():
         "input": {"w": IN_W, "h": PAD_H, "frame_w": IN_W, "frame_h": IN_H, "scale": 1 / 255.0, "shift": -0.5,
                   "layout": "NCHW RGB, area-downscaled frame (2560x1440 -> 640x360), rows >= frame_h zero"},
         "output": {"name": "prob", "w": IN_W, "h": PAD_H, "native_scale": 4},
+        **({"outputs": {"channels": model.experts + 1, "not_branding": 0, "experts": model.experts,
+                        **({"route_tap": model.route_tap} if model.route_tap else {})}} if model.experts else {}),
         "reference_inputs": ["hash"] + [Path(p).as_posix() for p in a.ref_frames],
         "train": meta,
     }

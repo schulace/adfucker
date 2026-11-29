@@ -756,6 +756,31 @@ These are the user's standing rules, recorded here because they shape the design
 - Upright-only is better on level logos (45.5% vs 38.5% brand top-1 on real crops); deskew holds 37.5% at any rotation, against 10.6% (3.14). Deskew also needs the Sobel + histogram kernel in Rust.
 - After the flow-crop retrain (3.18): upright 54.6% upright / 12.4% rotated; deskew 46.7% upright / 45.8% rotated.
 
+### 7.6 Mixture-of-experts classifier (cheap version ruled out)
+- **When:** 2026-11-27. **By:** user idea ("10x the params in the classifier without 10x the cost").
+- **What:** N experts of the 1.6 M student; the segmenter's output becomes not-branding + N expert channels, and each region runs the expert it picks (top-2 on doubt, an "other group" output for misroutes). Brands are grouped by confusability (teacher confusion), so experts handle fine distinctions and the segmenter only coarse ones. Plan: `reports/moe_plan.md`; export contract: `reports/moe_format.md`.
+- **Gates:** first reproduce today's models on the rebuilt data (the caches were lost); then experts with oracle routing must beat the student clearly (≥ 5 points real brand top-1), or capacity isn't the limit and the work stops in favour of more real data (3.17); the router must keep solo@4 within 1 point and reach ≥ 95% top-2 routing.
+- **Findings so far (2026-11-28):**
+  - The rebuilt baseline matches the shipped models (student 55.0 vs 55.6% real brand; closed loop within noise).
+  - The segmenter routes poorly (top-1 72 / 54 / 30 / 22 / 19% for N = 2 to 32) and costs 5 to 7 points of small-logo masking.
+  - A cheap crop router routes better (r16 on routable groups: 77 / 66 / 61 / 57 / 49%). It is in the runtime (`RouteSource::CropRouter`) at about +3 to 4 ms of classify per frame.
+  - Grouping brands by what the router confuses (routable groups, `data/moe/routable`) beats grouping by classifier confusion by 2 to 11 points top-1.
+  - Oracle-routed experts at N = 2 gain +0.3 points of brand top-1 over the N = 1 control (57.0%), and reject background 7 points worse. Each expert sees only 1/N of the unknown-branding and background crops. The cheap check trains on all of them (`--neg-frac 1`).
+- **Direction (user, 2026-11-28):** first see what can be had cheaply. Later, the expert selector also decides not branding vs unknown branding, with more parameters and runtime cost (FUTURE_WORK.md 4).
+- **Expert sweep, oracle routing** (routable groups, rebuilt teacher and student, 20 epochs per N; held-out hand-masked crops, 707 logos; `data/runs/moe_sweep_routable/sweep.md`):
+  - Brand top-1 57.0 / 57.3 / 58.1 / 60.0 / 60.4% for N = 1 / 2 / 4 / 8 / 16. N = 1 is the control: the same recipe and compute without experts.
+  - Background called not branding drops 90.4 / 83.1 / 75.1 / 72.0 / 70.9%. The cause is the experts' "other group" output: it takes 9 to 23% of background crops.
+  - Training every expert on all the shared negatives (`--neg-frac 1`) doesn't fix it. N = 2 and 4 scored 54.6 and 53.6% brand, with background 84.9 and 79.4%.
+  - A decision-time penalty on "other group" (`ml/moe_eval.py --other-bias`) fixes it with oracle routing. N = 8 with penalty 5: 64.5% brand, background 90.7%.
+- **With the real crop router** (r16, run-time decision rule: `ml/moe_route_eval.py`): brand 56.6 / 53.9 / 53.2 / 52.6% for N = 2 / 4 / 8 / 16 (penalty 0 at N = 2, 1 above). That is below the starting student (54.6%) from N = 4 up, and below the N = 1 control everywhere.
+  - The router picks the right expert for 80 / 69 / 65 / 60% of logos.
+  - It is unsure (r_top < 0.6) on 67 to 84% of crops from N = 4 up, so a second expert runs on most of them (1.7 to 1.85 experts per crop).
+  - The penalty restores background rejection but costs brand accuracy, because misrouted logos lose their fallback.
+- **Verdict (2026-11-28):** the cheap mixture of experts doesn't pay at any N: routing gives the experts' gain away, and costs about twice the classify time. It is ruled out. FUTURE_WORK.md 4 is the way back in.
+  - The useful result is the N = 1 control: the shipped student trained longer with strong augmentation gains +2.4 points of brand top-1 at no runtime cost. Followed up as a ship candidate (`scripts/cls_more_aug.sh`).
+  - The Rust crop-router route source stays on its branch (f6de762), unmerged.
+- **Status:** closed for the cheap version.
+
 ### 7.4 fp16 storage, fp32 compute for the inference kernels
 - Proposed in FUTURE_WORK §2: the segmenter is memory-bound, and fp16 didn't change solo recall.
 - Not started.

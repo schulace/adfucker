@@ -65,7 +65,7 @@ import torch.nn.functional as F
 from dash import emit
 
 from cls_common import (rotate_views, KIND_POS, MODELS, SOURCE_SEGMENT, Classifier, GpuUtil, Hierarchy, Labels, augment_128,
-                        augment_small, embed_all, hier_loss, load_checkpoint, load_pack, load_shards, log, normalise,
+                        augment_small, augment_strong, embed_all, hier_loss, load_checkpoint, load_pack, load_shards, log, normalise,
                         to_float)
 
 
@@ -85,6 +85,91 @@ def build_store(crops_list, store, dev, chunk=4096):
                 log(f"  store {o}/{n}")
     assert o == n
     return out
+
+
+class SplitStore:
+    """The GPU crop store with an overflow part in pinned host memory (--store-gpu-gb): rows [0, n_gpu) live
+    on the GPU, the rest on the host. store[idx] (idx: GPU int64 tensor) gathers a batch: GPU rows directly,
+    host rows by an index_select into a pinned buffer and one copy (synchronous: the indices must reach the
+    host first, and the buffer is reused by the next batch)."""
+
+    def __init__(self, gpu, cpu):
+        self.gpu, self.cpu = gpu, cpu
+        self.n_gpu = len(gpu)
+        self.shape = (len(gpu) + len(cpu),) + tuple(gpu.shape[1:])
+        self.buf = None
+
+    def __len__(self):
+        return self.shape[0]
+
+    def numel(self):
+        return self.gpu.numel() + self.cpu.numel()
+
+    def __getitem__(self, idx):
+        out = torch.empty((len(idx),) + self.shape[1:], dtype=torch.uint8, device=self.gpu.device)
+        on_gpu = idx < self.n_gpu
+        out[on_gpu] = self.gpu[idx[on_gpu]]
+        ci = (idx[~on_gpu] - self.n_gpu).cpu()
+        if len(ci):
+            if self.buf is None or len(self.buf) < len(ci):
+                self.buf = torch.empty((max(len(ci), 1024),) + self.shape[1:], dtype=torch.uint8).pin_memory()
+            b = self.buf[:len(ci)]
+            torch.index_select(self.cpu, 0, ci, out=b)
+            out[~on_gpu] = b.to(self.gpu.device, non_blocking=True)
+            torch.cuda.current_stream().synchronize()
+        return out
+
+
+def build_split_store(crops_list, store, dev, gpu_gb, chunk=4096):
+    """build_store with at most gpu_gb GB on the GPU and the remainder in pinned host memory (SplitStore)."""
+    n = sum(len(c) for c in crops_list)
+    n_gpu = min(n, int(gpu_gb * 1e9 // (store * store * 3)))
+    gpu = torch.empty((n_gpu, store, store, 3), dtype=torch.uint8, device=dev)
+    cpu = torch.empty((n - n_gpu, store, store, 3), dtype=torch.uint8).pin_memory()
+    o = 0
+    for crops_np in crops_list:
+        for i in range(0, len(crops_np), chunk):
+            x = torch.from_numpy(np.ascontiguousarray(crops_np[i:i + chunk])).to(dev)
+            x = F.interpolate(to_float(x), size=(store, store), mode="area")
+            x = (x * 255).round_().clamp_(0, 255).to(torch.uint8).permute(0, 2, 3, 1)
+            a, b = o, o + len(x)
+            if a < n_gpu:
+                gpu[a:min(b, n_gpu)] = x[:min(b, n_gpu) - a]
+            if b > n_gpu:
+                cpu[max(a, n_gpu) - n_gpu:b - n_gpu] = x[max(a, n_gpu) - a:].cpu()
+            o = b
+    assert o == n
+    log(f"split store: {n_gpu} crops on the GPU ({gpu.numel() / 1e9:.2f} GB), {n - n_gpu} in pinned host memory "
+        f"({cpu.numel() / 1e9:.2f} GB)")
+    return SplitStore(gpu, cpu)
+
+
+def load_views(d):
+    """A rendered view set (ml/cls_refs.py: a directory with crops.npy + variant.npy, or an .npz)."""
+    d = Path(d)
+    if d.is_dir():
+        return np.load(d / "crops.npy", mmap_mode="r"), np.load(d / "variant.npy").astype(np.int64)
+    z = np.load(d)
+    return z["crops"], z["variant"].astype(np.int64)
+
+
+def add_views(crops_list, tr, dirs):
+    """Append rendered view sets (--extra-views) to the packs' crops and meta: brand positives of their
+    variant, src 1 (rendered view), source 0, segment fields -1, every other field 0."""
+    for d in dirs:
+        c, v = load_views(d)
+        n = len(v)
+        for k in list(tr):
+            if k == "names":
+                continue
+            if k == "variant":
+                col = v.astype(tr[k].dtype)
+            else:
+                col = np.full(n, {"kind": 0, "src": 1, "seg_cov": -1, "seg_frac": -1, "seg_prob": -1}.get(k, 0), tr[k].dtype)
+            tr[k] = np.concatenate([tr[k], col])
+        crops_list.append(c)
+        tr["names"]["refs"] = tr["names"]["refs"] + [str(d)]
+        log(f"extra views {d}: {n} crops of {len(np.unique(v))} variants")
 
 
 def load_packs(paths):
@@ -219,6 +304,13 @@ def main():
     ap.add_argument("--teacher-view", default="upright", choices=["upright", "same"])
     ap.add_argument("--max-steps", type=int, default=0, help="stop after this many steps (smoke tests)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--aug-strong", action="store_true",
+                    help="cls_common.augment_strong instead of augment_128 (perspective, gamma, saturation, hue, grayscale; "
+                         "applied before --rot)")
+    ap.add_argument("--extra-views", nargs="*", default=[],
+                    help="rendered view sets (ml/cls_refs.py dirs: crops.npy + variant.npy) trained alongside the packs")
+    ap.add_argument("--store-gpu-gb", type=float, default=0.0,
+                    help="keep at most this many GB of the crop store on the GPU, the rest in pinned host memory (0: all on the GPU)")
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     dev = torch.device("cuda")
@@ -230,6 +322,8 @@ def main():
         raise SystemExit("--teacher required unless --kd 0 --emb 0 --init-protos random")
 
     crops_list, tr = load_packs(a.pack)
+    if a.extra_views:
+        add_views(crops_list, tr, a.extra_views)
     tv, td, tb = labels.targets(tr["kind"], tr["variant"])
     w = labels.sample_weights(tr["kind"], tr["variant"], a.alpha)
     n = len(tv)
@@ -272,7 +366,10 @@ def main():
     log(f"pack {a.pack}: {len(tr['kind'])} crops (pos {counts[0]}, unknown {counts[1]}, footage {counts[2]}, look-alike {counts[3]}; "
         f"{n_extra} rendered views); variants seen in synth clips {len(seen_v)}/{labels.nv}")
     t0 = time.time()
-    store = build_store(crops_list, a.store, dev)
+    if a.store_gpu_gb > 0:
+        store = build_split_store(crops_list, a.store, dev, a.store_gpu_gb)
+    else:
+        store = build_store(crops_list, a.store, dev)
     # The packs are only read to build the GPU store: release the memory maps (otherwise their
     # pages stay in the process's working set, ~15 GB for r2, for the whole run).
     del crops_list
@@ -350,7 +447,7 @@ def main():
             for pg in opt.param_groups:
                 pg["lr"] = a.lr * f
             with torch.no_grad():
-                x = augment_128(to_float(store[idx]), g)
+                x = (augment_strong if a.aug_strong else augment_128)(to_float(store[idx]), g)
                 xr = rotate_views(x, a.rot, g)
                 xs = student_view(xr, n_in, g, sizes, probs).contiguous(memory_format=torch.channels_last)
                 if teacher is not None:

@@ -168,3 +168,20 @@ below cuts the remaining per-frame work further.
 - measure angle error over time for flow-only, histogram-only and the fused estimate
 - measure how often the fused estimate keeps the correct quadrant through > 45° rotations
 - cost per frame against the number of tracked segments
+
+## 4. Mixture of experts: the expert selector also decides "not branding" vs "unknown branding"
+
+**When:** after the cheap mixture-of-experts variants (decisions 7.6) have been measured. User, 2026-11-28: go down this road later; for now see what can be had cheaply.
+
+**Idea**
+- The router (the crop router, reports/moe_format.md) gets two more outputs beside the N experts: *unknown branding* and *not branding*.
+- A region the router calls either one skips the experts: unknown branding is masked, not branding is left alone. Experts run only on crops the router thinks are a known brand; each keeps one reject output as a safety net.
+- The router becomes a real branding classifier, so it grows: the 0.7 to 1.6 M sizes (r24, s32), which also routed best. That costs runtime, partly paid back because most kept regions are negatives and never reach an expert.
+
+**Why**
+- Unknown branding and background make up most real regions: held-out real crops are 2,638 known-brand logos, 2,517 unknown branding and 1,982 background.
+- In the current design every expert must learn to reject them. To hold compute per N constant, each expert sees only 1/N of those crops per epoch (a floor of 2,048 per class).
+- Measured at N = 2 with oracle routing: known-brand top-1 57.0 to 57.3% (+0.3), but background correctly rejected 90.4 to 83.1% (a cost of 7 points).
+- The router sees every crop and can learn the common cases from all their data; the experts then spend all their capacity on brand identity.
+
+**Measured first (the cheap check):** experts trained on all the shared negatives (`--neg-frac 1`) at N = 2 and 4, to tell whether the background drop comes from the subsampling (`data/runs/moe_sweep_routable_negall`).

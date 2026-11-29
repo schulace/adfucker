@@ -260,6 +260,76 @@ def augment_128(x, g):
     return x.clamp(0, 1)
 
 
+def homography_grid(B, S, ang, jitter, g, device):
+    """Sampling grid [B,S,S,2] (normalised coordinates, align_corners=False) of a random perspective view of
+    the crop, mostly out-of-plane tilt: the output square's corners map to the input square's corners moved
+    as a trapezoid (a vertical and a horizontal tilt, each U(-jitter, jitter) of the side: one edge narrower,
+    the opposite wider), plus independent corner noise of U(-jitter / 3, jitter / 3), then rotated by ang
+    (radians) about the centre."""
+    base = torch.tensor([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]], device=device)  # TL TR BR BL
+    tv = (torch.rand(B, device=device, generator=g) * 2 - 1) * (2 * jitter)
+    th = (torch.rand(B, device=device, generator=g) * 2 - 1) * (2 * jitter)
+    sgn = torch.tensor([1.0, -1.0, 1.0, -1.0], device=device)  # top edge in / bottom out by tv; left in / right out by th
+    off = torch.stack([tv[:, None] * sgn[None], th[:, None] * sgn[None]], -1)
+    dst = base[None] + off + (torch.rand(B, 4, 2, device=device, generator=g) * 2 - 1) * (2 * jitter / 3)
+    c, s = torch.cos(ang).view(B, 1), torch.sin(ang).view(B, 1)
+    dst = torch.stack([c * dst[..., 0] - s * dst[..., 1], s * dst[..., 0] + c * dst[..., 1]], -1)
+    # solve H (h33 = 1) with H @ [base, 1] ~ [dst, 1]
+    A = torch.zeros(B, 8, 8, device=device)
+    rhs = torch.zeros(B, 8, device=device)
+    for i in range(4):
+        x, y = base[i, 0], base[i, 1]
+        u, v = dst[:, i, 0], dst[:, i, 1]
+        A[:, 2 * i, 0], A[:, 2 * i, 1], A[:, 2 * i, 2] = x, y, 1
+        A[:, 2 * i, 6], A[:, 2 * i, 7] = -u * x, -u * y
+        A[:, 2 * i + 1, 3], A[:, 2 * i + 1, 4], A[:, 2 * i + 1, 5] = x, y, 1
+        A[:, 2 * i + 1, 6], A[:, 2 * i + 1, 7] = -v * x, -v * y
+        rhs[:, 2 * i], rhs[:, 2 * i + 1] = u, v
+    h = torch.linalg.solve(A, rhs)
+    H = torch.cat([h, torch.ones(B, 1, device=device)], 1).view(B, 3, 3)
+    t = (torch.arange(S, device=device, dtype=torch.float32) + 0.5) / S * 2 - 1
+    yy, xx = torch.meshgrid(t, t, indexing="ij")
+    p = torch.stack([xx, yy, torch.ones_like(xx)], -1).view(1, S * S, 3)
+    q = p @ H.transpose(1, 2)
+    q = q[..., :2] / q[..., 2:].clamp_min(1e-6)
+    return q.view(B, S, S, 2)
+
+
+def augment_strong(x, g, jitter=0.15, max_rot=3.0, p_gray=0.08):
+    """augment_128 with a wider geometry and colour range (--aug-strong): a random perspective view
+    (homography_grid: out-of-plane tilt up to `jitter` of the side) with only a mild in-plane rotation
+    (+-max_rot deg: training with --rot deskew levels the crop afterwards anyway, so the strength goes into
+    tilt / foreshortening). Applied to the upright crop BEFORE rotate_views (camera perspective first, then
+    the deskew levels it, as at run time). Brightness / contrast / per-channel
+    gains as augment_128, then gamma U(0.7, 1.4), saturation U(0.6, 1.35), a hue rotation about the grey axis
+    of at most +-12 deg (brand colours identify brands) and grayscale with p = p_gray. x [B,3,S,S] in [0,1]."""
+    B, _, S, _ = x.shape
+    dev = x.device
+    u = lambda lo, hi: torch.rand(B, device=dev, generator=g) * (hi - lo) + lo
+    ang = u(-max_rot, max_rot) * math.pi / 180
+    grid = homography_grid(B, S, ang, jitter, g, dev)
+    x = F.grid_sample(x, grid, mode="bilinear", padding_mode="reflection", align_corners=False)
+    bright = u(0.7, 1.3).view(B, 1, 1, 1)
+    contrast = u(0.7, 1.3).view(B, 1, 1, 1)
+    gains = (torch.rand(B, 3, 1, 1, device=dev, generator=g) * 0.2 + 0.9)
+    x = (x * bright * gains).clamp(0, 1)
+    mean = x.mean(dim=(1, 2, 3), keepdim=True)
+    x = ((x - mean) * contrast + mean).clamp(0, 1)
+    x = x.clamp_min(1e-6) ** u(0.7, 1.4).view(B, 1, 1, 1)
+    gray = (0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3])
+    x = gray + (x - gray) * u(0.6, 1.35).view(B, 1, 1, 1)
+    # hue: rotation about the (1,1,1) axis (Rodrigues)
+    th = u(-12, 12) * math.pi / 180
+    K = torch.tensor([[0, -1, 1], [1, 0, -1], [-1, 1, 0]], dtype=torch.float32, device=dev) / math.sqrt(3)
+    R = (torch.eye(3, device=dev)[None] + torch.sin(th).view(B, 1, 1) * K[None]
+         + (1 - torch.cos(th)).view(B, 1, 1) * (K @ K)[None])
+    x = torch.einsum("bij,bjhw->bihw", R, x)
+    gm = (torch.rand(B, device=dev, generator=g) < p_gray).view(B, 1, 1, 1)
+    gray = (0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3]).expand_as(x)
+    x = torch.where(gm, gray, x)
+    return x.clamp(0, 1)
+
+
 def augment_small(x, g, p_blur=0.5, p_jpeg=0.5):
     """Blur and JPEG noise at the working (crop) resolution."""
     B = x.shape[0]

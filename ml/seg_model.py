@@ -5,7 +5,13 @@ zero-padded at the bottom to a multiple of 32 rows (640x384), so every level hal
 the decoder needs no crops. Output: branding probability per input pixel (sigmoid in the graph),
 [N,1,H,W]; rows past the frame are ignored.
 
-Ops: Conv (BatchNorm folded at export), Relu, Add, Resize (nearest x2), Sigmoid. No concat:
+Router segmenter (experts=N > 0, reports/moe_format.md): the head has N + 1 channels and the graph ends in a
+softmax over them: channel 0 = P(not branding), channel 1 + k = P(branding, expert group k). P(branding) =
+1 - channel 0 replaces the sigmoid map. The branding logit 1 - P(nb) = sigmoid(z) has
+z = logsumexp(l_1..l_N) - l_0 (branding_logit), so the 1-channel losses apply unchanged; grow_head makes a
+router whose z equals a 1-channel model's logit exactly.
+
+Ops: Conv (BatchNorm folded at export), Relu, Add, Resize (nearest x2), Sigmoid (router: Softmax). No concat:
 skips are added after a 1x1 projection, which keeps every op on burn-onnx's supported list
 and the kernel count low.
 """
@@ -65,9 +71,17 @@ ARCHS = {
 }
 
 
+TAPS = {16: 0, 8: 1, 4: 2, 2: 3}  # route_tap (downsampling factor) -> index of the decoder stage it reads
+
+
 class Segmenter(nn.Module):
-    def __init__(self, arch="s1"):
+    def __init__(self, arch="s1", experts=0, route_tap=0):
+        """route_tap (router only; 0 = off): a second 1x1 head on the decoder features at 1/route_tap resolution
+        (wider than the 8 full-resolution channels the main head sees), nearest-upsampled and added to the head's
+        N + 1 logits (Conv + Resize + Add: no new op types). Zero-initialised, so it leaves the model unchanged."""
         super().__init__()
+        self.experts = experts
+        self.route_tap = route_tap
         cfg = ARCHS[arch]
         w = cfg["widths"]
         deep = [d if isinstance(d, tuple) else (1,) * d for d in cfg["deep"]]
@@ -75,16 +89,25 @@ class Segmenter(nn.Module):
         self.stem = ConvBN(3, w[0], 3)  # full res
         self.downs = nn.ModuleList(Down(w[i], w[i + 1], deep[i + 1]) for i in range(5))
         self.ups = nn.ModuleList(Up(w[i + 1], w[i]) for i in reversed(range(5)))
-        self.head = nn.Conv2d(w[0], 1, 1)
+        self.head = nn.Conv2d(w[0], experts + 1 if experts else 1, 1)
+        if route_tap:
+            assert experts and route_tap in TAPS
+            self.route = nn.Conv2d(w[4 - TAPS[route_tap]], experts + 1, 1)
 
     def logits(self, x):
         feats = [self.stem(x)]
         for d in self.downs:
             feats.append(d(feats[-1]))
         y = feats[-1]
-        for u, skip in zip(self.ups, reversed(feats[:-1])):
+        tap = None
+        for i, (u, skip) in enumerate(zip(self.ups, reversed(feats[:-1]))):
             y = u(y, skip)
-        return self.head(y)
+            if self.route_tap and i == TAPS[self.route_tap]:
+                tap = y
+        out = self.head(y)
+        if tap is not None:
+            out = out + F.interpolate(self.route(tap), scale_factor=float(self.route_tap), mode="nearest")
+        return out
 
     def forward(self, x):
         return self.logits(x)
@@ -94,7 +117,7 @@ def fold_bn(model):
     """Copy of the model with every ConvBN's BatchNorm folded into its conv (eval semantics)."""
     import copy
 
-    m = copy.deepcopy(model).eval()
+    m = copy.deepcopy(model).eval()  # keeps .experts
     for mod in m.modules():
         if isinstance(mod, ConvBN):
             c, bn = mod.conv, mod.bn
@@ -108,15 +131,66 @@ def fold_bn(model):
     return m
 
 
+def branding_logit(logits):
+    """[B,C,H,W] head output -> [B,1,H,W] logit of P(branding): itself for 1 channel, else
+    logsumexp(expert logits) - not-branding logit (sigmoid of it = 1 - softmax channel 0)."""
+    if logits.shape[1] == 1:
+        return logits
+    return torch.logsumexp(logits[:, 1:], 1, keepdim=True) - logits[:, :1]
+
+
+def branding_prob(logits):
+    """[B,C,H,W] head output -> [B,1,H,W] P(branding)."""
+    return torch.sigmoid(branding_logit(logits))
+
+
+def grow_head(model, experts, route_tap=0):
+    """A router copy (experts = N channels + not branding) of a 1-channel segmenter, exactly equivalent at
+    init: not-branding row 0 (logit 0), every expert row = the old head, bias - log N. Then
+    logsumexp_k(z - log N) - 0 = z: P(branding) = sigmoid(z) as before, and the experts start uniform (1/N).
+    The identical expert rows separate through the routing loss (its gradient differs per channel)."""
+    import math
+
+    assert model.experts == 0 and experts >= 2
+    m = Segmenter(model.arch, experts, route_tap)
+    sd = {k: v for k, v in model.state_dict().items() if not k.startswith("head.")}
+    m.load_state_dict(sd, strict=False)
+    with torch.no_grad():
+        if route_tap:
+            m.route.weight.zero_()
+            m.route.bias.zero_()
+        m.head.weight.zero_()
+        m.head.bias.zero_()
+        m.head.weight[1:] = model.head.weight[0]
+        m.head.bias[1:] = model.head.bias[0] - math.log(experts)
+    return m
+
+
+def load_segmenter(ck, experts=0, route_tap=0):
+    """Segmenter from a checkpoint dict ({arch, model, experts?, route_tap?} or a joint one with "seg");
+    experts > 0 grows a 1-channel checkpoint into a router (grow_head, with route_tap) or checks a router's N."""
+    sd = ck["seg"] if "seg" in ck else ck["model"]
+    have = ck.get("experts") or (sd["head.weight"].shape[0] - 1 if sd["head.weight"].shape[0] > 1 else 0)
+    m = Segmenter(ck.get("arch", "s1"), have, ck.get("route_tap", 0))
+    m.load_state_dict(sd)
+    if experts and not have:
+        return grow_head(m, experts, route_tap)
+    if experts and experts != have:
+        raise SystemExit(f"checkpoint has {have} experts, asked for {experts}")
+    return m
+
+
 class Exported(nn.Module):
-    """ONNX wrapper: folded net + sigmoid."""
+    """ONNX wrapper: folded net + sigmoid (1 channel) or softmax over the channels (router)."""
 
     def __init__(self, folded):
         super().__init__()
         self.net = folded
+        self.router = folded.head.out_channels > 1  # fixed at construction: no shape test in the traced graph
 
     def forward(self, x):
-        return torch.sigmoid(self.net.logits(x))
+        y = self.net.logits(x)
+        return torch.softmax(y, 1) if self.router else torch.sigmoid(y)
 
 
 def macs(model, h=384, w=640):

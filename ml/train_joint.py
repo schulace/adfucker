@@ -528,7 +528,7 @@ def main():
         cls.load_state_dict(r["cls"])
         opt.load_state_dict(r["opt"])
         hist, ep0, step, best = r["hist"], r["epoch"], r["step"], r["best"]
-        torch.set_rng_state(r["rng"])
+        torch.set_rng_state(r["rng"].cpu())  # loaded onto the GPU with the checkpoint; set_rng_state takes a CPU ByteTensor
         log(f"resumed after epoch {ep0}")
     else:
         res, pics = evaluate(seg, cls, hier, held, a, dev, nb, preview)

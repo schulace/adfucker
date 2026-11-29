@@ -15,15 +15,16 @@
 BM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WIN_HOME="$(cygpath -u "$USERPROFILE")"
 # The ML side (gitignored): uv environment brandmask-ml/venv and the training caches.
-ML_HOME="$BM_ROOT/brandmask-ml"
+ML_HOME="${BM_ML_HOME:-$BM_ROOT/brandmask-ml}"  # BM_ML_HOME: another cache root (smoke tests)
 PY="$BM_ROOT/scripts/py"
 export PYTHONUNBUFFERED=1
 w() { cygpath -w "$1"; }
 
 # Variables carried into the job's tab (the tab does not inherit this shell's environment).
-BM_CARRY_VARS=(BM_CPUS BM_THREADS BM_WIN_PREFIX BM_GPU_LOCK BM_SOFT CL_PREFIX CL_MOVIE_TRAIN CL_MOVIE_TEST BATCH MIN_FREE_GB
+BM_CARRY_VARS=(BM_CPUS BM_GPU_SHARED BM_GPU_PRIORITY BM_THREADS BM_WIN_PREFIX BM_GPU_LOCK BM_SOFT CL_PREFIX CL_MOVIE_TRAIN CL_MOVIE_TEST BATCH MIN_FREE_GB
     GT_PACK PACK RUN OLD OLD_RESULTS BEFORE_ARGS BENCH_WINDOW WGPU_ADAPTER_NAME WGPU_DX12_COMPILER RUST_LOG RUST_BACKTRACE
-    CLAUDASH_OWNER CLAUDASH_URL CLAUDASH_GPU CLAUDE_CODE_SESSION_ID RIGHT_ARGS SUFFIX CAP BM_GOAL BIN_LEFT BIN_RIGHT)
+    CLAUDASH_OWNER CLAUDASH_URL CLAUDASH_GPU CLAUDE_CODE_SESSION_ID RIGHT_ARGS SUFFIX CAP BM_GOAL BIN_LEFT BIN_RIGHT
+    BM_BIN CLS_CACHE CL_TRAIN_CLIPS CL_VAL_CLIPS CL_TEST_FG CL_FOOT_TRAIN CL_FOOT_TEST)
 
 job_running() {
     local f="$BM_ROOT/logs/$1.running" pid
@@ -216,6 +217,8 @@ dir_lock_fallback() {
     gpu_lock_release
     return $rc
 }
+# with_gpu_lock CMD...: env BM_GPU_SHARED=1 takes a shared lease (other shared holders run alongside; an
+# exclusive request waits for all of them), BM_GPU_PRIORITY=N queues ahead of lower priorities (default 0).
 with_gpu_lock() {
     local rc=0
     if ! gpu_lock_dir >/dev/null; then "$@"; return; fi  # BM_SOFT=1 / BM_GPU_LOCK=none: no lock
@@ -232,7 +235,7 @@ with_gpu_lock() {
         while :; do
             rm -f "$marker"
             rc=0
-            claudash relay lock --exclusive --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m \
+            claudash relay lock $( [[ ${BM_GPU_SHARED:-0} == 1 ]] || echo --exclusive ) --priority "${BM_GPU_PRIORITY:-0}" --timeout 48h --note "$note" --source brandmask --run "$run" --expect 2m \
                 "$CLAUDASH_GPU" -- "$(cygpath -m /usr/bin/bash)" -c 'source "$1" 2>/dev/null; : > "$2"; shift 2; gpu_lock_acquire; rc=0; "$@" || rc=$?; gpu_lock_release; exit $rc' \
                 _ "$(cygpath -m "$env")" "$(cygpath -m "$marker")" "$@" || rc=$?
             [[ -e $marker ]] && break  # CMD ran: rc is its status
