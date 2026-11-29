@@ -12,7 +12,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_job.sh
+# Settings as KEY=VALUE arguments (the detached job does not inherit this shell): SEED (default 1; other seeds
+# write *_s$SEED names), VARIANTS (default "a b").
+for kv in "$@"; do [[ $kv == [A-Z_]*=* ]] && export "$kv"; done
 in_job_window cls-more-aug "$@"
+SEED=${SEED:-1}
+sfx=""; [[ $SEED == 1 ]] || sfx=_s$SEED
 export FOR_DISABLE_CONSOLE_CTRL_HANDLER=1  # Intel Fortran runtime (numpy / scipy): ignore console close events
 cache=$ML_HOME/cls_cache
 lib=(--library data/library_bench --spend ml/brand_spend.tsv)
@@ -31,29 +36,31 @@ if [[ ! -d $cache/refs_train_v160s2 ]]; then
 fi
 
 # 2-4 per variant
-for v in a b; do
-    s=$cache/ckpt/flowS_deskew_kd_aug$v.pt
+for v in ${VARIANTS:-a b}; do
+    s=$cache/ckpt/flowS_deskew_kd_aug$v$sfx.pt
     views=()
-    [[ $v == b ]] && views=(--extra-views "$(w "$cache/refs_train_v160s")" "$(w "$cache/refs_train_v160s2")")
+    # B's store (packs + both view sets) is 12.6 GB at 80 px, more than the 12 GB card: cap the GPU part (the rest stays
+    # in pinned host memory); uncapped it spilled into shared memory at ~3.4 s/step (2026-11-29)
+    [[ $v == b ]] && views=(--extra-views "$(w "$cache/refs_train_v160s")" "$(w "$cache/refs_train_v160s2")" --store-gpu-gb 6)
     if [[ ! -f $s ]]; then
         log "fine-tune $v: waiting for the GPU lock"
         with_gpu_lock run_py "$PY" ml/train_student.py --cache "$(w "$cache")" "${lib[@]}" \
             --pack "$(w "$cache/packs/r2")" "$(w "$cache/packs/r4s")" "${views[@]}" --teacher "$(w "$teacher")" \
             --init "$(w "$init")" --arch s_plain --kd 1 --emb 4 --epochs 20 --lr 1e-3 --aug-strong \
             --seg-ambig 0.25 --seg-min-frac 0.1 --seg-val-set c4_val_fg --real $real \
-            --rot deskew --teacher-view same --kd-real 1 --real-weight 3 --seed 1 --out "$(w "$s")"
+            --rot deskew --teacher-view same --kd-real 1 --real-weight 3 --seed $SEED --out "$(w "$s")"
         [[ -f $s ]] || { log "fine-tune $v failed"; exit 1; }
     fi
-    if [[ ! -f $out/native_crops_$v.json ]]; then
+    if [[ ! -f $out/native_crops_$v$sfx.json ]]; then
         log "native-crop eval $v: waiting for the GPU lock"
-        with_gpu_lock run_py "$PY" ml/rot_cls_eval.py --ckpt flowS_deskew_kd_aug$v="$(w "$s")" \
-            --real $real --hand-only --cache "$(w "$cache")" "${lib[@]}" --out $out/native_crops_$v.json
+        with_gpu_lock run_py "$PY" ml/rot_cls_eval.py --ckpt flowS_deskew_kd_aug$v$sfx="$(w "$s")" \
+            --real $real --hand-only --cache "$(w "$cache")" "${lib[@]}" --out $out/native_crops_$v$sfx.json
     fi
-    d=data/runs/closed_more_aug_$v
+    d=data/runs/closed_more_aug_$v$sfx
     mkdir -p "$d"
     if ! grep -q "done; best" "$d/train.log" 2>/dev/null; then
         log "closed loop $v: waiting for the GPU lock"
-        with_gpu_lock bash -c "'$PY' ml/train_joint.py --seg data/real_ads/models/seg_l6_aug.pt --cls '$(w "$s")' ${lib[*]} --out '$d' --no-prob --hr --seed 1 2>&1 | sed -u 's/\r\$//' | tee -a '$d/train.log'"
+        with_gpu_lock bash -c "'$PY' ml/train_joint.py --seg data/real_ads/models/seg_l6_aug.pt --cls '$(w "$s")' ${lib[*]} --out '$d' --no-prob --hr --seed $SEED 2>&1 | sed -u 's/\r\$//' | tee -a '$d/train.log'"
         grep -q "done; best" "$d/train.log" || { log "closed loop $v failed"; exit 1; }
     fi
 done

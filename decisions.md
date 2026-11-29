@@ -779,6 +779,12 @@ These are the user's standing rules, recorded here because they shape the design
 - **Verdict (2026-11-28):** the cheap mixture of experts doesn't pay at any N: routing gives the experts' gain away, and costs about twice the classify time. It is ruled out. FUTURE_WORK.md 4 is the way back in.
   - The useful result is the N = 1 control: the shipped student trained longer with strong augmentation gains +2.4 points of brand top-1 at no runtime cost. Followed up as a ship candidate (`scripts/cls_more_aug.sh`).
   - The Rust crop-router route source stays on its branch (f6de762), unmerged.
+- **Follow-up, the ship candidate (2026-11-29, `scripts/cls_more_aug.sh`, seed 1):** the rebuilt student fine-tuned 20 epochs with `--aug-strong`. A has no extra views; B adds both strong rendered view sets (`refs_train_v160s`, new `refs_train_v160s2`, 320 views per variant). Each is then put through the closed loop. Held-out ads, mean of the last 3 epochs (shipped closed_hr_kd scored by the same code in brackets):
+  - A: logos masked 65.2 (64.4), right brand 46.8 (45.7), small logos 45.7 (51.9), false masks per frame 0.187 (0.202).
+  - **B: logos masked 65.8, right brand 47.9, small logos 51.9, false masks per frame 0.189**: better than shipped on everything, small logos level.
+  - On crops alone B looked worse than A (real brand 53.6 vs 55.9%, synthetic 71.6 vs 69.9%). The closed loop retrains on the segmenter's real regions and reverses that, so crop-level scores don't predict the end result.
+  - Second seed of B (`SEED=2 VARIANTS=b`, 2026-11-29): logos masked 64.8, right brand 47.2, small logos 49.6, false masks per frame 0.166.
+  - **Mean of both seeds of B against shipped:** logos masked 65.3 (+0.9), right brand 47.6 (+1.9), small logos 50.8 (−1.1), false masks per frame 0.178 (−12%). The brand and false-mask gains hold on both seeds; masked and small logos are within noise. B seed 1 is the candidate to export; the ship call is the user's.
 - **Status:** closed for the cheap version.
 
 ### 7.4 fp16 storage, fp32 compute for the inference kernels
