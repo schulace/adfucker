@@ -627,6 +627,10 @@ impl GpuMasker {
                 for _ in 0..3 {
                     for (vertical, (src, dst)) in [(0u32, (&buf, &tmp)), (1, (&tmp, &buf))] {
                         let lines = if vertical == 0 { ph } else { pw };
+                        // One unit per line, and a patch has only ~30-300 lines: small cubes spread
+                        // those few long serial units over more compute units (256 would put a
+                        // 200-line patch on one CU). 64 is the smallest size that fills an AMD
+                        // wave64 / two NVIDIA warps. Larger sizes are valid (guarded), just slower.
                         kernel::box_pass::launch(&c.client, CubeCount::Static(lines.div_ceil(64), 1, 1), CubeDim::new_1d(64), c.arg(src, 4 * n as usize), c.arg(dst, 4 * n as usize), pw, ph, r, vertical);
                     }
                 }
