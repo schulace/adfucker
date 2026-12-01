@@ -1,6 +1,0 @@
-[2026-11-22 21:49:36] held-out frames: 995 (28 s)
-[2026-11-22 21:53:32] train frames: 7438 (9.6 GB, 236 s)
-[2026-11-22 21:53:52] epoch   0 (start) found 0.801 masked 0.667 brand_ok 0.293 small_masked 0.540 false_masks_per_frame 2.122 regions_per_frame 7.099
-[2026-11-22 21:55:43] epoch   1 loss 1.428 (bce 0.095 tv 0.228 cls 0.886 kd 0.436, 56 crops/step) | found 0.863 masked 0.561 brand_ok 0.294 small_masked 0.460 false_masks_per_frame 0.405 regions_per_frame 6.913 | 96s
-[2026-11-22 21:57:29] epoch   2 loss 1.204 (bce 0.088 tv 0.214 cls 0.667 kd 0.471, 53 crops/step) | found 0.837 masked 0.526 brand_ok 0.301 small_masked 0.328 false_masks_per_frame 0.267 regions_per_frame 6.596 | 92s
-[2026-11-22 21:59:17] epoch   3 loss 1.167 (bce 0.081 tv 0.193 cls 0.636 kd 0.515, 52 crops/step) | found 0.831 masked 0.565 brand_ok 0.321 small_masked 0.423 false_masks_per_frame 0.301 regions_per_frame 6.434 | 94s

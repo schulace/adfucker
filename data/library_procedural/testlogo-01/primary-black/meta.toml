@@ -1,8 +1,0 @@
-brand = "testlogo-01"
-variant = "primary-black"
-kind = "single_colour"
-display_name = "Procedural test logo 1"
-licence = "generated (brandmask synth-logos)"
-generated_from = "primary"
-no_generated_variants = false
-manual_mask = false

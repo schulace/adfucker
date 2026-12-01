@@ -1,8 +1,0 @@
-brand = "testlogo-05"
-variant = "primary-inverted"
-kind = "inverted"
-display_name = "Procedural test logo 5"
-licence = "generated (brandmask synth-logos)"
-generated_from = "primary"
-no_generated_variants = false
-manual_mask = false

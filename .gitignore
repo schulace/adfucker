@@ -4,29 +4,30 @@
 /target-*/
 __pycache__/
 /.claude/worktrees/
-# data/: everything is tracked except what is bulky and rebuildable.
-/data/library_built/
-/data/library_bench*/
-/data/synth/
-/data/seg1_cache/
-/data/heldout_videos/
-/data/heldout_shards/
-/data/bin/
-/data/fetch_state/cache/
-/data/research/sec/
-/data/footage/raw/
-/data/footage/frames*/
-/data/real_ads/raw/
-/data/real_ads/frames*/
-/data/real_ads/cls_export*/
-/data/real_ads/sheets/
-/data/real_ads/grids/
-/data/real_ads/checks/
-/data/real_ads/packs/
-/data/runs/**/*.pt
-/data/runs/**/*.png
-/data/runs/**/*.jsonl
-/data/runs/**/*.mp4
+/.run/
+# data/: allowlist. Only what is needed to reconstruct the training set is tracked:
+# source lists (YouTube / Wikimedia URLs, treated as stable), hand- and Claude-made labels,
+# and curated inputs. Everything else (frames, packs, caches, models, runs, evals) is rebuildable.
+/data/*
+!/data/brands.csv
+!/data/brand_groups.toml
+!/data/research/
+/data/research/*
+!/data/research/README.md
+# logo references + provenance (meta.toml pins source_url and sha256)
+!/data/brands/
+!/data/footage/
+/data/footage/*
+!/data/footage/*.tsv
+!/data/real_ads/
+/data/real_ads/*
+!/data/real_ads/ann/
+!/data/real_ads/manifest.tsv
+!/data/real_ads/registry.tsv
+!/data/real_ads/val_videos.txt
+!/data/real_ads/main_masked.txt
+!/data/real_ads/ANNOTATING.md
+!/data/real_ads/dl_round.sh
 *.bak
 # macOS / local
 ._*

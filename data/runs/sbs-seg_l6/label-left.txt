@@ -1,1 +1,0 @@
-shipped segmenter (synthetic s1), thr 0.5
